@@ -1,0 +1,637 @@
+namespace lh.core
+
+// Every tuning number lives here and mirrors 01_design/output/systems.md.
+// Ids are wire/save values: append new entries, never renumber existing ones.
+
+// ---------------------------------------------------------------- weapons
+pub const W_PISTOL: u8 = 0
+pub const W_SMG: u8 = 1
+pub const W_SHOTGUN: u8 = 2
+pub const W_RIFLE: u8 = 3
+pub const W_FLAMER: u8 = 4
+pub const W_LAUNCHER: u8 = 5
+pub const W_CROWBAR: u8 = 6
+pub const W_WRENCH: u8 = 7
+pub const W_SLEDGE: u8 = 8
+pub const NUM_WEAPONS: u8 = 9
+
+pub const WKIND_HITSCAN: u8 = 0
+pub const WKIND_PELLET: u8 = 1
+pub const WKIND_FLAME: u8 = 2
+pub const WKIND_LAUNCH: u8 = 3
+pub const WKIND_MELEE: u8 = 4
+
+pub const AFFIX_NONE: u8 = 255
+pub const AFFIX_SHARP: u8 = 0
+pub const AFFIX_SWIFT: u8 = 1
+pub const AFFIX_QUICK: u8 = 2
+pub const AFFIX_BORE: u8 = 3
+pub const AFFIX_KINDLED: u8 = 4
+pub const AFFIX_CHILLED: u8 = 5
+pub const AFFIX_HOLLOW: u8 = 6
+pub const AFFIX_HUNTER: u8 = 7
+pub const NUM_AFFIXES: u8 = 8
+
+pub struct WeaponDef {
+    pub id: u8
+    pub name: str
+    pub blurb: str
+    pub kind: u8
+    pub dmg: f32
+    pub pellets: u8
+    pub rate: f32
+    pub spread: f32
+    pub range: f32
+    pub mag: u8
+    pub reload: f32
+    pub pierce: u8
+    pub crit: f32
+    pub knock: f32
+    pub arc: f32
+    pub falloff: f32
+    pub burn: f32
+    pub splash: f32
+    pub splash_r: f32
+    pub flight: f32
+}
+
+pub fn weapon_def(id: u8) -> WeaponDef {
+    if id == W_SMG {
+        return WeaponDef { id, name: "Wasp", blurb: "Fast, hungry, close.", kind: WKIND_HITSCAN, dmg: 8.0, pellets: 1, rate: 11.0, spread: 5.5, range: 18.0, mag: 32, reload: 1.5, pierce: 0, crit: 0.05, knock: 0.1, arc: 0.0, falloff: 1.0, burn: 0.0, splash: 0.0, splash_r: 0.0, flight: 0.0 }
+    }
+    if id == W_SHOTGUN {
+        return WeaponDef { id, name: "Mule", blurb: "Seven reasons to step back.", kind: WKIND_PELLET, dmg: 7.0, pellets: 7, rate: 1.6, spread: 17.0, range: 11.0, mag: 6, reload: 2.0, pierce: 0, crit: 0.05, knock: 0.5, arc: 0.0, falloff: 0.4, burn: 0.0, splash: 0.0, splash_r: 0.0, flight: 0.0 }
+    }
+    if id == W_RIFLE {
+        return WeaponDef { id, name: "Longspur", blurb: "One clean shot through two bad things.", kind: WKIND_HITSCAN, dmg: 42.0, pellets: 1, rate: 1.5, spread: 0.8, range: 36.0, mag: 5, reload: 2.0, pierce: 1, crit: 0.20, knock: 0.6, arc: 0.0, falloff: 1.0, burn: 0.0, splash: 0.0, splash_r: 0.0, flight: 0.0 }
+    }
+    if id == W_FLAMER {
+        return WeaponDef { id, name: "Cinder", blurb: "A short, honest argument.", kind: WKIND_FLAME, dmg: 6.0, pellets: 1, rate: 10.0, spread: 0.0, range: 8.0, mag: 80, reload: 1.8, pierce: 0, crit: 0.05, knock: 0.0, arc: 36.0, falloff: 1.0, burn: 4.0, splash: 0.0, splash_r: 0.0, flight: 0.0 }
+    }
+    if id == W_LAUNCHER {
+        return WeaponDef { id, name: "Thumper", blurb: "Opens a room in one knock.", kind: WKIND_LAUNCH, dmg: 55.0, pellets: 1, rate: 0.75, spread: 1.0, range: 20.0, mag: 4, reload: 2.2, pierce: 0, crit: 0.05, knock: 0.6, arc: 0.0, falloff: 1.0, burn: 0.0, splash: 55.0, splash_r: 2.6, flight: 0.55 }
+    }
+    if id == W_CROWBAR {
+        return WeaponDef { id, name: "Crowbar", blurb: "Never runs out of ammo.", kind: WKIND_MELEE, dmg: 24.0, pellets: 1, rate: 2.2, spread: 0.0, range: 1.9, mag: 0, reload: 0.0, pierce: 0, crit: 0.05, knock: 0.8, arc: 110.0, falloff: 1.0, burn: 0.0, splash: 0.0, splash_r: 0.0, flight: 0.0 }
+    }
+    if id == W_WRENCH {
+        return WeaponDef { id, name: "Wrench", blurb: "Fixes things. Breaks things.", kind: WKIND_MELEE, dmg: 18.0, pellets: 1, rate: 2.4, spread: 0.0, range: 1.8, mag: 0, reload: 0.0, pierce: 0, crit: 0.05, knock: 0.3, arc: 100.0, falloff: 1.0, burn: 0.0, splash: 0.0, splash_r: 0.0, flight: 0.0 }
+    }
+    if id == W_SLEDGE {
+        return WeaponDef { id, name: "Sledge", blurb: "Slow. Final.", kind: WKIND_MELEE, dmg: 55.0, pellets: 1, rate: 0.85, spread: 0.0, range: 2.1, mag: 0, reload: 0.0, pierce: 0, crit: 0.05, knock: 2.4, arc: 100.0, falloff: 1.0, burn: 0.0, splash: 0.0, splash_r: 0.0, flight: 0.0 }
+    }
+    // W_PISTOL
+    WeaponDef { id, name: "Truncheon-9", blurb: "Reliable, like the sun used to be.", kind: WKIND_HITSCAN, dmg: 14.0, pellets: 1, rate: 4.0, spread: 1.5, range: 24.0, mag: 12, reload: 1.0, pierce: 0, crit: 0.05, knock: 0.15, arc: 0.0, falloff: 1.0, burn: 0.0, splash: 0.0, splash_r: 0.0, flight: 0.0 }
+}
+
+pub struct AffixDef { pub id: u8, pub name: str, pub blurb: str }
+
+pub fn affix_def(id: u8) -> AffixDef {
+    if id == AFFIX_SWIFT { return AffixDef { id, name: "Swift", blurb: "+15% fire rate" } }
+    if id == AFFIX_QUICK { return AffixDef { id, name: "Quick", blurb: "-25% reload time" } }
+    if id == AFFIX_BORE { return AffixDef { id, name: "Bore", blurb: "+1 pierce" } }
+    if id == AFFIX_KINDLED { return AffixDef { id, name: "Kindled", blurb: "Hits burn for 3 dps, 2 s" } }
+    if id == AFFIX_CHILLED { return AffixDef { id, name: "Chilled", blurb: "Hits chill: -25% speed, 2 s" } }
+    if id == AFFIX_HOLLOW { return AffixDef { id, name: "Hollow", blurb: "+12% crit chance" } }
+    if id == AFFIX_HUNTER { return AffixDef { id, name: "Hunter", blurb: "+20% damage to Brutes and bosses" } }
+    AffixDef { id, name: "Sharp", blurb: "+15% damage" }
+}
+
+pub struct TierDef { pub id: u8, pub name: str, pub mult: f32, pub affixes: u8, pub weight: u32, pub color: u32 }
+
+pub fn tier_def(tier: u8) -> TierDef {
+    if tier == 1u8 { return TierDef { id: 1, name: "Service", mult: 1.15, affixes: 1, weight: 30, color: 0x7BD88FFF } }
+    if tier == 2u8 { return TierDef { id: 2, name: "Prime", mult: 1.30, affixes: 1, weight: 12, color: 0x6CB6FFFF } }
+    if tier == 3u8 { return TierDef { id: 3, name: "Relic", mult: 1.50, affixes: 2, weight: 3, color: 0xFFB454FF } }
+    TierDef { id: 0, name: "Worn", mult: 1.0, affixes: 0, weight: 55, color: 0xA7A79BFF }
+}
+
+/// Weapons every fresh save owns (Worn).
+pub const STARTER_WEAPONS: [u8; 6] = [W_PISTOL, W_SMG, W_SHOTGUN, W_CROWBAR, W_WRENCH, W_RIFLE]
+/// Extra unlocks in campaign order: night 3 flamer, night 5 sledge, night 8 launcher.
+pub const UNLOCK_FLAMER_NIGHT: u8 = 3
+pub const UNLOCK_SLEDGE_NIGHT: u8 = 5
+pub const UNLOCK_LAUNCHER_NIGHT: u8 = 8
+
+// ---------------------------------------------------------------- classes
+pub const CLASS_VANGUARD: u8 = 0
+pub const CLASS_RANGER: u8 = 1
+pub const CLASS_ENGINEER: u8 = 2
+pub const CLASS_MEDIC: u8 = 3
+pub const NUM_CLASSES: u8 = 4
+
+pub struct ClassDef {
+    pub id: u8
+    pub name: str
+    pub role: str
+    pub blurb: str
+    pub hp: i32
+    pub speed: f32
+    pub armor: f32
+    pub ability_cd: f32
+    pub ability_dur: f32
+    pub ability_name: str
+    pub ability_desc: str
+    pub passive_desc: str
+    pub color: u32
+    pub start_gun: u8
+    pub start_melee: u8
+    pub class_card: u8
+}
+
+pub fn class_def(id: u8) -> ClassDef {
+    if id == CLASS_RANGER {
+        return ClassDef { id, name: "Ranger", role: "Marksman", blurb: "Sees the shot before the horde does.", hp: 100, speed: 5.4, armor: 0.0, ability_cd: 15.0, ability_dur: 3.0, ability_name: "Deadeye", ability_desc: "3 s: +50% damage, shots pierce all, +20% crit", passive_desc: "Steady Aim: +10% crit chance", color: 0x6FD3E0FF, start_gun: W_RIFLE, start_melee: W_CROWBAR, class_card: 24 }
+    }
+    if id == CLASS_ENGINEER {
+        return ClassDef { id, name: "Engineer", role: "Builder", blurb: "The base is only as alive as its wrench.", hp: 110, speed: 5.0, armor: 0.0, ability_cd: 18.0, ability_dur: 8.0, ability_name: "Overclock", ability_desc: "Target structure in 7 m: full repair, +60% fire rate for 8 s", passive_desc: "Tinker: -15% build cost, repairs 2x faster and 50% cheaper, generators give +3 power", color: 0xFF7A4AFF, start_gun: W_SMG, start_melee: W_WRENCH, class_card: 25 }
+    }
+    if id == CLASS_MEDIC {
+        return ClassDef { id, name: "Medic", role: "Sustainer", blurb: "Keeps the crew breathing and the pockets full.", hp: 110, speed: 5.2, armor: 0.0, ability_cd: 16.0, ability_dur: 0.0, ability_name: "Field Kit", ability_desc: "Heal allies within 6 m for 45 HP, revive downed allies in radius, self-heal 30", passive_desc: "Triage: +25% scrap from crates, 2x revive speed, +1 medkit from med crates", color: 0x7BD88FFF, start_gun: W_SMG, start_melee: W_CROWBAR, class_card: 26 }
+    }
+    // CLASS_VANGUARD
+    ClassDef { id, name: "Vanguard", role: "Bulwark", blurb: "Stands where the wall is thinnest.", hp: 150, speed: 4.8, armor: 0.12, ability_cd: 14.0, ability_dur: 4.0, ability_name: "Bulwark", ability_desc: "4 s: zombies within 7 m are taunted to you; you take -40% damage", passive_desc: "Stalwart: -15% damage from Brutes and bosses", color: 0xFFB454FF, start_gun: W_PISTOL, start_melee: W_CROWBAR, class_card: 23 }
+}
+
+// ---------------------------------------------------------------- structures
+pub const S_BARRICADE: u8 = 0
+pub const S_AUTOGUN: u8 = 1
+pub const S_FLAME_VENT: u8 = 2
+pub const S_SHOCK_COIL: u8 = 3
+pub const S_GENERATOR: u8 = 4
+pub const S_MED_BAY: u8 = 5
+pub const NUM_STRUCTURES: u8 = 6
+
+pub struct StructureDef {
+    pub id: u8
+    pub name: str
+    pub desc: str
+    pub hp: i32
+    pub cost: u32
+    pub power_use: u8
+    pub power_give: u8
+    pub radius: f32
+    pub range: f32
+    pub dmg: f32
+    pub rate: f32
+    pub arc: f32
+    pub burn: f32
+    pub splash_r: f32
+    pub chain: u8
+    pub chain_hop: f32
+    pub heal_ps: f32
+    pub safe_r: f32
+}
+
+pub fn structure_def(id: u8) -> StructureDef {
+    if id == S_AUTOGUN {
+        return StructureDef { id, name: "Autogun", desc: "Shoots the nearest dead in 14 m.", hp: 140, cost: 40, power_use: 1, power_give: 0, radius: 0.8, range: 14.0, dmg: 12.0, rate: 4.0, arc: 0.0, burn: 0.0, splash_r: 0.0, chain: 0, chain_hop: 0.0, heal_ps: 0.0, safe_r: 0.0 }
+    }
+    if id == S_FLAME_VENT {
+        return StructureDef { id, name: "Flame Vent", desc: "Burns a 6.5 m cone. 3 pulses a second.", hp: 140, cost: 45, power_use: 1, power_give: 0, radius: 0.8, range: 6.5, dmg: 8.0, rate: 3.0, arc: 40.0, burn: 6.0, splash_r: 0.0, chain: 0, chain_hop: 0.0, heal_ps: 0.0, safe_r: 0.0 }
+    }
+    if id == S_SHOCK_COIL {
+        return StructureDef { id, name: "Shock Coil", desc: "Chains lightning through 3 dead in 9 m.", hp: 140, cost: 55, power_use: 2, power_give: 0, radius: 0.8, range: 9.0, dmg: 18.0, rate: 1.25, arc: 0.0, burn: 0.0, splash_r: 0.0, chain: 3, chain_hop: 4.5, heal_ps: 0.0, safe_r: 0.0 }
+    }
+    if id == S_GENERATOR {
+        return StructureDef { id, name: "Generator", desc: "Adds +2 power capacity (+3 for an Engineer).", hp: 160, cost: 30, power_use: 0, power_give: 2, radius: 0.8, range: 0.0, dmg: 0.0, rate: 0.0, arc: 0.0, burn: 0.0, splash_r: 0.0, chain: 0, chain_hop: 0.0, heal_ps: 0.0, safe_r: 0.0 }
+    }
+    if id == S_MED_BAY {
+        return StructureDef { id, name: "Med Bay", desc: "Heals nearby Wardens 4 HP/s while no dead are in 9 m.", hp: 160, cost: 35, power_use: 0, power_give: 0, radius: 0.8, range: 5.5, dmg: 0.0, rate: 0.0, arc: 0.0, burn: 0.0, splash_r: 0.0, chain: 0, chain_hop: 0.0, heal_ps: 4.0, safe_r: 9.0 }
+    }
+    // S_BARRICADE
+    StructureDef { id, name: "Barricade", desc: "A wall the dead must chew through.", hp: 240, cost: 20, power_use: 0, power_give: 0, radius: 0.9, range: 0.0, dmg: 0.0, rate: 0.0, arc: 0.0, burn: 0.0, splash_r: 0.0, chain: 0, chain_hop: 0.0, heal_ps: 0.0, safe_r: 0.0 }
+}
+
+pub const HEARTH_MAX_HP: i32 = 1000
+pub const HEARTH_RADIUS: f32 = 2.0
+pub const HEARTH_DAWN_HEAL: i32 = 250
+pub const PAD_COUNT: u8 = 14
+pub const BASE_POWER: u8 = 1
+pub const POWER_BLACKOUT: u8 = 0
+pub const PAD_REACH: f32 = 2.2
+pub const CRATE_REACH: f32 = 1.6
+pub const REVIVE_REACH: f32 = 1.6
+pub const REVIVE_TIME: f32 = 1.6
+pub const REVIVE_TIME_MEDIC: f32 = 0.8
+pub const REVIVED_HP_FRAC: f32 = 0.45
+pub const DODGE_DIST: f32 = 3.5
+pub const DODGE_TIME: f32 = 0.22
+pub const DODGE_CD: f32 = 2.5
+pub const MEDKIT_TIME: f32 = 1.5
+pub const MEDKIT_HEAL: i32 = 35
+pub const MEDKIT_MAX: u8 = 3
+pub const MEDKIT_START: u8 = 1
+
+// ---------------------------------------------------------------- zombies
+pub const Z_WALKER: u8 = 0
+pub const Z_RUNNER: u8 = 1
+pub const Z_SPITTER: u8 = 2
+pub const Z_BRUTE: u8 = 3
+pub const Z_BOSS: u8 = 4
+pub const NUM_ZOMBIE_KINDS: u8 = 5
+
+pub const BOSS_NONE: u8 = 255
+pub const BOSS_BUTCHER: u8 = 0
+pub const BOSS_BREAKER: u8 = 1
+pub const BOSS_ZERO: u8 = 2
+
+pub struct ZombieDef {
+    pub kind: u8
+    pub name: str
+    pub hp: i32
+    pub spd_min: f32
+    pub spd_max: f32
+    pub dmg_player: f32
+    pub dmg_struct: f32
+    pub cd: f32
+    pub radius: f32
+    pub xp: u32
+    pub scrap_chance: f32
+    pub aggro_r: f32
+    pub aggro_p: f32
+    pub speed_cap_add: f32
+}
+
+pub fn zombie_def(kind: u8) -> ZombieDef {
+    if kind == Z_RUNNER {
+        return ZombieDef { kind, name: "Runner", hp: 18, spd_min: 3.3, spd_max: 3.9, dmg_player: 5.0, dmg_struct: 8.0, cd: 0.6, radius: 0.30, xp: 3, scrap_chance: 0.12, aggro_r: 6.0, aggro_p: 0.70, speed_cap_add: 0.0 }
+    }
+    if kind == Z_SPITTER {
+        return ZombieDef { kind, name: "Spitter", hp: 45, spd_min: 1.6, spd_max: 1.6, dmg_player: 10.0, dmg_struct: 20.0, cd: 2.4, radius: 0.38, xp: 5, scrap_chance: 0.15, aggro_r: 0.0, aggro_p: 0.0, speed_cap_add: 0.0 }
+    }
+    if kind == Z_BRUTE {
+        return ZombieDef { kind, name: "Brute", hp: 320, spd_min: 0.9, spd_max: 0.9, dmg_player: 22.0, dmg_struct: 55.0, cd: 1.6, radius: 0.62, xp: 12, scrap_chance: 0.35, aggro_r: 0.0, aggro_p: 0.0, speed_cap_add: 0.0 }
+    }
+    if kind == Z_BOSS {
+        return ZombieDef { kind, name: "Abomination", hp: 1800, spd_min: 0.75, spd_max: 0.75, dmg_player: 28.0, dmg_struct: 80.0, cd: 2.2, radius: 1.10, xp: 60, scrap_chance: 1.0, aggro_r: 0.0, aggro_p: 0.0, speed_cap_add: 0.0 }
+    }
+    // Z_WALKER
+    ZombieDef { kind, name: "Walker", hp: 30, spd_min: 1.3, spd_max: 1.8, dmg_player: 6.0, dmg_struct: 12.0, cd: 0.9, radius: 0.34, xp: 2, scrap_chance: 0.20, aggro_r: 5.0, aggro_p: 0.35, speed_cap_add: 0.0 }
+}
+
+pub struct BossDef {
+    pub kind: u8
+    pub name: str
+    pub hp: i32
+    pub slam_cd: f32
+    pub slam_radius: f32
+    pub summon_kind: u8
+    pub summon_count: u8
+    pub summon_every: f32
+    pub spit_every: f32
+    pub struct_mult: f32
+}
+
+pub fn boss_def(kind: u8) -> BossDef {
+    if kind == BOSS_BREAKER {
+        return BossDef { kind, name: "Breaker", hp: 2200, slam_cd: 2.2, slam_radius: 3.0, summon_kind: Z_RUNNER, summon_count: 2, summon_every: 9.0, spit_every: 0.0, struct_mult: 1.0 }
+    }
+    if kind == BOSS_ZERO {
+        return BossDef { kind, name: "Patient Zero", hp: 2600, slam_cd: 2.2, slam_radius: 3.0, summon_kind: Z_WALKER, summon_count: 4, summon_every: 9.0, spit_every: 6.0, struct_mult: 1.0 }
+    }
+    BossDef { kind, name: "The Butcher", hp: 1500, slam_cd: 2.2, slam_radius: 3.0, summon_kind: Z_WALKER, summon_count: 4, summon_every: 9.0, spit_every: 0.0, struct_mult: 2.2 }
+}
+
+pub const BOSS_ENRAGE_FRAC: f32 = 0.5
+pub const ELITE_HP_MULT: f32 = 1.8
+pub const ELITE_SPEED_MULT: f32 = 1.15
+pub const ELITE_DMG_MULT: f32 = 1.2
+pub const ELITE_CHANCE_BLOOD_MOON: f32 = 0.10
+pub const BURN_DPS_SPITTER_POOL: f32 = 7.0
+pub const ACID_POOL_RADIUS: f32 = 1.6
+pub const ACID_POOL_TIME: f32 = 2.5
+pub const SPITTER_STOP_RANGE: f32 = 8.5
+pub const SPIT_FLIGHT: f32 = 0.8
+
+// ---------------------------------------------------------------- cards
+pub const NUM_CARDS: u8 = 28
+pub const CARD_HOLLOW: u8 = 0
+pub const CARD_RAPID: u8 = 1
+pub const CARD_QUICKHANDS: u8 = 2
+pub const CARD_FLEET: u8 = 3
+pub const CARD_THICK: u8 = 4
+pub const CARD_PLATING: u8 = 5
+pub const CARD_KEENER: u8 = 6
+pub const CARD_EXECUTIONER: u8 = 7
+pub const CARD_BORE: u8 = 8
+pub const CARD_HEAVY: u8 = 9
+pub const CARD_SCRAPPER: u8 = 10
+pub const CARD_FOCUSED: u8 = 11
+pub const CARD_CAREGIVER: u8 = 12
+pub const CARD_EMBER: u8 = 13
+pub const CARD_FROST: u8 = 14
+pub const CARD_FRAG: u8 = 15
+pub const CARD_LEECH: u8 = 16
+pub const CARD_ADRENALINE: u8 = 17
+pub const CARD_TURRET_DMG: u8 = 18
+pub const CARD_TURRET_ROF: u8 = 19
+pub const CARD_MASON: u8 = 20
+pub const CARD_WELDER: u8 = 21
+pub const CARD_HEARTHWARD: u8 = 22
+pub const CARD_BULWARK: u8 = 23
+pub const CARD_DEADEYE: u8 = 24
+pub const CARD_OVERCLOCK: u8 = 25
+pub const CARD_FIELDKIT: u8 = 26
+pub const CARD_MEDBAG: u8 = 27
+
+pub struct CardDef {
+    pub id: u8
+    pub name: str
+    pub desc: str
+    pub max_stacks: u8
+    pub class_mask: u8   // 0 = any class, else bit (1 << class_id)
+}
+
+pub fn card_def(id: u8) -> CardDef {
+    if id == CARD_RAPID { return CardDef { id, name: "Trigger Discipline", desc: "+12% fire rate", max_stacks: 3, class_mask: 0 } }
+    if id == CARD_QUICKHANDS { return CardDef { id, name: "Quick Hands", desc: "-20% reload time", max_stacks: 2, class_mask: 0 } }
+    if id == CARD_FLEET { return CardDef { id, name: "Fleet Foot", desc: "+8% move speed", max_stacks: 3, class_mask: 0 } }
+    if id == CARD_THICK { return CardDef { id, name: "Thick Skin", desc: "+20 max HP and heal 20", max_stacks: 3, class_mask: 0 } }
+    if id == CARD_PLATING { return CardDef { id, name: "Scrap Plating", desc: "+8% damage reduction", max_stacks: 3, class_mask: 0 } }
+    if id == CARD_KEENER { return CardDef { id, name: "Keener Eye", desc: "+10% crit chance", max_stacks: 2, class_mask: 0 } }
+    if id == CARD_EXECUTIONER { return CardDef { id, name: "Executioner", desc: "+40% crit damage", max_stacks: 2, class_mask: 0 } }
+    if id == CARD_BORE { return CardDef { id, name: "Bore Rounds", desc: "+1 pierce on guns", max_stacks: 2, class_mask: 0 } }
+    if id == CARD_HEAVY { return CardDef { id, name: "Heavy Swing", desc: "+25% knockback", max_stacks: 2, class_mask: 0 } }
+    if id == CARD_SCRAPPER { return CardDef { id, name: "Scrapper", desc: "+20% scrap from all sources", max_stacks: 3, class_mask: 0 } }
+    if id == CARD_FOCUSED { return CardDef { id, name: "Focused", desc: "-15% ability cooldown", max_stacks: 2, class_mask: 0 } }
+    if id == CARD_CAREGIVER { return CardDef { id, name: "Caregiver", desc: "+50% revive speed", max_stacks: 2, class_mask: 0 } }
+    if id == CARD_EMBER { return CardDef { id, name: "Ember Rounds", desc: "Hits apply Burn 3 dps for 2 s", max_stacks: 2, class_mask: 0 } }
+    if id == CARD_FROST { return CardDef { id, name: "Frost Rounds", desc: "Hits chill: -25% speed for 2 s", max_stacks: 2, class_mask: 0 } }
+    if id == CARD_FRAG { return CardDef { id, name: "Frag Rounds", desc: "Hits splash 15% damage in 1.2 m", max_stacks: 2, class_mask: 0 } }
+    if id == CARD_LEECH { return CardDef { id, name: "Bloodthirst", desc: "Heal 2 HP per kill", max_stacks: 2, class_mask: 0 } }
+    if id == CARD_ADRENALINE { return CardDef { id, name: "Adrenaline", desc: "+15% fire rate below 50% HP", max_stacks: 1, class_mask: 0 } }
+    if id == CARD_TURRET_DMG { return CardDef { id, name: "Loader's Touch", desc: "+20% turret damage", max_stacks: 2, class_mask: 0 } }
+    if id == CARD_TURRET_ROF { return CardDef { id, name: "Servo Tuning", desc: "+15% turret fire rate", max_stacks: 2, class_mask: 0 } }
+    if id == CARD_MASON { return CardDef { id, name: "Masonry", desc: "+25% structure max HP", max_stacks: 2, class_mask: 0 } }
+    if id == CARD_WELDER { return CardDef { id, name: "Field Welding", desc: "+30% repair efficiency", max_stacks: 2, class_mask: 0 } }
+    if id == CARD_HEARTHWARD { return CardDef { id, name: "Hearthward", desc: "The Hearth takes 10% less damage", max_stacks: 1, class_mask: 0 } }
+    if id == CARD_BULWARK { return CardDef { id, name: "Ironclad", desc: "Bulwark +1.5 s and +10% damage reduction", max_stacks: 2, class_mask: 1 } }
+    if id == CARD_DEADEYE { return CardDef { id, name: "Cold Nerve", desc: "Deadeye +1 s and +15% crit damage", max_stacks: 2, class_mask: 2 } }
+    if id == CARD_OVERCLOCK { return CardDef { id, name: "Overclock+", desc: "Overclock lasts +2 s and bonus +20%", max_stacks: 2, class_mask: 4 } }
+    if id == CARD_FIELDKIT { return CardDef { id, name: "Field Kit+", desc: "Field Kit heals +20 and radius +1.5 m", max_stacks: 2, class_mask: 8 } }
+    if id == CARD_MEDBAG { return CardDef { id, name: "Field Bag", desc: "+1 max medkit", max_stacks: 2, class_mask: 8 } }
+    CardDef { id, name: "Hollow Points", desc: "+15% damage", max_stacks: 3, class_mask: 0 }
+}
+
+// ---------------------------------------------------------------- modifiers
+pub const M_NONE: u8 = 0
+pub const M_BLOOD_MOON: u8 = 1
+pub const M_FOG: u8 = 2
+pub const M_STAMPEDE: u8 = 3
+pub const M_BLACKOUT: u8 = 4
+pub const M_TOXIC_RAIN: u8 = 5
+pub const NUM_MODIFIERS: u8 = 6
+
+pub struct ModifierDef { pub id: u8, pub name: str, pub desc: str, pub color: u32 }
+
+pub fn modifier_def(id: u8) -> ModifierDef {
+    if id == M_BLOOD_MOON { return ModifierDef { id, name: "Blood Moon", desc: "+25% horde; 10% of the dead are elites", color: 0xFF4D4DFF } }
+    if id == M_FOG { return ModifierDef { id, name: "Fog", desc: "Vision closes to 15 m around Wardens and the Hearth", color: 0x9B7BFFFF } }
+    if id == M_STAMPEDE { return ModifierDef { id, name: "Stampede", desc: "More Runners, and they are faster", color: 0xFF7A2FFF } }
+    if id == M_BLACKOUT { return ModifierDef { id, name: "Blackout", desc: "No base power tonight; Generators only", color: 0x6CB6FFFF } }
+    if id == M_TOXIC_RAIN { return ModifierDef { id, name: "Toxic Rain", desc: "More Spitters; their acid burns hotter", color: 0xB6F06AFF } }
+    ModifierDef { id, name: "Clear Night", desc: "No modifier", color: 0xA7A79BFF }
+}
+
+// ---------------------------------------------------------------- campaign schedule
+/// Nights 1..12.
+pub fn campaign_map(night: u8) -> u8 {
+    if night <= 4u8 { return 0u8 }
+    if night <= 8u8 { return 1u8 }
+    2u8
+}
+
+pub fn campaign_modifier(night: u8) -> u8 {
+    if night == 2u8 || night == 10u8 { return M_FOG }
+    if night == 3u8 || night == 5u8 { return M_STAMPEDE }
+    if night == 6u8 { return M_BLACKOUT }
+    if night == 7u8 || night == 11u8 { return M_TOXIC_RAIN }
+    if night == 9u8 { return M_BLOOD_MOON }
+    M_NONE
+}
+
+/// Returns BOSS_NONE or a boss kind.
+pub fn campaign_boss(night: u8) -> u8 {
+    if night == 4u8 { return BOSS_BUTCHER }
+    if night == 8u8 { return BOSS_BREAKER }
+    if night == 12u8 { return BOSS_ZERO }
+    BOSS_NONE
+}
+
+pub fn is_boss_night(night: u8) -> bool {
+    night >= 13u8 && (night % 4u8) == 0u8
+}
+
+pub fn boss_for_night(night: u8) -> u8 {
+    if night <= 12u8 { return campaign_boss(night) }
+    if (night % 4u8) != 0u8 { return BOSS_NONE }
+    let k = ((night - 13u8) / 4u8) % 3u8
+    if k == 0u8 { return BOSS_BUTCHER }
+    if k == 1u8 { return BOSS_BREAKER }
+    BOSS_ZERO
+}
+
+/// Endless modifier cycle for nights >= 13.
+pub fn endless_modifier(night: u8) -> u8 {
+    if night < 13u8 { return M_NONE }
+    let k = (night - 13u8) % 6u8
+    if k == 0u8 { return M_BLOOD_MOON }
+    if k == 1u8 { return M_FOG }
+    if k == 2u8 { return M_STAMPEDE }
+    if k == 3u8 { return M_BLACKOUT }
+    if k == 4u8 { return M_TOXIC_RAIN }
+    M_NONE
+}
+
+pub fn modifier_for_night(night: u8) -> u8 {
+    if night <= 12u8 { return campaign_modifier(night) }
+    endless_modifier(night)
+}
+
+pub fn map_for_night(night: u8) -> u8 {
+    if night <= 12u8 { return campaign_map(night) }
+    2u8
+}
+
+// ---------------------------------------------------------------- difficulty + scaling
+pub const DIFF_RECRUIT: u8 = 0
+pub const DIFF_WARDEN: u8 = 1
+pub const DIFF_NIGHTMARE: u8 = 2
+
+pub fn diff_hp(d: u8) -> f32 {
+    if d == DIFF_RECRUIT { return 0.8 }
+    if d == DIFF_NIGHTMARE { return 1.3 }
+    1.0
+}
+
+pub fn diff_dmg(d: u8) -> f32 {
+    if d == DIFF_RECRUIT { return 0.8 }
+    if d == DIFF_NIGHTMARE { return 1.25 }
+    1.0
+}
+
+pub fn diff_count(d: u8) -> f32 {
+    if d == DIFF_NIGHTMARE { return 1.15 }
+    1.0
+}
+
+pub fn diff_start_scrap(d: u8) -> u32 {
+    if d == DIFF_NIGHTMARE { return 40 }
+    80
+}
+
+pub fn diff_name(d: u8) -> str {
+    if d == DIFF_RECRUIT { return "Recruit" }
+    if d == DIFF_NIGHTMARE { return "Nightmare" }
+    "Warden"
+}
+
+pub fn hp_scale(night: u8) -> f32 { 1.0 + 0.11 * (night.to_f32() - 1.0) }
+pub fn dmg_scale(night: u8) -> f32 { 1.0 + 0.055 * (night.to_f32() - 1.0) }
+pub fn spd_scale(night: u8) -> f32 { clampf(1.0 + 0.012 * (night.to_f32() - 1.0), 1.0, 1.30) }
+
+/// Threat budget T(n).
+pub fn threat(night: u8) -> f32 {
+    let n = night.to_f32()
+    30.0 + 12.0 * n + 0.7 * n * n
+}
+
+pub struct WaveComp {
+    pub walkers: u16
+    pub runners: u16
+    pub spitters: u16
+    pub brutes: u16
+    pub boss: u8            // BOSS_NONE or boss kind
+    pub total: u16
+    pub elite_pct: f32      // 0..1
+}
+
+fn round_u32(x: f32) -> u32 {
+    if x <= 0.0 { return 0u32 }
+    std.f32.floor(x + 0.5).to_u32()
+}
+
+pub fn wave_comp(night: u8, difficulty: u8, modifier: u8, wave: u8) -> WaveComp {
+    let boss_night = boss_for_night(night) != BOSS_NONE
+    let blood = modifier == M_BLOOD_MOON
+    let stampede = modifier == M_STAMPEDE
+    let toxic = modifier == M_TOXIC_RAIN
+    let t = threat(night) * diff_count(difficulty)
+    if blood { t *= 1.25 }
+    if boss_night && wave == 2u8 {
+        let boss = boss_for_night(night)
+        let w = round_u32(0.15 * t)
+        let total = w.to_u16()
+        return WaveComp { walkers: total, runners: 0, spitters: 0, brutes: 0, boss, total, elite_pct: if blood { ELITE_CHANCE_BLOOD_MOON } else { 0.0 } }
+    }
+    let weight = if wave == 0u8 { 0.28 } else if wave == 1u8 { 0.34 } else { 0.38 }
+    let wave_t = t * weight
+    if boss_night { wave_t *= 0.70 }
+    let brutes = 0u32
+    if night >= 5u8 {
+        brutes = ((night.to_u32() - 3u32) / 2u32) + if wave == 1u8 { 1u32 } else { 0u32 }
+        if brutes > 3u32 { brutes = 3u32 }
+    }
+    let spitters = 0u32
+    if night >= 3u8 {
+        spitters = (night.to_u32() - 2u32) + if wave == 1u8 { 1u32 } else { 0u32 }
+        if spitters > 6u32 { spitters = 6u32 }
+    }
+    if toxic { spitters += 2u32 }
+    let share = 0.0
+    let n_f = night.to_f32()
+    if night >= 2u8 {
+        share = clampf(0.08 * (n_f - 1.0), 0.0, 0.35)
+    }
+    if stampede { share = clampf(share + 0.15, 0.0, 0.50) }
+    // Specials may take at most 60% of the wave budget; trim spitters first, then brutes.
+    let cap = wave_t * 0.6
+    let spend = brutes.to_f32() * 9.0 + spitters.to_f32() * 3.0
+    while spend > cap && spitters > 0u32 {
+        spitters -= 1u32
+        spend = brutes.to_f32() * 9.0 + spitters.to_f32() * 3.0
+    }
+    while spend > cap && brutes > 0u32 {
+        brutes -= 1u32
+        spend = brutes.to_f32() * 9.0 + spitters.to_f32() * 3.0
+    }
+    let remain = wave_t - spend
+    if remain < 0.0 { remain = 0.0 }
+    let runner_t = remain * share
+    let walker_t = remain - runner_t
+    let runners = round_u32(runner_t / 1.4)
+    let walkers = round_u32(walker_t)
+    let total = (walkers + runners + spitters + brutes).to_u16()
+    WaveComp { walkers: walkers.to_u16(), runners: runners.to_u16(), spitters: spitters.to_u16(), brutes: brutes.to_u16(), boss: BOSS_NONE, total, elite_pct: if blood { ELITE_CHANCE_BLOOD_MOON } else { 0.0 } }
+}
+
+/// Spawn window for wave w (ticks at 30 Hz) and the gap before the next wave.
+pub fn wave_spawn_ticks(wave: u8) -> u32 { (12u32 + 2u32 * wave.to_u32()) * 30u32 }
+pub const WAVE_GAP_TICKS: u32 = 16u32 * 30u32;
+pub const WAVE_COUNT: u8 = 3
+pub const DAY_SECONDS: u32 = 75u32
+pub const DAY_TICKS: u32 = DAY_SECONDS * 30u32
+
+// ---------------------------------------------------------------- xp + levels
+pub const LEVEL_MAX: u8 = 30
+
+pub fn xp_to_next(level: u8) -> u32 {
+    // level 1 -> 2 needs 30, level 2 -> 3 needs 42, ...
+    18u32 + 12u32 * level.to_u32()
+}
+
+pub fn new_member(name: str, class_id: u8) -> Member {
+    Member { name: name.clone(), class_id, level: 1, xp: 0, pending_picks: 0, cards: [], equipped_gun: 0, equipped_melee: 0 }
+}
+
+test "content tables have expected sizes" {
+    assert NUM_WEAPONS == 9 && NUM_CLASSES == 4 && NUM_STRUCTURES == 6 && NUM_CARDS == 28
+    assert NUM_MODIFIERS == 6 && NUM_ZOMBIE_KINDS == 5
+    let w = weapon_def(W_RIFLE)
+    assert w.name == "Longspur" && w.pierce == 1
+    let s = structure_def(S_SHOCK_COIL)
+    assert s.power_use == 2 && s.chain == 3
+    let c = class_def(CLASS_ENGINEER)
+    assert c.start_melee == W_WRENCH
+}
+
+test "card class masks gate class cards" {
+    assert card_def(CARD_BULWARK).class_mask == 1
+    assert card_def(CARD_DEADEYE).class_mask == 2
+    assert card_def(CARD_OVERCLOCK).class_mask == 4
+    assert card_def(CARD_FIELDKIT).class_mask == 8
+    assert card_def(CARD_HOLLOW).class_mask == 0
+}
+
+test "threat and wave composition grow with night" {
+    assert threat(1) < threat(4) && threat(4) < threat(12)
+    let n1 = wave_comp(1u8, DIFF_WARDEN, M_NONE, 0u8)
+    assert n1.total > 0 && n1.runners == 0 && n1.spitters == 0 && n1.brutes == 0 && n1.boss == BOSS_NONE
+    let n4 = wave_comp(4u8, DIFF_WARDEN, M_NONE, 2u8)
+    assert n4.boss == BOSS_BUTCHER && n4.walkers > 0
+    let n12 = wave_comp(12u8, DIFF_WARDEN, M_NONE, 2u8)
+    assert n12.boss == BOSS_ZERO
+    let n8 = wave_comp(8u8, DIFF_WARDEN, M_NONE, 0u8)
+    assert n8.runners > 0 && n8.brutes > 0
+    let n9 = wave_comp(9u8, DIFF_WARDEN, M_NONE, 1u8)
+    assert n9.runners > 0 && n9.spitters > 0 && n9.brutes > 0
+    let nm = wave_comp(9u8, DIFF_WARDEN, M_BLOOD_MOON, 1u8)
+    assert nm.total > n9.total && nm.elite_pct > 0.0
+}
+
+test "campaign schedule" {
+    assert campaign_map(1) == 0 && campaign_map(5) == 1 && campaign_map(12) == 2
+    assert campaign_boss(4) == BOSS_BUTCHER && campaign_boss(8) == BOSS_BREAKER && campaign_boss(12) == BOSS_ZERO
+    assert campaign_boss(3) == BOSS_NONE
+    assert modifier_for_night(2) == M_FOG && modifier_for_night(1) == M_NONE
+    assert map_for_night(13) == 2
+    assert boss_for_night(16) == BOSS_BUTCHER && boss_for_night(20) == BOSS_BREAKER && boss_for_night(24) == BOSS_ZERO
+    assert is_boss_night(16) && !is_boss_night(15)
+}
+
+test "xp thresholds" {
+    assert xp_to_next(1) == 30
+    assert xp_to_next(2) == 42
+    assert xp_to_next(30) == 378
+}

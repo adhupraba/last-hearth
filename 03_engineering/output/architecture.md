@@ -75,7 +75,7 @@ pub fn weapon_stats(inst: WeaponInst, cards: [CardStack]) -> WeaponStats
 ```
 
 `Input` per player per tick:
-`aim_x, aim_z: f32` (world cursor), `move: bool` (LMB held on ground), `fire: bool` (LMB held on
+`aim_x, aim_z: f32` (world cursor), `walk: bool` (LMB held on ground), `fire: bool` (LMB held on
 enemy), `fire_target: u32` (0 = direction of aim, else zombie id), `ability: bool` (edge),
 `interact_pressed: bool`, `interact_held: bool`, `dodge: bool` (edge), `medkit: bool` (edge),
 `swap: bool` (edge), `ready: bool` (edge/held toggle), `build_choice: u8` (0/1..6, edge),
@@ -101,6 +101,14 @@ solo). Rendering happens every `ui` frame with the newest state. In co-op the cl
 `new_night` and whenever `structures` changes (build/destroy). Cost: orth 10, diag 14, static
 obstacle blocked, structure cell +25 (+40 barricade). 8-neighbour, deterministic neighbour order
 (N, E, S, W, NE, SE, SW, NW).
+
+## 3b. State shape (implemented in `core/state.blood`)
+
+`Input`, `Event`, `Player`, `Zombie`, `Structure`, `Projectile`, `Pool`, `Crate`, `SpawnOrder`,
+`WaveState`, `Sim`, `Prompt`, `PlayerSetup` live in `core/state.blood` / `core/save.blood`. Field
+names there are the contract: put sim results in `Sim` fields so render/snapshot/save read them;
+phase constants `PHASE_DAY/NIGHT/DAWN/DEFEAT`, event kinds, `PROJ_*`, `TK_*`, `CRATE_*`, prompt
+kinds, and `OUTCOME_*` are defined in the same file.
 
 ## 4. Events (render + audio + HUD)
 

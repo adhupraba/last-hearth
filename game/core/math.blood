@@ -1,0 +1,182 @@
+namespace lh.core
+
+@derive(Copy, Eq)
+pub struct V2 { pub x: f32, pub z: f32 }
+
+pub fn v2(x: f32, z: f32) -> V2 { V2 { x, z } }
+
+pub fn v2_len(v: V2) -> f32 { std.f32.sqrt(v.x * v.x + v.z * v.z) }
+
+pub fn v2_dist(a: V2, b: V2) -> f32 {
+    let dx = a.x - b.x
+    let dz = a.z - b.z
+    std.f32.sqrt(dx * dx + dz * dz)
+}
+
+pub fn v2_dist2(a: V2, b: V2) -> f32 {
+    let dx = a.x - b.x
+    let dz = a.z - b.z
+    dx * dx + dz * dz
+}
+
+pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    x
+}
+
+pub fn lerpf(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * clampf(t, 0.0, 1.0) }
+
+pub fn signf(x: f32) -> f32 {
+    if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 }
+}
+
+/// Unit vector toward `to` from `from`; (1, 0) if coincident.
+pub fn dir_to(from: V2, to: V2) -> V2 {
+    let dx = to.x - from.x
+    let dz = to.z - from.z
+    let d = std.f32.sqrt(dx * dx + dz * dz)
+    if d < 0.00001 { return V2 { x: 1.0, z: 0.0 } }
+    V2 { x: dx / d, z: dz / d }
+}
+
+pub fn v2_norm(v: V2) -> V2 {
+    let d = v2_len(v)
+    if d < 0.00001 { return V2 { x: 0.0, z: 0.0 } }
+    V2 { x: v.x / d, z: v.z / d }
+}
+
+/// Squared distance from point p to segment ab.
+pub fn point_seg_d2(px: f32, pz: f32, ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
+    let abx = bx - ax
+    let abz = bz - az
+    let len2 = abx * abx + abz * abz
+    let t = if len2 < 0.000001 { 0.0 } else { clampf(((px - ax) * abx + (pz - az) * abz) / len2, 0.0, 1.0) }
+    let cx = ax + abx * t
+    let cz = az + abz * t
+    let dx = px - cx
+    let dz = pz - cz
+    dx * dx + dz * dz
+}
+
+/// Ray (origin + t*dir, t in [0, max_t]) vs circle. Returns entry t or -1.
+pub fn ray_circle(ox: f32, oz: f32, dx: f32, dz: f32, max_t: f32, cx: f32, cz: f32, r: f32) -> f32 {
+    let fx = ox - cx
+    let fz = oz - cz
+    let a = dx * dx + dz * dz
+    if a < 0.000001 { return -1.0 }
+    let b = 2.0 * (fx * dx + fz * dz)
+    let c = fx * fx + fz * fz - r * r
+    if c <= 0.0 { return 0.0 }
+    let disc = b * b - 4.0 * a * c
+    if disc < 0.0 { return -1.0 }
+    let s = std.f32.sqrt(disc)
+    let t = (-b - s) / (2.0 * a)
+    if t >= 0.0 && t <= max_t { return t }
+    -1.0
+}
+
+/// Ray vs axis-aligned box (cx,cz centre, half extents hw,hd). Returns entry t in [0,max_t] or -1.
+pub fn ray_aabb(ox: f32, oz: f32, dx: f32, dz: f32, max_t: f32, cx: f32, cz: f32, hw: f32, hd: f32) -> f32 {
+    let tmin = 0.0
+    let tmax = max_t
+    let minx = cx - hw
+    let maxx = cx + hw
+    let minz = cz - hd
+    let maxz = cz + hd
+    if dx.abs() < 0.000001 {
+        if ox < minx || ox > maxx { return -1.0 }
+    } else {
+        let t1 = (minx - ox) / dx
+        let t2 = (maxx - ox) / dx
+        if t1 > t2 { let tmp = t1; t1 = t2; t2 = tmp }
+        if t1 > tmin { tmin = t1 }
+        if t2 < tmax { tmax = t2 }
+        if tmin > tmax { return -1.0 }
+    }
+    if dz.abs() < 0.000001 {
+        if oz < minz || oz > maxz { return -1.0 }
+    } else {
+        let t1 = (minz - oz) / dz
+        let t2 = (maxz - oz) / dz
+        if t1 > t2 { let tmp = t1; t1 = t2; t2 = tmp }
+        if t1 > tmin { tmin = t1 }
+        if t2 < tmax { tmax = t2 }
+        if tmin > tmax { return -1.0 }
+    }
+    if tmax < 0.0 { return -1.0 }
+    tmin
+}
+
+/// Push a circle (pos, r) out of an AABB. Returns corrected position.
+pub fn circle_push_aabb(px: f32, pz: f32, r: f32, cx: f32, cz: f32, hw: f32, hd: f32) -> V2 {
+    let nx = clampf(px, cx - hw, cx + hw)
+    let nz = clampf(pz, cz - hd, cz + hd)
+    let dx = px - nx
+    let dz = pz - nz
+    let d2 = dx * dx + dz * dz
+    if d2 >= r * r { return V2 { x: px, z: pz } }
+    if d2 > 0.0000001 {
+        let d = std.f32.sqrt(d2)
+        let push = r - d
+        return V2 { x: px + (dx / d) * push, z: pz + (dz / d) * push }
+    }
+    // centre is inside the box: push out through the nearest face
+    let left = px - (cx - hw)
+    let right = (cx + hw) - px
+    let up = pz - (cz - hd)
+    let down = (cz + hd) - pz
+    let best = left
+    let axis = 0u8
+    if right < best { best = right; axis = 1 }
+    if up < best { best = up; axis = 2 }
+    if down < best { best = down; axis = 3 }
+    match axis {
+        0u8 => V2 { x: cx - hw - r, z: pz }
+        1u8 => V2 { x: cx + hw + r, z: pz }
+        2u8 => V2 { x: px, z: cz - hd - r }
+        _ => V2 { x: px, z: cz + hd + r }
+    }
+}
+
+/// Push a circle out of another circle (static). Returns corrected position.
+pub fn circle_push_circle(px: f32, pz: f32, r: f32, cx: f32, cz: f32, cr: f32) -> V2 {
+    let dx = px - cx
+    let dz = pz - cz
+    let min_d = r + cr
+    let d2 = dx * dx + dz * dz
+    if d2 >= min_d * min_d { return V2 { x: px, z: pz } }
+    if d2 < 0.0000001 {
+        return V2 { x: px + min_d, z: pz }
+    }
+    let d = std.f32.sqrt(d2)
+    let push = min_d - d
+    V2 { x: px + (dx / d) * push, z: pz + (dz / d) * push }
+}
+
+/// Shortest signed angle difference a - b in radians, wrapped to [-pi, pi].
+pub fn angle_delta(a: f32, b: f32) -> f32 {
+    let d = a - b
+    let tau = 6.2831855
+    while d > 3.1415927 { d -= tau }
+    while d < -3.1415927 { d += tau }
+    d
+}
+
+pub fn deg_to_rad(d: f32) -> f32 { d * 0.017453292 }
+
+test "ray circle hits and misses" {
+    assert ray_circle(0.0, 0.0, 1.0, 0.0, 10.0, 5.0, 0.0, 1.0) > 3.9
+    assert ray_circle(0.0, 0.0, 1.0, 0.0, 10.0, 5.0, 5.0, 1.0) < 0.0
+}
+
+test "ray aabb entry" {
+    let t = ray_aabb(0.0, 0.0, 1.0, 0.0, 10.0, 5.0, 0.0, 1.0, 1.0)
+    assert t > 3.9 && t < 4.1
+    assert ray_aabb(0.0, 0.0, 1.0, 0.0, 3.0, 5.0, 0.0, 1.0, 1.0) < 0.0
+}
+
+test "circle push resolves overlap" {
+    let p = circle_push_aabb(0.0, 0.0, 0.5, 0.0, 0.0, 1.0, 1.0)
+    assert p.x == 1.5 || p.x == -1.5 || p.z == 1.5 || p.z == -1.5
+}

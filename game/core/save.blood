@@ -1,0 +1,547 @@
+namespace lh.core
+
+// Persistent profile / crew save. One schema for solo and co-op (crew).
+// See 01_design/output/campaign.md §4. JSON-encoded by the host store.
+
+@derive(std.Json, Copy, Eq)
+pub struct CardStack { pub card: u8, pub stacks: u8 }
+
+@derive(std.Json, Copy, Eq)
+pub struct WeaponInst {
+    pub base: u8 = 0
+    pub tier: u8 = 0
+    pub affix_a: u8 = AFFIX_NONE
+    pub affix_b: u8 = AFFIX_NONE
+}
+
+@derive(std.Json)
+pub struct Member {
+    pub name: str
+    pub class_id: u8 = CLASS_VANGUARD
+    pub level: u8 = 1
+    pub xp: u32 = 0
+    pub pending_picks: u8 = 0
+    pub cards: Vec<CardStack> = []
+    pub equipped_gun: u16 = 0
+    pub equipped_melee: u16 = 0
+}
+
+@derive(std.Json)
+pub struct RunStats {
+    pub nights_cleared: u32 = 0
+    pub kills: u32 = 0
+    pub deaths: u32 = 0
+    pub scrap_earned: u32 = 0
+}
+
+@derive(std.Json)
+pub struct RunSave {
+    pub schema: u16 = 1
+    pub crew_name: str = "Warden"
+    pub difficulty: u8 = DIFF_WARDEN
+    pub seed: u64 = 1
+    pub campaign_night: u8 = 1       // next night to play, 1..13
+    pub endless_unlocked: bool = false
+    pub endless_best: u32 = 0
+    pub best_night_reached: u8 = 1
+    pub scrap_bank: u32 = 80
+    pub unlocks: Vec<u8> = []        // extra weapon base ids unlocked
+    pub armory: Vec<WeaponInst> = []
+    pub members: Vec<Member> = []
+    pub stats: RunStats = RunStats {}
+}
+
+pub const SAVE_SCHEMA: u16 = 1;
+pub const MAX_CREW: u8 = 4
+pub const MAX_LEVEL: u8 = 30
+
+pub fn new_save(crew_name: str, difficulty: u8, seed: u64) -> RunSave {
+    let s = RunSave {
+        schema: SAVE_SCHEMA,
+        crew_name: crew_name.clone(),
+        difficulty,
+        seed,
+        campaign_night: 1,
+        endless_unlocked: false,
+        endless_best: 0,
+        best_night_reached: 1,
+        scrap_bank: diff_start_scrap(difficulty),
+        unlocks: [],
+        armory: [],
+        members: [],
+        stats: RunStats {},
+    }
+    for i in 0..STARTER_WEAPONS.len() {
+        s.armory.push(WeaponInst { base: STARTER_WEAPONS[i], tier: 0, affix_a: AFFIX_NONE, affix_b: AFFIX_NONE })
+    }
+    let m = new_member(crew_name, CLASS_VANGUARD)
+    let (g, me) = default_loadout(s, CLASS_VANGUARD)
+    m.equipped_gun = g
+    m.equipped_melee = me
+    s.members.push(m)
+    s
+}
+
+pub fn save_encode(s: RunSave) -> str {
+    std.json.encode(s)
+}
+
+pub enum SaveError { Bad }
+
+pub fn save_decode(text: str) -> RunSave fails { std.json.Bad, SaveError } {
+    let s = std.json.decode<RunSave>(text)?
+    if s.schema != SAVE_SCHEMA { fail SaveError.Bad }
+    if s.members.len() == 0u64 || s.members.len() > 4u64 { fail SaveError.Bad }
+    if s.armory.len() == 0u64 { fail SaveError.Bad }
+    s
+}
+
+/// Indices (in `armory`) of the first Worn gun/melee matching a class kit.
+pub fn default_loadout(s: RunSave, class_id: u8) -> (u16, u16) {
+    let cd = class_def(class_id)
+    let gun: u16 = 0
+    let melee: u16 = 0
+    let found_gun = false
+    let found_melee = false
+    for i in 0..s.armory.len() {
+        if !found_gun && s.armory[i].base == cd.start_gun { gun = i.to_u16(); found_gun = true }
+        if !found_melee && s.armory[i].base == cd.start_melee { melee = i.to_u16(); found_melee = true }
+    }
+    (gun, melee)
+}
+
+pub fn add_member(mut s: RunSave, name: str, class_id: u8) -> u64 {
+    let m = new_member(name, class_id)
+    let (g, me) = default_loadout(s, class_id)
+    m.equipped_gun = g
+    m.equipped_melee = me
+    s.members.push(m)
+    s.members.len() - 1u64
+}
+
+pub fn armory_has_base(s: RunSave, base: u8) -> bool {
+    for i in 0..s.armory.len() {
+        if s.armory[i].base == base { return true }
+    }
+    false
+}
+
+pub fn armory_add(mut s: RunSave, w: WeaponInst) -> u16 {
+    s.armory.push(w)
+    (s.armory.len() - 1u64).to_u16()
+}
+
+/// Unique unlocked weapon base ids (for crate rolls), in armory order.
+pub fn available_bases(s: RunSave) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..s.armory.len() {
+        let b = s.armory[i].base
+        if !out.contains(b) { out.push(b) }
+    }
+    out
+}
+
+/// Adds the unlock weapon for a night if this clear earns one. Returns Some(base) if newly added.
+pub fn unlock_for_clear(mut s: RunSave, night: u8) -> Option<u8> {
+    let base = 254u8
+    if night == UNLOCK_FLAMER_NIGHT { base = W_FLAMER }
+    if night == UNLOCK_SLEDGE_NIGHT { base = W_SLEDGE }
+    if night == UNLOCK_LAUNCHER_NIGHT { base = W_LAUNCHER }
+    if base == 254u8 { return Option.None }
+    if armory_has_base(s, base) { return Option.None }
+    s.unlocks.push(base)
+    s.armory.push(WeaponInst { base, tier: 0, affix_a: AFFIX_NONE, affix_b: AFFIX_NONE })
+    Option.Some(base)
+}
+
+/// Roll a dropped weapon (tier + affixes) from the unlocked pool. `rng` advances.
+pub fn roll_weapon_drop(s: RunSave, mut rng: Rng) -> WeaponInst {
+    let bases = available_bases(s)
+    let pick = rng.range_u32(bases.len().to_u32()).to_u64()
+    let base = bases[pick]
+    let def = weapon_def(base)
+    let roll = rng.range_u32(100u32)
+    let tier = 0u8
+    if roll < 3u32 { tier = 3u8 }
+    else if roll < 15u32 { tier = 2u8 }
+    else if roll < 45u32 { tier = 1u8 }
+    let is_melee = def.kind == WKIND_MELEE
+    let count = if is_melee { if tier >= 2u8 { 1u8 } else { 0u8 } } else { tier_def(tier).affixes }
+    let a = AFFIX_NONE
+    let b = AFFIX_NONE
+    if count >= 1u8 { a = rng.range_u32(NUM_AFFIXES.to_u32()).to_u8() }
+    if count >= 2u8 {
+        b = rng.range_u32(NUM_AFFIXES.to_u32()).to_u8()
+        if b == a { b = ((b.to_u32() + 1u32) % NUM_AFFIXES.to_u32()).to_u8() }
+    }
+    WeaponInst { base, tier, affix_a: a, affix_b: b }
+}
+
+pub fn weapon_instance_name(w: WeaponInst) -> str {
+    let def = weapon_def(w.base)
+    let tier = tier_def(w.tier)
+    "${tier.name} ${def.name}"
+}
+
+// ---------------------------------------------------------------- xp / levels
+
+/// Adds xp to a member, leveling up and queueing card picks. Returns levels gained.
+pub fn apply_xp(mut s: RunSave, member_ix: u64, xp: u32) -> u8 {
+    if member_ix >= s.members.len() { return 0u8 }
+    if s.members[member_ix].level >= MAX_LEVEL { return 0u8 }
+    s.members[member_ix].xp += xp
+    let gained = 0u8
+    while s.members[member_ix].level < MAX_LEVEL {
+        let need = xp_to_next(s.members[member_ix].level)
+        if s.members[member_ix].xp < need { break }
+        s.members[member_ix].xp -= need
+        s.members[member_ix].level += 1u8
+        s.members[member_ix].pending_picks += 1u8
+        gained += 1u8
+    }
+    if s.members[member_ix].level >= MAX_LEVEL { s.members[member_ix].xp = 0u32 }
+    gained
+}
+
+/// Three distinct card offers for a member, or 255 in unused slots.
+@derive(Copy, Eq)
+pub struct Offers { pub a: u8, pub b: u8, pub c: u8 }
+
+pub fn offer_at(o: Offers, i: u8) -> u8 {
+    if i == 0u8 { return o.a }
+    if i == 1u8 { return o.b }
+    o.c
+}
+
+pub fn member_card_stacks(m: Member, card: u8) -> u8 {
+    for i in 0..m.cards.len() {
+        if m.cards[i].card == card { return m.cards[i].stacks }
+    }
+    0u8
+}
+
+pub fn card_valid_for(m: Member, card: u8) -> bool {
+    let def = card_def(card)
+    if def.class_mask != 0u8 {
+        let bit = 1u8 << m.class_id
+        if (def.class_mask & bit) == 0u8 { return false }
+    }
+    member_card_stacks(m, card) < def.max_stacks
+}
+
+pub fn draw_offers(s: RunSave, member_ix: u64, mut rng: Rng) -> Offers {
+    let out = Offers { a: 255, b: 255, c: 255 }
+    if member_ix >= s.members.len() { return out }
+    let m = s.members[member_ix]
+    let cands: Vec<u8> = []
+    for c in 0..NUM_CARDS {
+        if card_valid_for(m, c) { cands.push(c) }
+    }
+    if cands.len() == 0u64 { return out }
+    let picked: Vec<u8> = []
+    let n = cands.len()
+    let tries = 0u32
+    while picked.len() < 3u64 && tries < 60u32 {
+        tries += 1u32
+        let c = cands[rng.range_u32(n.to_u32()).to_u64()]
+        if !picked.contains(c) { picked.push(c) }
+    }
+    if picked.len() >= 1u64 { out.a = picked[0] }
+    if picked.len() >= 2u64 { out.b = picked[1] }
+    if picked.len() >= 3u64 { out.c = picked[2] }
+    out
+}
+
+/// Applies a card pick to a member. Fails (returns false) if invalid or no pick is pending.
+pub fn apply_card(mut s: RunSave, member_ix: u64, card: u8) -> bool {
+    if member_ix >= s.members.len() { return false }
+    if card >= NUM_CARDS { return false }
+    if s.members[member_ix].pending_picks == 0u8 { return false }
+    if !card_valid_for(s.members[member_ix], card) { return false }
+    let found = false
+    let n = s.members[member_ix].cards.len()
+    for i in 0..n {
+        if s.members[member_ix].cards[i].card == card {
+            s.members[member_ix].cards[i].stacks += 1u8
+            found = true
+            break
+        }
+    }
+    if !found { s.members[member_ix].cards.push(CardStack { card, stacks: 1u8 }) }
+    s.members[member_ix].pending_picks -= 1u8
+    true
+}
+
+// ---------------------------------------------------------------- aggregated build stats
+
+@derive(Copy)
+pub struct BuildMods {
+    pub dmg_mult: f32 = 1.0
+    pub rof_mult: f32 = 1.0
+    pub reload_mult: f32 = 1.0
+    pub speed_mult: f32 = 1.0
+    pub max_hp_add: i32 = 0
+    pub armor_add: f32 = 0.0
+    pub crit_add: f32 = 0.0
+    pub crit_dmg_add: f32 = 0.0
+    pub pierce_add: u8 = 0
+    pub knock_mult: f32 = 1.0
+    pub scrap_mult: f32 = 1.0
+    pub ability_cd_mult: f32 = 1.0
+    pub revive_speed_mult: f32 = 1.0
+    pub on_hit_burn: f32 = 0.0
+    pub on_hit_chill: f32 = 0.0
+    pub on_hit_splash: f32 = 0.0
+    pub kill_heal: i32 = 0
+    pub adrenaline: bool = false
+    pub turret_dmg_mult: f32 = 1.0
+    pub turret_rof_mult: f32 = 1.0
+    pub struct_hp_mult: f32 = 1.0
+    pub repair_mult: f32 = 1.0
+    pub hearth_armor: f32 = 0.0
+    pub medkit_max_add: u8 = 0
+    pub bulwark_stacks: u8 = 0
+    pub deadeye_stacks: u8 = 0
+    pub overclock_stacks: u8 = 0
+    pub fieldkit_stacks: u8 = 0
+}
+
+pub fn build_mods(m: Member) -> BuildMods {
+    let b = BuildMods {}
+    for i in 0..m.cards.len() {
+        let c = m.cards[i]
+        let k = c.stacks.to_f32()
+        if c.card == CARD_HOLLOW { b.dmg_mult += 0.15 * k }
+        if c.card == CARD_RAPID { b.rof_mult += 0.12 * k }
+        if c.card == CARD_QUICKHANDS { b.reload_mult *= std.f32.pow(0.80, k) }
+        if c.card == CARD_FLEET { b.speed_mult += 0.08 * k }
+        if c.card == CARD_THICK { b.max_hp_add += (20.0 * k).to_i32() }
+        if c.card == CARD_PLATING { b.armor_add += 0.08 * k }
+        if c.card == CARD_KEENER { b.crit_add += 0.10 * k }
+        if c.card == CARD_EXECUTIONER { b.crit_dmg_add += 0.40 * k }
+        if c.card == CARD_BORE { b.pierce_add += c.stacks }
+        if c.card == CARD_HEAVY { b.knock_mult += 0.25 * k }
+        if c.card == CARD_SCRAPPER { b.scrap_mult += 0.20 * k }
+        if c.card == CARD_FOCUSED { b.ability_cd_mult *= std.f32.pow(0.85, k) }
+        if c.card == CARD_CAREGIVER { b.revive_speed_mult += 0.50 * k }
+        if c.card == CARD_EMBER { b.on_hit_burn += 3.0 * k }
+        if c.card == CARD_FROST { b.on_hit_chill += 0.25 * k }
+        if c.card == CARD_FRAG { b.on_hit_splash += 0.15 * k }
+        if c.card == CARD_LEECH { b.kill_heal += 2 * c.stacks.to_i32() }
+        if c.card == CARD_ADRENALINE { b.adrenaline = true }
+        if c.card == CARD_TURRET_DMG { b.turret_dmg_mult += 0.20 * k }
+        if c.card == CARD_TURRET_ROF { b.turret_rof_mult += 0.15 * k }
+        if c.card == CARD_MASON { b.struct_hp_mult += 0.25 * k }
+        if c.card == CARD_WELDER { b.repair_mult += 0.30 * k }
+        if c.card == CARD_HEARTHWARD { b.hearth_armor += 0.10 * k }
+        if c.card == CARD_MEDBAG { b.medkit_max_add += c.stacks }
+        if c.card == CARD_BULWARK { b.bulwark_stacks = c.stacks }
+        if c.card == CARD_DEADEYE { b.deadeye_stacks = c.stacks }
+        if c.card == CARD_OVERCLOCK { b.overclock_stacks = c.stacks }
+        if c.card == CARD_FIELDKIT { b.fieldkit_stacks = c.stacks }
+    }
+    b
+}
+
+/// Effective weapon numbers after tier, affixes and the member's cards.
+@derive(Copy)
+pub struct WStats {
+    pub kind: u8 = 0
+    pub dmg: f32 = 0.0
+    pub rate: f32 = 0.0
+    pub reload: f32 = 0.0
+    pub range: f32 = 0.0
+    pub mag: u8 = 0
+    pub pellets: u8 = 0
+    pub spread: f32 = 0.0
+    pub pierce: u8 = 0
+    pub crit: f32 = 0.0
+    pub crit_mult: f32 = 1.6
+    pub knock: f32 = 0.0
+    pub arc: f32 = 0.0
+    pub falloff: f32 = 1.0
+    pub burn: f32 = 0.0          // burn dps applied on hit (2 s), weapon + affix + cards
+    pub slow: f32 = 0.0          // slowdown fraction applied on hit (2 s)
+    pub splash_frac: f32 = 0.0   // splash fraction of hit damage (radius 1.2 m) from Frag Rounds
+    pub hunter_mult: f32 = 0.0   // extra damage vs Brute/Boss
+    pub splash: f32 = 0.0
+    pub splash_r: f32 = 0.0
+    pub flight: f32 = 0.0
+}
+
+pub fn weapon_stats(inst: WeaponInst, mods: BuildMods, class_id: u8) -> WStats {
+    let d = weapon_def(inst.base)
+    let dmg = d.dmg * tier_def(inst.tier).mult
+    let rate = d.rate
+    let reload = d.reload
+    let pierce = d.pierce
+    let crit = d.crit
+    let knock = d.knock
+    let burn = d.burn
+    let slow = 0.0
+    let hunter = 0.0
+    let splash = d.splash
+    // affixes
+    if inst.affix_a != AFFIX_NONE { apply_affix(inst.affix_a, mut dmg, mut rate, mut reload, mut pierce, mut crit, mut burn, mut slow, mut hunter) }
+    if inst.affix_b != AFFIX_NONE { apply_affix(inst.affix_b, mut dmg, mut rate, mut reload, mut pierce, mut crit, mut burn, mut slow, mut hunter) }
+    // cards
+    dmg *= mods.dmg_mult
+    rate *= mods.rof_mult
+    reload *= mods.reload_mult
+    crit += mods.crit_add
+    knock *= mods.knock_mult
+    if d.kind != WKIND_MELEE { pierce += mods.pierce_add }
+    burn += mods.on_hit_burn
+    slow += mods.on_hit_chill
+    if d.kind == WKIND_MELEE { splash *= 1.0 }
+    // class crit passive
+    if class_id == CLASS_RANGER { crit += 0.10 }
+    WStats {
+        kind: d.kind, dmg, rate, reload, range: d.range, mag: d.mag, pellets: d.pellets, spread: d.spread,
+        pierce, crit: clampf(crit, 0.0, 1.0), crit_mult: 1.6 + mods.crit_dmg_add, knock, arc: d.arc,
+        falloff: d.falloff, burn, slow: clampf(slow, 0.0, 0.6), splash_frac: mods.on_hit_splash,
+        hunter_mult: hunter, splash, splash_r: d.splash_r, flight: d.flight,
+    }
+}
+
+priv fn apply_affix(id: u8, mut dmg: f32, mut rate: f32, mut reload: f32, mut pierce: u8, mut crit: f32, mut burn: f32, mut slow: f32, mut hunter: f32) {
+    if id == AFFIX_SHARP { dmg *= 1.15 }
+    if id == AFFIX_SWIFT { rate *= 1.15 }
+    if id == AFFIX_QUICK { reload *= 0.75 }
+    if id == AFFIX_BORE { pierce += 1u8 }
+    if id == AFFIX_KINDLED { burn += 3.0 }
+    if id == AFFIX_CHILLED { slow = clampf(slow + 0.25, 0.0, 0.6) }
+    if id == AFFIX_HOLLOW { crit += 0.12 }
+    if id == AFFIX_HUNTER { hunter += 0.20 }
+}
+
+/// Effective max HP / armor / speed / ability cooldown for a member.
+pub fn member_max_hp(m: Member) -> i32 {
+    class_def(m.class_id).hp + build_mods(m).max_hp_add
+}
+
+pub fn member_armor(m: Member) -> f32 {
+    clampf(class_def(m.class_id).armor + build_mods(m).armor_add, 0.0, 0.75)
+}
+
+pub fn member_speed(m: Member) -> f32 {
+    class_def(m.class_id).speed * build_mods(m).speed_mult
+}
+
+pub fn member_ability_cd(m: Member) -> f32 {
+    class_def(m.class_id).ability_cd * build_mods(m).ability_cd_mult
+}
+
+// ---------------------------------------------------------------- per-player setup passed into a night
+
+@derive(Copy)
+pub struct PlayerSetup {
+    pub class_id: u8 = 0
+    pub gun: WeaponInst = WeaponInst {}
+    pub melee: WeaponInst = WeaponInst {}
+    pub max_hp: i32 = 100
+    pub armor: f32 = 0.0
+    pub speed: f32 = 5.0
+    pub ability_cd: f32 = 15.0
+    pub ability_dur: f32 = 0.0
+    pub gun_st: WStats = WStats {}
+    pub melee_st: WStats = WStats {}
+    pub mods: BuildMods = BuildMods {}
+    pub medkit_max: u8 = 3
+}
+
+pub fn make_setup(s: RunSave, member_ix: u64) -> PlayerSetup {
+    if member_ix >= s.members.len() { return PlayerSetup {} }
+    let m = s.members[member_ix]
+    let cd = class_def(m.class_id)
+    let mods = build_mods(m)
+    let gi = m.equipped_gun.to_u64()
+    if gi >= s.armory.len() { gi = 0u64 }
+    let mi = m.equipped_melee.to_u64()
+    if mi >= s.armory.len() { mi = 0u64 }
+    let gun = s.armory[gi]
+    let melee = s.armory[mi]
+    PlayerSetup {
+        class_id: m.class_id,
+        gun,
+        melee,
+        max_hp: cd.hp + mods.max_hp_add,
+        armor: clampf(cd.armor + mods.armor_add, 0.0, 0.75),
+        speed: cd.speed * mods.speed_mult,
+        ability_cd: cd.ability_cd * mods.ability_cd_mult,
+        ability_dur: cd.ability_dur,
+        gun_st: weapon_stats(gun, mods, m.class_id),
+        melee_st: weapon_stats(melee, mods, m.class_id),
+        mods,
+        medkit_max: MEDKIT_MAX + mods.medkit_max_add,
+    }
+}
+
+test "new save starts with starter armory and one warden" {
+    let s = new_save("Tess", DIFF_WARDEN, 11u64)
+    assert s.armory.len() == 6u64
+    assert s.members.len() == 1u64
+    assert s.members[0].equipped_gun == 0u16
+    assert s.members[0].equipped_melee == 3u16
+    assert s.scrap_bank == 80u32
+    assert armory_has_base(s, W_LAUNCHER) == false
+}
+
+test "save round-trips through json" {
+    let s = new_save("Tess", DIFF_NIGHTMARE, 99u64)
+    let _ = apply_xp(mut s, 0u64, 40u32)
+    assert s.members[0].level == 2u8
+    assert s.members[0].pending_picks == 1u8
+    let rng_offers = rng_new(5u64)
+    let o = draw_offers(s, 0u64, mut rng_offers)
+    assert o.a < NUM_CARDS && o.b < NUM_CARDS && o.c < NUM_CARDS
+    assert o.a != o.b && o.b != o.c && o.a != o.c
+    assert apply_card(mut s, 0u64, o.a)
+    assert s.members[0].pending_picks == 0u8
+    let text = save_encode(s)
+    let back = save_decode(text) ?? s
+    assert back.crew_name == "Tess"
+    assert back.members[0].level == 2u8
+    assert back.members[0].cards.len() == 1u64
+    assert back.members[0].cards[0].card == o.a
+    assert back.difficulty == DIFF_NIGHTMARE
+}
+
+test "cards: stacks cap and class gating" {
+    let s = new_save("V", DIFF_WARDEN, 1u64)
+    s.members[0].pending_picks = 10u8
+    assert apply_card(mut s, 0u64, CARD_HOLLOW)
+    assert apply_card(mut s, 0u64, CARD_HOLLOW)
+    assert apply_card(mut s, 0u64, CARD_HOLLOW)
+    assert !apply_card(mut s, 0u64, CARD_HOLLOW)   // capped at 3
+    assert !apply_card(mut s, 0u64, CARD_OVERCLOCK)  // only engineers take the engineer card
+    assert apply_card(mut s, 0u64, CARD_MEDBAG) == false
+    s.members[0].class_id = CLASS_MEDIC
+    assert apply_card(mut s, 0u64, CARD_MEDBAG)
+    assert s.members[0].pending_picks == 6u8
+}
+
+test "weapon stats fold tier, affixes and cards" {
+    let s = new_save("G", DIFF_WARDEN, 1u64)
+    s.members[0].pending_picks = 5u8
+    let _ = apply_card(mut s, 0u64, CARD_HOLLOW)
+    let m = s.members[0]
+    let mods = build_mods(m)
+    let w = WeaponInst { base: W_RIFLE, tier: 3u8, affix_a: AFFIX_SHARP, affix_b: AFFIX_BORE }
+    let st = weapon_stats(w, mods, CLASS_RANGER)
+    // 42 * 1.5 * 1.15 * 1.15 = 83.32..., pierce 1 + 1 = 2, crit 0.20 + 0.12 + 0.10 + 0.10 = 0.52
+    assert std.f32.abs(st.dmg - 83.32) < 0.05
+    assert st.pierce == 2u8
+    assert std.f32.abs(st.crit - 0.30) < 0.001
+}
+
+test "xp level ups queue picks and cap at 30" {
+    let s = new_save("X", DIFF_WARDEN, 1u64)
+    let g = apply_xp(mut s, 0u64, 30u32)
+    assert g == 1u8 && s.members[0].level == 2u8 && s.members[0].xp == 0u32
+    let big = 0u32
+    for l in 1..40u8 { big += xp_to_next(l) }
+    let g2 = apply_xp(mut s, 0u64, big)
+    assert s.members[0].level == MAX_LEVEL
+    assert g2 >= 28u8
+}

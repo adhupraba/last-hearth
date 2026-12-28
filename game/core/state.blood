@@ -1,0 +1,351 @@
+namespace lh.core
+
+// Simulation state types shared by sim, render, client, protocol.
+// All structs use closed defaults so `X {}` builds an empty record.
+
+pub const PHASE_DAY: u8 = 0
+pub const PHASE_NIGHT: u8 = 1
+pub const PHASE_DAWN: u8 = 2
+pub const PHASE_DEFEAT: u8 = 3
+
+pub const MAX_PLAYERS: u8 = 4
+pub const NO_PAD: u8 = 255
+pub const NO_TARGET: u32 = 0
+
+pub const OUTCOME_RUNNING: u8 = 0
+pub const OUTCOME_DAWN: u8 = 1
+pub const OUTCOME_DEFEAT_HEARTH: u8 = 2
+pub const OUTCOME_DEFEAT_CREW: u8 = 3
+
+pub const DEFEAT_HEARTH: u8 = 0
+pub const DEFEAT_CREW: u8 = 1
+
+// zombie target kinds
+pub const TK_HEARTH: u8 = 0
+pub const TK_PLAYER: u8 = 1
+pub const TK_STRUCT: u8 = 2
+
+// projectile kinds
+pub const PROJ_ACID: u8 = 0
+pub const PROJ_GRENADE: u8 = 1
+
+// crate kinds (rolled at spawn for tint/loot table)
+pub const CRATE_SCRAP: u8 = 0
+pub const CRATE_TECH: u8 = 1
+pub const CRATE_MED: u8 = 2
+
+// prompt kinds
+pub const PROMPT_NONE: u8 = 0
+pub const PROMPT_REVIVE: u8 = 1
+pub const PROMPT_CRATE: u8 = 2
+pub const PROMPT_BUILD: u8 = 3
+pub const PROMPT_REPAIR: u8 = 4
+pub const PROMPT_READY: u8 = 5
+
+// hit event kinds
+pub const HIT_ZOMBIE: u8 = 0
+pub const HIT_STRUCT: u8 = 1
+pub const HIT_HEARTH: u8 = 2
+pub const HIT_PLAYER: u8 = 3
+
+// wave director states
+pub const WAVE_GAP: u8 = 0
+pub const WAVE_SPAWNING: u8 = 1
+pub const WAVE_CLEARING: u8 = 2
+
+/// Per-player command state for one or more ticks. Edge flags are true for a single tick.
+@derive(Copy, Eq)
+pub struct Input {
+    pub aim_x: f32 = 0.0
+    pub aim_z: f32 = 0.0
+    pub walk: bool = false           // hold: walk toward cursor
+    pub fire: bool = false           // hold: fire/melee (at fire_target if non-zero else at aim)
+    pub fire_target: u32 = 0         // zombie id, or 0 = direction of aim
+    pub ability: bool = false        // edge
+    pub interact_pressed: bool = false
+    pub interact_held: bool = false
+    pub dodge: bool = false          // edge
+    pub medkit: bool = false         // edge
+    pub swap: bool = false           // edge
+    pub ready: bool = false          // edge (toggles ready)
+    pub build_choice: u8 = 0         // edge: 0 none, 1..6 structure id + 1
+    pub build_pad: u8 = NO_PAD
+}
+
+@derive(Copy)
+pub struct Prompt {
+    pub kind: u8 = PROMPT_NONE
+    pub target: u32 = 0
+    pub pad: u8 = NO_PAD
+    pub cost: u16 = 0
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+}
+
+@derive(Copy)
+pub enum Event {
+    Shot { player: u8, weapon: u8, x: f32, z: f32, dir_x: f32, dir_z: f32, range: f32, hit: bool }
+    Melee { player: u8, x: f32, z: f32, dir_x: f32, dir_z: f32, weapon: u8, hit: bool }
+    Hit { x: f32, z: f32, amount: u16, crit: bool, kind: u8 }
+    ZombieDied { id: u32, kind: u8, x: f32, z: f32, xp: u8 }
+    Explosion { x: f32, z: f32, radius: f32 }
+    AcidSplat { x: f32, z: f32 }
+    ShockZap { ax: f32, az: f32, bx: f32, bz: f32 }
+    StructureBuilt { pad: u8, kind: u8 }
+    StructureBroken { x: f32, z: f32, kind: u8 }
+    Repaired { x: f32, z: f32, amount: u16 }
+    CrateOpened { x: f32, z: f32, scrap: u16, medkit: bool, weapon: bool }
+    WeaponDropped { weapon: u8, tier: u8, affix_a: u8, affix_b: u8 }
+    Healed { player: u8, amount: u16 }
+    Ability { player: u8, class: u8 }
+    PlayerDowned { player: u8 }
+    PlayerRevived { player: u8 }
+    PlayerDied { player: u8 }
+    WaveStarted { wave: u8 }
+    BossSpawned { kind: u8 }
+    BossEnraged { kind: u8 }
+    HearthHit { amount: u16 }
+    Dawn
+    Defeat { reason: u8 }
+    PhaseChanged { phase: u8 }
+    ScrapGained { amount: u16 }
+    Overclock { x: f32, z: f32 }
+    Summon { x: f32, z: f32 }
+}
+
+@derive(Copy)
+pub struct Player {
+    pub active: bool = false
+    pub class_id: u8 = 0
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    pub kx: f32 = 0.0               // knockback velocity (decays)
+    pub kz: f32 = 0.0
+    pub face_x: f32 = 1.0
+    pub face_z: f32 = 0.0
+    pub hp: i32 = 100
+    pub max_hp: i32 = 100
+    pub armor: f32 = 0.0
+    pub speed: f32 = 5.0
+    pub alive: bool = true
+    pub downed: bool = false
+    pub bleedout: f32 = 0.0
+    pub revive_prog: f32 = 0.0
+    pub medkits: u8 = 1
+    pub medkit_max: u8 = 3
+    pub medkit_t: f32 = 0.0         // > 0 while channeling a medkit
+    pub ability_cd: f32 = 0.0
+    pub ability_cd_max: f32 = 15.0
+    pub ability_t: f32 = 0.0        // remaining active duration
+    pub ability_dur: f32 = 0.0
+    pub dodge_t: f32 = 0.0
+    pub dodge_cd: f32 = 0.0
+    pub dodge_dx: f32 = 0.0
+    pub dodge_dz: f32 = 0.0
+    pub gun: WeaponInst = WeaponInst {}
+    pub melee: WeaponInst = WeaponInst {}
+    pub gun_st: WStats = WStats {}
+    pub melee_st: WStats = WStats {}
+    pub mods: BuildMods = BuildMods {}
+    pub using_melee: bool = false
+    pub ammo: u8 = 0
+    pub reload_t: f32 = 0.0
+    pub fire_cd: f32 = 0.0
+    pub ready: bool = false
+    pub kills: u32 = 0
+    pub hurt_t: f32 = 0.0           // recent damage flash timer (render)
+    pub ability_flash: f32 = 0.0
+    pub interact_t: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct Zombie {
+    pub id: u32 = 0
+    pub kind: u8 = 0
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    pub hp: i32 = 1
+    pub max_hp: i32 = 1
+    pub speed: f32 = 1.5
+    pub dmg_player: f32 = 6.0
+    pub dmg_struct: f32 = 12.0
+    pub radius: f32 = 0.34
+    pub attack_cd: f32 = 0.0
+    pub attack_period: f32 = 0.9
+    pub xp: u32 = 2
+    pub scrap_chance: f32 = 0.2
+    pub target_kind: u8 = TK_HEARTH
+    pub target_id: u32 = 0
+    pub aggro_t: f32 = 0.0
+    pub aggro_check: f32 = 0.0
+    pub burn_t: f32 = 0.0
+    pub burn_dps: f32 = 0.0
+    pub slow_t: f32 = 0.0
+    pub slow_pct: f32 = 0.0
+    pub stagger_t: f32 = 0.0
+    pub move_x: f32 = 1.0
+    pub move_z: f32 = 0.0
+    pub walk_phase: f32 = 0.0
+    pub elite: bool = false
+    pub boss: bool = false
+    pub boss_kind: u8 = 0
+    pub enraged: bool = false
+    pub summon_t: f32 = 0.0
+    pub spit_t: f32 = 0.0
+    pub hit_flash: f32 = 0.0
+    pub attack_anim: f32 = 0.0
+    pub straggler: bool = false
+    pub stuck_t: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct Structure {
+    pub id: u32 = 0
+    pub kind: u8 = 0
+    pub pad: u8 = 0
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    pub hp: i32 = 1
+    pub max_hp: i32 = 1
+    pub radius: f32 = 0.8
+    pub cost: u32 = 0
+    pub power_use: u8 = 0
+    pub power_give: u8 = 0
+    pub cd: f32 = 0.0
+    pub aim_x: f32 = 1.0
+    pub aim_z: f32 = 0.0
+    pub overclock_t: f32 = 0.0
+    pub built_tick: u32 = 0
+    pub hit_flash: f32 = 0.0
+    pub pulse_t: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct Projectile {
+    pub id: u32 = 0
+    pub kind: u8 = 0
+    pub sx: f32 = 0.0
+    pub sz: f32 = 0.0
+    pub tx: f32 = 0.0
+    pub tz: f32 = 0.0
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    pub t: f32 = 0.0
+    pub dur: f32 = 0.5
+    pub dmg_player: f32 = 10.0
+    pub dmg_struct: f32 = 20.0
+    pub radius: f32 = 1.2
+    pub owner: u8 = 0
+    pub toxic: bool = false
+}
+
+@derive(Copy)
+pub struct Pool {
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    pub r: f32 = 1.6
+    pub t: f32 = 0.0
+    pub dur: f32 = 2.5
+    pub dps: f32 = 7.0
+    pub tick_t: f32 = 0.0
+    pub by_zombie: bool = true
+}
+
+@derive(Copy)
+pub struct Crate {
+    pub id: u32 = 0
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    pub kind: u8 = 0
+    pub opened: bool = false
+    pub open_t: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct SpawnOrder {
+    pub at_tick: u32 = 0
+    pub lane: u8 = 0
+    pub kind: u8 = 0
+    pub elite: bool = false
+    pub boss_kind: u8 = BOSS_NONE
+    pub done: bool = false
+}
+
+pub struct WaveState {
+    pub wave: u8 = 0                // 0..WAVE_COUNT-1, == WAVE_COUNT when all waves done
+    pub state: u8 = WAVE_GAP
+    pub timer: u32 = 0              // ticks left in the current gap (state GAP/CLEARING)
+    pub spawn_t: u32 = 0            // ticks elapsed in the spawn window (state SPAWNING)
+    pub orders: Vec<SpawnOrder> = []
+    pub cursor: u64 = 0
+    pub wave_total: u16 = 0
+}
+
+pub struct Sim {
+    pub map_id: u8 = 0
+    pub night: u8 = 1
+    pub difficulty: u8 = DIFF_WARDEN
+    pub modifier: u8 = M_NONE
+    pub seed: u64 = 1
+    pub tick: u32 = 0
+    pub phase: u8 = PHASE_DAY
+    pub outcome: u8 = OUTCOME_RUNNING
+    pub defeat_reason: u8 = DEFEAT_HEARTH
+    pub rng: Rng = Rng { s: 1 }
+    pub scrap: u32 = 0
+    pub hearth_hp: i32 = HEARTH_MAX_HP
+    pub hearth_max: i32 = HEARTH_MAX_HP
+    pub hearth_x: f32 = 28.0
+    pub hearth_z: f32 = 24.0
+    pub hearth_flash: f32 = 0.0
+    pub day_ticks_left: u32 = DAY_TICKS
+    pub player_count: u8 = 1
+    pub players: [Player; 4] = [Player {}, Player {}, Player {}, Player {}]
+    pub zombies: Vec<Zombie> = []
+    pub structures: Vec<Structure> = []
+    pub projectiles: Vec<Projectile> = []
+    pub pools: Vec<Pool> = []
+    pub crates: Vec<Crate> = []
+    pub wave: WaveState = WaveState {}
+    pub next_id: u32 = 1
+    pub kills: u32 = 0
+    pub scrap_earned: u32 = 0
+    pub darkness: f32 = 0.0         // 0 day -> 1 night (smooth, for render)
+    pub boss_alive: bool = false
+    pub boss_kind: u8 = BOSS_NONE
+    pub events: Vec<Event> = []
+    pub flow: Vec<u16> = []         // GRID_CELLS distances to the Hearth
+    pub blocked: Vec<u8> = []       // GRID_CELLS: 0 free, 1 static obstacle, 2 structure cell
+    pub pad_used: [u8; 14] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    pub pad_x: [f32; 14] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    pub pad_z: [f32; 14] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    pub lane_x: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    pub lane_z: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    pub lane_count: u8 = 0
+    pub crates_opened: u8 = 0
+    pub crates_total: u8 = 0
+    pub power_cap: u8 = BASE_POWER
+    pub power_used: u8 = 0
+    pub flow_dirty: bool = true
+}
+
+/// Which phase result does this state represent?
+pub fn outcome_of(s: Sim) -> u8 { s.outcome }
+
+pub fn pad_occupied(s: Sim, pad: u8) -> bool {
+    if pad >= 14u8 { return true }
+    s.pad_used[pad.to_u64()] != 0u8
+}
+
+pub fn phase_is_night(s: Sim) -> bool { s.phase == PHASE_NIGHT }
+
+test "empty player and zombie defaults" {
+    let p = Player {}
+    assert p.hp == 100 && p.alive && p.active == false
+    let z = Zombie {}
+    assert z.kind == Z_WALKER && z.max_hp == 1
+    let inp = Input {}
+    inp.fire = true
+    let inp2 = inp
+    assert inp2.fire
+}

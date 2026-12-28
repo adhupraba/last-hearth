@@ -77,7 +77,7 @@ RunSave {
   endless_best: u32         // best score
   best_night_reached: u8
   scrap_bank: u32
-  unlocks: Vec<str>         // extra weapon ids unlocked (flamer, sledge, launcher)
+  unlocks: Vec<u8>          // extra weapon base ids unlocked (flamer, sledge, launcher)
   armory: Vec<WeaponInst>   // every owned weapon instance (starter kits included)
   members: Vec<Member>      // 1 for solo, up to 4 for a crew
   stats: Stats { nights_cleared: u32, kills: u32, deaths: u32, scrap_earned: u32 }

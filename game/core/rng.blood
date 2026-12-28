@@ -1,0 +1,83 @@
+namespace lh.core
+
+/// Splittable, deterministic 64-bit PRNG (splitmix64). All sim randomness flows through this.
+/// The state is a plain u64 so snapshots just write the integer.
+@derive(Copy, Eq)
+pub struct Rng { pub s: u64 }
+
+pub fn rng_new(seed: u64) -> Rng {
+    Rng { s: if seed == 0u64 { 0x9E3779B97F4A7C15 } else { seed } }
+}
+
+/// Derive an independent stream from a base seed and a salt (night number, purpose, ...).
+pub fn rng_derive(seed: u64, salt: u64) -> Rng {
+    let r = rng_new(seed ^ salt.wrapping_mul(0x9E3779B97F4A7C15))
+    let _ = r.next_u64()
+    r
+}
+
+pub fn Rng.next_u64(mut r: Rng) -> u64 {
+    r.s = r.s.wrapping_add(0x9E3779B97F4A7C15)
+    let z = r.s
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9)
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB)
+    z ^ (z >> 31)
+}
+
+pub fn Rng.next_u32(mut r: Rng) -> u32 {
+    (r.next_u64() >> 32).to_u32()
+}
+
+/// Uniform in [0, n). Returns 0 when n == 0.
+pub fn Rng.range_u32(mut r: Rng, n: u32) -> u32 {
+    if n == 0u32 { return 0u32 }
+    // rejection sampling to stay unbiased
+    let limit = (0x1_0000_0000u64 / n.to_u64()) * n.to_u64()
+    let v = r.next_u32().to_u64()
+    let guard = 0u32
+    while v >= limit && guard < 32u32 {
+        v = r.next_u32().to_u64()
+        guard += 1u32
+    }
+    (v % n.to_u64()).to_u32()
+}
+
+/// Uniform in [0, 1).
+pub fn Rng.unit_f32(mut r: Rng) -> f32 {
+    let x = (r.next_u64() >> 40).to_u32()
+    x.to_f32() / 16777216.0
+}
+
+pub fn Rng.range_f32(mut r: Rng, lo: f32, hi: f32) -> f32 {
+    lo + (hi - lo) * r.unit_f32()
+}
+
+pub fn Rng.chance(mut r: Rng, p: f32) -> bool {
+    if p <= 0.0 { return false }
+    if p >= 1.0 { return true }
+    r.unit_f32() < p
+}
+
+pub fn Rng.range_i32(mut r: Rng, lo: i32, hi: i32) -> i32 {
+    if hi <= lo { return lo }
+    lo + r.range_u32((hi - lo).to_u32()).to_i32()
+}
+
+test "rng is deterministic and differs by seed" {
+    let a = rng_new(7u64)
+    let b = rng_new(7u64)
+    let c = rng_new(8u64)
+    let first = a.next_u64()
+    assert first == b.next_u64()
+    assert first != c.next_u64()
+}
+
+test "rng range stays in bounds" {
+    let r = rng_new(42u64)
+    for _ in 0..1000 {
+        let v = r.range_u32(7u32)
+        assert v < 7u32
+        let f = r.unit_f32()
+        assert f >= 0.0 && f < 1.0
+    }
+}

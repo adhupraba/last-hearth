@@ -1,0 +1,370 @@
+namespace lh.core
+
+// District maps: 56 x 40 m each, 14 build pads, 3-4 spawn lanes, 12 crate candidates, 4 starts.
+// Coordinates are world metres. See 01_design/output/campaign.md.
+
+pub const MAP_W: f32 = 56.0
+pub const MAP_H: f32 = 40.0
+pub const GRID_W: u32 = 56
+pub const GRID_H: u32 = 40
+pub const GRID_CELLS: u64 = 2240
+
+pub const PROP_HOUSE: u8 = 0
+pub const PROP_TREE: u8 = 1
+pub const PROP_CAR: u8 = 2
+pub const PROP_CONTAINER: u8 = 3
+pub const PROP_TENT: u8 = 4
+pub const PROP_POLE: u8 = 5
+pub const PROP_WALL: u8 = 6
+
+@derive(Copy)
+pub struct Pad { pub x: f32, pub z: f32 }
+@derive(Copy)
+pub struct WaveLane { pub x: f32, pub z: f32, pub from_night: u8 }
+@derive(Copy)
+pub struct MapProp { pub kind: u8, pub x: f32, pub z: f32, pub w: f32, pub d: f32, pub h: f32, pub variant: u8 }
+@derive(Copy)
+pub struct MapRect { pub x: f32, pub z: f32, pub w: f32, pub d: f32 }
+
+pub struct MapDef {
+    pub id: u8
+    pub name: str
+    pub subtitle: str
+    pub hearth_x: f32
+    pub hearth_z: f32
+    pub pads: Vec<Pad>
+    pub lanes: Vec<WaveLane>
+    pub crates: Vec<Pad>
+    pub starts: Vec<Pad>
+    pub props: Vec<MapProp>
+    pub roads: Vec<MapRect>
+    pub lots: Vec<MapRect>
+}
+
+pub fn prop_is_circle(kind: u8) -> bool {
+    kind == PROP_TREE || kind == PROP_POLE
+}
+
+pub fn prop_blocks(kind: u8) -> bool {
+    kind != 255u8
+}
+
+fn pad(x: f32, z: f32) -> Pad { Pad { x, z } }
+fn lane(x: f32, z: f32, from_night: u8) -> WaveLane { WaveLane { x, z, from_night } }
+fn prop(kind: u8, x: f32, z: f32, w: f32, d: f32, h: f32, variant: u8) -> MapProp {
+    MapProp { kind, x, z, w, d, h, variant }
+}
+fn rect(x: f32, z: f32, w: f32, d: f32) -> MapRect { MapRect { x, z, w, d } }
+
+pub fn map_def(id: u8) -> MapDef {
+    if id == 1u8 { return old_rail() }
+    if id == 2u8 { return quarantine() }
+    ashgrove()
+}
+
+/// Small deterministic helper for ground detail seeds.
+pub fn map_seed(id: u8) -> u64 {
+    if id == 1u8 { return 0x0A1D_7A11u64 }
+    if id == 2u8 { return 0x0C0F_FFEEu64 }
+    0x0A5B_6000u64
+}
+
+fn ashgrove() -> MapDef {
+    let pads: Vec<Pad> = []
+    pads.push(pad(28.0, 15.5))
+    pads.push(pad(21.5, 17.0))
+    pads.push(pad(34.5, 17.0))
+    pads.push(pad(18.5, 21.5))
+    pads.push(pad(37.5, 21.5))
+    pads.push(pad(18.5, 27.0))
+    pads.push(pad(37.5, 27.0))
+    pads.push(pad(21.0, 31.5))
+    pads.push(pad(35.0, 31.5))
+    pads.push(pad(24.0, 14.5))
+    pads.push(pad(32.0, 14.5))
+    pads.push(pad(14.5, 24.0))
+    pads.push(pad(41.5, 24.0))
+    pads.push(pad(28.0, 32.0))
+
+    let lanes: Vec<WaveLane> = []
+    lanes.push(lane(28.0, 1.5, 1))
+    lanes.push(lane(1.5, 21.0, 1))
+    lanes.push(lane(54.5, 21.0, 1))
+    lanes.push(lane(47.0, 38.5, 3))
+
+    let crates: Vec<Pad> = []
+    crates.push(pad(8.0, 13.0))
+    crates.push(pad(15.0, 20.0))
+    crates.push(pad(10.0, 31.0))
+    crates.push(pad(23.0, 6.0))
+    crates.push(pad(34.0, 5.0))
+    crates.push(pad(45.0, 12.0))
+    crates.push(pad(48.0, 22.0))
+    crates.push(pad(45.0, 35.0))
+    crates.push(pad(33.0, 37.0))
+    crates.push(pad(23.0, 37.0))
+    crates.push(pad(7.0, 37.0))
+    crates.push(pad(50.0, 30.0))
+
+    let starts: Vec<Pad> = []
+    starts.push(pad(26.5, 24.0))
+    starts.push(pad(29.5, 24.0))
+    starts.push(pad(28.0, 25.5))
+    starts.push(pad(28.0, 22.5))
+
+    let props: Vec<MapProp> = []
+    props.push(prop(PROP_HOUSE, 10.0, 6.0, 5.0, 4.0, 4.2, 0))
+    props.push(prop(PROP_HOUSE, 20.0, 8.0, 5.0, 4.0, 3.8, 1))
+    props.push(prop(PROP_HOUSE, 38.0, 8.0, 5.0, 4.0, 4.4, 2))
+    props.push(prop(PROP_HOUSE, 47.0, 7.0, 5.0, 4.0, 4.0, 0))
+    props.push(prop(PROP_HOUSE, 8.0, 33.0, 5.0, 4.0, 4.2, 1))
+    props.push(prop(PROP_HOUSE, 20.0, 35.0, 5.0, 4.0, 3.8, 2))
+    props.push(prop(PROP_HOUSE, 38.0, 35.0, 5.0, 4.0, 4.4, 0))
+    props.push(prop(PROP_HOUSE, 48.0, 33.0, 5.0, 4.0, 4.0, 1))
+    props.push(prop(PROP_CAR, 12.0, 16.0, 4.0, 2.0, 1.4, 0))
+    props.push(prop(PROP_CAR, 44.0, 30.0, 4.0, 2.0, 1.4, 1))
+    props.push(prop(PROP_CAR, 33.0, 9.5, 2.0, 4.0, 1.4, 2))
+    props.push(prop(PROP_TREE, 16.0, 11.0, 1.9, 0.0, 3.4, 0))
+    props.push(prop(PROP_TREE, 36.0, 11.0, 1.9, 0.0, 3.8, 1))
+    props.push(prop(PROP_TREE, 13.0, 28.0, 1.9, 0.0, 3.6, 0))
+    props.push(prop(PROP_TREE, 46.0, 26.5, 1.9, 0.0, 3.4, 1))
+    props.push(prop(PROP_TREE, 31.0, 6.5, 1.9, 0.0, 3.8, 0))
+    props.push(prop(PROP_TREE, 30.0, 36.5, 1.9, 0.0, 3.6, 1))
+    props.push(prop(PROP_TREE, 44.0, 16.0, 1.9, 0.0, 3.4, 0))
+    props.push(prop(PROP_WALL, 15.0, 30.5, 6.0, 0.6, 1.0, 0))
+    props.push(prop(PROP_WALL, 43.0, 14.0, 6.0, 0.6, 1.0, 0))
+
+    let roads: Vec<MapRect> = []
+    roads.push(rect(26.0, 0.0, 4.0, 24.0))      // north road into the compound
+    roads.push(rect(0.0, 19.5, 56.0, 3.6))      // east-west road
+    roads.push(rect(26.0, 19.5, 4.0, 29.0))     // south apron
+    roads.push(rect(26.5, 24.0, 3.0, 12.0, ))   // hearth apron
+
+    let lots: Vec<MapRect> = []
+    lots.push(rect(6.0, 11.0, 10.0, 8.0))
+    lots.push(rect(40.0, 10.0, 10.0, 6.0))
+    lots.push(rect(6.0, 30.0, 9.0, 8.0))
+    lots.push(rect(40.0, 30.0, 12.0, 8.0))
+
+    MapDef { id: 0u8, name: "Ashgrove", subtitle: "The Hearth Firehouse", hearth_x: 28.0, hearth_z: 24.0, pads, lanes, crates, starts, props, roads, lots }
+}
+
+fn old_rail() -> MapDef {
+    let pads: Vec<Pad> = []
+    pads.push(pad(28.0, 14.5))
+    pads.push(pad(21.0, 16.0))
+    pads.push(pad(35.0, 16.0))
+    pads.push(pad(19.0, 20.5))
+    pads.push(pad(37.0, 20.5))
+    pads.push(pad(18.5, 26.0))
+    pads.push(pad(37.5, 26.0))
+    pads.push(pad(21.5, 30.5))
+    pads.push(pad(34.5, 30.5))
+    pads.push(pad(25.0, 13.5))
+    pads.push(pad(31.5, 13.5))
+    pads.push(pad(15.0, 22.5))
+    pads.push(pad(41.5, 22.5))
+    pads.push(pad(28.0, 32.0))
+
+    let lanes: Vec<WaveLane> = []
+    lanes.push(lane(27.0, 1.5, 1))
+    lanes.push(lane(1.5, 24.0, 1))
+    lanes.push(lane(54.5, 18.0, 1))
+    lanes.push(lane(16.0, 38.5, 1))
+
+    let crates: Vec<Pad> = []
+    crates.push(pad(8.0, 10.0))
+    crates.push(pad(16.0, 10.0))
+    crates.push(pad(42.0, 9.0))
+    crates.push(pad(50.0, 10.0))
+    crates.push(pad(8.0, 26.0))
+    crates.push(pad(12.0, 34.0))
+    crates.push(pad(44.0, 36.0))
+    crates.push(pad(50.0, 30.0))
+    crates.push(pad(25.0, 5.0))
+    crates.push(pad(34.0, 5.0))
+    crates.push(pad(47.0, 17.0))
+    crates.push(pad(22.0, 35.0))
+
+    let starts: Vec<Pad> = []
+    starts.push(pad(26.5, 23.0))
+    starts.push(pad(29.5, 23.0))
+    starts.push(pad(28.0, 24.5))
+    starts.push(pad(28.0, 21.5))
+
+    let props: Vec<MapProp> = []
+    props.push(prop(PROP_CONTAINER, 10.0, 10.0, 6.0, 2.4, 2.6, 0))
+    props.push(prop(PROP_CONTAINER, 46.0, 9.0, 6.0, 2.4, 2.6, 1))
+    props.push(prop(PROP_CONTAINER, 10.0, 32.0, 6.0, 2.4, 2.6, 2))
+    props.push(prop(PROP_CONTAINER, 46.0, 33.0, 6.0, 2.4, 2.6, 0))
+    props.push(prop(PROP_CONTAINER, 8.0, 18.0, 2.4, 6.0, 2.6, 1))
+    props.push(prop(PROP_CONTAINER, 48.0, 25.0, 2.4, 6.0, 2.6, 2))
+    props.push(prop(PROP_CONTAINER, 19.0, 6.0, 2.4, 6.0, 2.6, 0))
+    props.push(prop(PROP_CONTAINER, 37.0, 6.0, 2.4, 6.0, 2.6, 1))
+    props.push(prop(PROP_CONTAINER, 36.0, 34.0, 2.4, 6.0, 2.6, 2))
+    props.push(prop(PROP_CONTAINER, 20.0, 34.0, 2.4, 6.0, 2.6, 0))
+    props.push(prop(PROP_CAR, 14.0, 27.0, 6.0, 2.4, 1.6, 0))
+    props.push(prop(PROP_CAR, 40.0, 13.0, 6.0, 2.4, 1.6, 1))
+    props.push(prop(PROP_POLE, 25.0, 11.0, 0.7, 0.0, 4.5, 0))
+    props.push(prop(PROP_POLE, 31.0, 28.0, 0.7, 0.0, 4.5, 0))
+    props.push(prop(PROP_POLE, 12.0, 28.0, 0.7, 0.0, 4.5, 1))
+    props.push(prop(PROP_POLE, 44.0, 20.0, 0.7, 0.0, 4.5, 1))
+
+    let roads: Vec<MapRect> = []
+    roads.push(rect(0.0, 19.0, 56.0, 3.2))      // rail pair
+    roads.push(rect(0.0, 24.5, 56.0, 3.2))
+    roads.push(rect(26.0, 0.0, 2.0, 40.0))      // depot lane
+    roads.push(rect(12.0, 0.0, 0.9, 40.0))
+    roads.push(rect(43.0, 0.0, 0.9, 40.0))
+
+    let lots: Vec<MapRect> = []
+    lots.push(rect(5.0, 6.0, 12.0, 9.0))
+    lots.push(rect(40.0, 6.0, 12.0, 8.0))
+    lots.push(rect(6.0, 29.0, 10.0, 8.0))
+    lots.push(rect(40.0, 29.0, 12.0, 9.0))
+
+    MapDef { id: 1u8, name: "Old Rail", subtitle: "Signal Depot", hearth_x: 28.0, hearth_z: 23.0, pads, lanes, crates, starts, props, roads, lots }
+}
+
+fn quarantine() -> MapDef {
+    let pads: Vec<Pad> = []
+    pads.push(pad(28.0, 13.5))
+    pads.push(pad(21.0, 15.0))
+    pads.push(pad(35.0, 15.0))
+    pads.push(pad(19.0, 19.5))
+    pads.push(pad(37.0, 19.5))
+    pads.push(pad(19.0, 25.0))
+    pads.push(pad(37.0, 25.0))
+    pads.push(pad(22.0, 29.5))
+    pads.push(pad(34.0, 29.5))
+    pads.push(pad(25.0, 12.5))
+    pads.push(pad(31.0, 12.5))
+    pads.push(pad(15.0, 22.0))
+    pads.push(pad(41.0, 22.0))
+    pads.push(pad(28.0, 31.0))
+
+    let lanes: Vec<WaveLane> = []
+    lanes.push(lane(10.0, 1.5, 1))
+    lanes.push(lane(46.0, 1.5, 1))
+    lanes.push(lane(1.5, 20.0, 1))
+    lanes.push(lane(54.5, 26.0, 1))
+
+    let crates: Vec<Pad> = []
+    crates.push(pad(8.0, 5.0))
+    crates.push(pad(18.0, 4.0))
+    crates.push(pad(38.0, 4.0))
+    crates.push(pad(48.0, 5.0))
+    crates.push(pad(12.0, 15.0))
+    crates.push(pad(44.0, 13.0))
+    crates.push(pad(12.0, 28.0))
+    crates.push(pad(44.0, 28.0))
+    crates.push(pad(20.0, 36.0))
+    crates.push(pad(36.0, 36.0))
+    crates.push(pad(6.0, 36.0))
+    crates.push(pad(50.0, 36.0))
+
+    let starts: Vec<Pad> = []
+    starts.push(pad(26.5, 22.0))
+    starts.push(pad(29.5, 22.0))
+    starts.push(pad(28.0, 23.5))
+    starts.push(pad(28.0, 20.5))
+
+    let props: Vec<MapProp> = []
+    props.push(prop(PROP_TENT, 16.0, 8.0, 4.0, 4.0, 2.6, 0))
+    props.push(prop(PROP_TENT, 40.0, 8.0, 4.0, 4.0, 2.6, 0))
+    props.push(prop(PROP_TENT, 8.0, 32.0, 4.0, 4.0, 2.6, 1))
+    props.push(prop(PROP_TENT, 46.0, 32.0, 4.0, 4.0, 2.6, 1))
+    props.push(prop(PROP_CAR, 14.0, 6.0, 4.4, 2.2, 1.7, 0))
+    props.push(prop(PROP_CAR, 38.0, 6.0, 4.4, 2.2, 1.7, 0))
+    props.push(prop(PROP_CAR, 14.0, 34.0, 4.4, 2.2, 1.7, 1))
+    props.push(prop(PROP_CONTAINER, 6.0, 15.0, 5.0, 2.4, 2.6, 2))
+    props.push(prop(PROP_CONTAINER, 46.0, 17.0, 5.0, 2.4, 2.6, 2))
+    props.push(prop(PROP_CONTAINER, 24.0, 5.0, 5.0, 2.4, 2.6, 0))
+    props.push(prop(PROP_CONTAINER, 32.0, 35.0, 5.0, 2.4, 2.6, 1))
+    props.push(prop(PROP_POLE, 22.0, 10.0, 0.7, 0.0, 4.5, 0))
+    props.push(prop(PROP_POLE, 34.0, 10.0, 0.7, 0.0, 4.5, 0))
+    props.push(prop(PROP_POLE, 22.0, 34.0, 0.7, 0.0, 4.5, 1))
+    props.push(prop(PROP_POLE, 34.0, 34.0, 0.7, 0.0, 4.5, 1))
+    props.push(prop(PROP_POLE, 12.0, 24.0, 0.7, 0.0, 4.5, 0))
+
+    let roads: Vec<MapRect> = []
+    roads.push(rect(26.0, 0.0, 4.0, 40.0))
+    roads.push(rect(0.0, 19.5, 56.0, 3.6))
+    roads.push(rect(12.0, 11.0, 32.0, 22.0))   // yard apron
+
+    let lots: Vec<MapRect> = []
+    lots.push(rect(4.0, 3.0, 12.0, 8.0))
+    lots.push(rect(40.0, 3.0, 12.0, 8.0))
+    lots.push(rect(4.0, 30.0, 10.0, 8.0))
+    lots.push(rect(42.0, 30.0, 10.0, 8.0))
+
+    MapDef { id: 2u8, name: "Quarantine Ring", subtitle: "Checkpoint Zero", hearth_x: 28.0, hearth_z: 22.0, pads, lanes, crates, starts, props, roads, lots }
+}
+
+// ---------------------------------------------------------------- validation + tests
+
+pub fn point_in_prop(p: MapProp, x: f32, z: f32, margin: f32) -> bool {
+    if prop_is_circle(p.kind) {
+        let dx = x - p.x
+        let dz = z - p.z
+        let r = p.w * 0.5 + margin
+        return dx * dx + dz * dz < r * r
+    }
+    let hw = p.w * 0.5 + margin
+    let hd = p.d * 0.5 + margin
+    x > p.x - hw && x < p.x + hw && z > p.z - hd && z < p.z + hd
+}
+
+/// True when the map satisfies the layout contract: bounds, pad counts and spacing, no overlap.
+pub fn validate_map(m: MapDef) -> bool {
+    if m.pads.len() != 14u64 || m.lanes.len() < 3u64 || m.lanes.len() > 4u64 { return false }
+    if m.crates.len() != 12u64 || m.starts.len() != 4u64 { return false }
+    if m.hearth_x < 4.0 || m.hearth_x > MAP_W - 4.0 || m.hearth_z < 4.0 || m.hearth_z > MAP_H - 4.0 { return false }
+    for i in 0..m.pads.len() {
+        let p = m.pads[i]
+        if p.x < 3.0 || p.x > MAP_W - 3.0 || p.z < 3.0 || p.z > MAP_H - 3.0 { return false }
+        for j in (i + 1u64)..m.pads.len() {
+            let q = m.pads[j]
+            if v2_dist(Pad.v2(p), Pad.v2(q)) < 3.4 { return false }
+        }
+        for k in 0..m.props.len() {
+            let pr = m.props[k]
+            if prop_is_circle(pr.kind) && point_in_prop(pr, p.x, p.z, 1.0) { return false }
+            if !prop_is_circle(pr.kind) && point_in_prop(pr, p.x, p.z, 1.0) { return false }
+        }
+        let dxp = p.x - m.hearth_x
+        let dzp = p.z - m.hearth_z
+        if dxp * dxp + dzp * dzp < 6.0 * 6.0 { return false }
+    }
+    for i in 0..m.lanes.len() {
+        let l = m.lanes[i]
+        if l.x < 0.5 || l.x > MAP_W - 0.5 || l.z < 0.5 || l.z > MAP_H - 0.5 { return false }
+    }
+    for i in 0..m.crates.len() {
+        let c = m.crates[i]
+        if c.x < 2.0 || c.x > MAP_W - 2.0 || c.z < 2.0 || c.z > MAP_H - 2.0 { return false }
+        for k in 0..m.props.len() {
+            if point_in_prop(m.props[k], c.x, c.z, 0.6) { return false }
+        }
+    }
+    true
+}
+
+pub fn Pad.v2(p: Pad) -> V2 { V2 { x: p.x, z: p.z } }
+
+test "all three maps satisfy the layout contract" {
+    for id in 0..3u8 {
+        let m = map_def(id)
+        assert m.pads.len() == 14u64
+        assert m.crates.len() == 12u64 && m.starts.len() == 4u64
+        assert m.lanes.len() >= 3u64 && m.lanes.len() <= 4u64
+        assert validate_map(m)
+    }
+}
+
+test "map ids and names line up with the campaign table" {
+    assert map_def(0).name == "Ashgrove" && map_def(1).name == "Old Rail" && map_def(2).name == "Quarantine Ring"
+    // Ashgrove's fourth lane unlocks at night 3
+    let a = map_def(0)
+    assert a.lanes.len() == 4u64 && a.lanes[3].from_night == 3u8
+}

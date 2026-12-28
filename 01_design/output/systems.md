@@ -164,8 +164,9 @@ Per wave `w ∈ {0,1,2}` (weights 0.28 / 0.34 / 0.38; 0.70× on boss nights):
 2. `brutes = 0 (n<5) else min(3, (n−3)/2 + (w==1 ? 1 : 0))`
 3. `spitters = 0 (n<3) else min(6, n−2 + (w==1 ? 1 : 0))`
 4. `runner_share = 0 (n<2) else min(0.35, 0.08 × (n−1))`, +0.15 with Stampede (cap 0.50)
-5. `spend = brutes×9 + spitters×3`; remaining budget splits `runner_share` to Runners (cost
-   1.4) and the rest to Walkers (cost 1.0); round counts.
+5. `spend = brutes×9 + spitters×3`, capped at **60% of `wave_T`**: trim Spitters first, then
+   Brutes, until the spend fits. The remaining budget splits `runner_share` to Runners (cost 1.4)
+   and the rest to Walkers (cost 1.0); round counts.
 6. **Spawning:** the wave's zombies are released over `12 + 2w` seconds from the map's 3–4 lanes,
    cycling lanes evenly and shuffled within lanes by the sim RNG.
 7. **Boss wave (boss nights):** `0.15 × T(n)` Walkers as escort + the district boss at the lane
