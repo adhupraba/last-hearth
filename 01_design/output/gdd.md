@@ -4,7 +4,7 @@
 
 ## High concept
 
-A tilted, top-down, low-poly **co-op zombie survival RPG** with base defense. By day you and up
+A tilted, top-down, pre-rendered 3D (Diablo-style) **co-op zombie survival RPG** with base defense. By day you and up
 to three friends scavenge the dead streets around your compound. By night you hold the Hearth —
 the last burning light — against a horde that walks in readable rivers toward it. Fight, build,
 level up, survive the season.

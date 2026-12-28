@@ -2,7 +2,7 @@
 
 _Hold the last light._
 
-A tilted top-down, low-poly, **co-op zombie survival RPG with base defense**, built entirely in
+A tilted top-down, **pre-rendered 3D (Diablo-style)** co-op zombie survival RPG with base defense, built entirely in
 [Blood](https://github.com/anomalyco/blood). Scavenge by day. Hold the Hearth by night.
 
 ## Play it
@@ -11,7 +11,7 @@ A tilted top-down, low-poly, **co-op zombie survival RPG with base defense**, bu
 
 ```sh
 source ~/.zshrc
-bash _tools/build_web.sh                    # builds web/last-hearth.wasm (1.6 MB)
+bash _tools/build_web.sh                    # builds web/last-hearth.wasm (~1.9 MB raw / 0.65 MB gzip)
 python3 -m http.server -d web 8080          # open http://127.0.0.1:8080
 ```
 
@@ -34,9 +34,13 @@ build machine this was developed on, so browser was the visual playtest target).
 ```sh
 cd game && blood build lh.server.main -o ../build/last-hearth-server
 PORT=8080 DATA_DIR=../data WEB_DIR=../web ASSET_DIR=./assets ../build/last-hearth-server
+# open http://127.0.0.1:8080 in two tabs -> Co-op -> Create crew / Join with code
 ```
 
-See `03_engineering/output/coop.md` once merged.
+The server hosts the web client and runs the authoritative crew sim (`POST /api/action`,
+`POST /api/sync`), persisting crews under `DATA_DIR`. Two-client automated playtest:
+`node _tools/playtest_coop.mjs` (38 checks: create/join → lobby → night 1 → Dawn cards →
+Next Night → leave/rejoin). Details in `03_engineering/output/coop.md`.
 
 ## Controls
 

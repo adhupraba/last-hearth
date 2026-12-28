@@ -1,6 +1,6 @@
 # Status — LAST HEARTH
 
-_Last updated: 2026-12-28 · solo game playable in the browser; co-op in final integration._
+_Last updated: 2026-12-29 · solo + co-op playable; pre-rendered 3D browser renderer; tagged `v0.1.0`._
 
 ## Milestone
 
@@ -8,10 +8,10 @@ _Last updated: 2026-12-28 · solo game playable in the browser; co-op in final i
 |---|---|---|
 | M0 Studio setup | **done** (spikes passed) | `web/probe-shot.png`; headless Chrome boot of `lh.client` in `smoke` flow |
 | M1 Vertical slice | **done** | `night1` flow reaches Dawn in headless Chrome with 0 console errors |
-| M2 Full solo game | **done** (content + campaign + saves + audio) | 196 Blood tests green; flows `title`/`save`/`codex`/`fail` pass; audio 57 WAVs wired |
+| M2 Full solo game | **done** (content + campaign + saves + audio) | 214 Blood tests green; flows `title`/`save`/`codex`/`fail` pass; audio 57 WAVs wired |
 | M3 Polish & feel | **in progress** | title diorama, FX, adaptive music + SFX wired; remaining: balance tuning beyond night 1, codex polish |
-| M4 Co-op | **in progress** (`coop` worktree) | server + lobby + remote loop + 2-client Chrome playtest |
-| M5 Release candidate | **pending** | full `ci_local.sh` matrix + tag `v0.1.0` after co-op merge |
+| M4 Co-op | **done** (merged from `coop`) | `_tools/playtest_coop.mjs`: 38 checks, 19 shots, 0 console/page errors |
+| M5 Release candidate | **done** | full `ci_local.sh` matrix green (incl. co-op flow) + tag `v0.1.0` |
 
 ## What works right now (on `main`)
 
@@ -20,12 +20,14 @@ _Last updated: 2026-12-28 · solo game playable in the browser; co-op in final i
 - Create Warden (3 difficulties) → Campaign (3 districts × 4 night nodes, loadout selectors: class,
   gun, melee, card list, scrap bank) → Briefing (modifier chip, wave preview, boss callout,
   ability tooltip, level-up card offers) → **Game** → Dawn / Defeat.
-- Game: tilted 2.5D diorama rendered as Blood triangles by `lh.render` (55° pitch / 28° yaw):
-  3 district maps with roads, lots, houses, trees, cars, containers, tents, poles, walls;
-  extruded structures; billboard players/zombies/bosses; Hearth brazier with animated flame;
-  lighting (day/night blend, Hearth point light, moon/sun), fog modifier, night grade; FX
-  (tracers, muzzle flashes, slashes, flamethrower cones, explosions, acid pools, shock zaps,
-  hit sparks, blood decals, Hearth pulses, embers, screen shake).
+- Game: tilted 2.5D diorama (55° pitch / 28° yaw) painted in the browser by a **pre-rendered 3D
+  sprite pipeline**: `web/models.js` bakes 3D meshes (houses, trees, cars, containers, tents,
+  poles, walls, Hearth, 6 structures, crates, 4 Warden classes, 4 zombie kinds, 3 bosses) into
+  lit anti-aliased sprites (8 directions for units, 2-frame attack cycle); `web/world.js`
+  composites them over procedural ground textures with soft shadows, rotated autogun barrel,
+  animated Hearth fire, additive lights, night grade, fog, vignette. Blood's `ui` layer adds
+  HUD/menus and vector FX (tracers, slashes, flames, explosions, acid pools, zaps, hit sparks,
+  blood decals, rings, HP bars). Native builds keep the `build_frame` triangle renderer.
 - Full sim (`lh.core`): 4 classes with abilities + passives, 9 weapons with tiers/affixes/armory,
   6 structures with power/repair/overclock, 5 zombie kinds + 3 bosses with summons/acid/enrage,
   28 cards, 5 modifiers, 3-wave director, day crates & stragglers, downed/revive (solo defeat
@@ -51,7 +53,16 @@ _Last updated: 2026-12-28 · solo game playable in the browser; co-op in final i
 - Native audio is silent (no device host yet; miniaudio shim is post-M4). Visual runtime needs
   Wayland/XKB headers + wgpu-native v29 which this box lacks → playtests are headless Chrome.
 
-**Co-op (`coop` branch, in progress):** see the merge once the Netcode seat reports.
+**Co-op (merged from `coop`):**
+- `lh.server` (Blood `http.App`): rooms, `/api/action` (create/join/lobby/loadout/ready/start/
+  pick_card/next/retry/leave), `/api/sync` (36-byte input, binary snapshot or JSON phase/crew),
+  lazy 30 Hz sim stepping per room, shared event log with per-member cursors, crew store on disk
+  (`DATA_DIR/crews/*.json`), static web+assets serving.
+- Client: crew lobby (code, 4 slots, class cycle, ready, start, leave), 25 Hz snapshot sync,
+  remote game loop (own member HUD, co-op tag, retry/leave, dawn picks per member, host Next),
+  solo save backup on entering co-op. Two-client headless-Chrome flow passes (38 checks, 19 shots).
+- Limits: background tabs throttle sync to ~1 Hz; manual reconnect after server restart; no TLS;
+  native build shows a server-required notice (co-op is browser-first). Details: `coop.md`.
 
 ## Automated checks (last run on `main`)
 
@@ -59,25 +70,24 @@ _Last updated: 2026-12-28 · solo game playable in the browser; co-op in final i
 |---|---|---|
 | docs links | `python3 -I _tools/links.py` | pass |
 | Blood check | `cd game && blood check` | `ok: check` |
-| Blood tests | `cd game && blood test` | `196 passed, 0 failed` |
-| web build | `bash _tools/build_web.sh` | `web/last-hearth.wasm` 1.66 MB raw / 576 KB gzip |
+| Blood tests | `cd game && blood test` | `214 passed, 0 failed` |
+| web build | `bash _tools/build_web.sh` | `web/last-hearth.wasm` ~1.9 MB raw / 0.65 MB gzip |
 | native build | `cd game && blood build lh.client.main -o ../build/last-hearth` | ok |
-| browser flows | `node _tools/playtest_web.mjs --flow <name>` | `smoke`, `title`, `night1`, `save`, `codex`, `fail` all pass, 0 console/page errors; night 1 bot run reports 56–63 fps (client tick estimate) through all 3 waves |
+| browser flows | `node _tools/playtest_web.mjs --flow <name>` | `smoke`, `title`, `night1`, `save`, `codex`, `fail` all pass, 0 console/page errors; night 1 bot run reports 53–60 fps through all 3 waves |
+| browser co-op flow | `node _tools/playtest_coop.mjs` | 38 checks, 19 shots, 0 console/page errors |
 
 ## Known gaps / limitations (honest list)
 
-- **Co-op** not yet on `main` (M4 in progress); until merged, the Co-op button shows an
-  explanation and points to Solo.
 - **Native audio** is silent; browser audio is live.
 - **Native window** not verifiable here (missing wgpu-native/XKB dev packages; no sudo). The
   binary builds; macOS/Windows are source-compatible only (untested).
-- **Renderer**: the browser now uses a **pre-rendered 3D sprite pipeline** (`web/models.js` +
-  `web/world.js` + `lh.render.build_world_ops`): software-baked 3D meshes (8-direction lit
-  sprites for units, 3D structures/props) composited over procedural ground textures, with soft
-  shadows, rotated autogun barrel, animated Hearth fire, dynamic lights, moonlit night grade,
-  fog and vignette; Blood's `ui` layer draws HUD/menus + vector FX via `build_overlay`. Native
-  window builds keep the vector-triangle renderer (`build_frame`). Headless Chrome (software
-  canvas) measured ~53–60 fps in night 1; WebGPU remains unproven (upstream lacks a triangle pass).
+- **Renderer** (browser): pre-rendered 3D sprite pipeline — `web/models.js` (software 3D mesh
+  baker, ~0.7 s boot, 48 sprite keys: 4 Warden classes × gun/melee/downed × 8 dirs, 4 zombie
+  kinds + 3 bosses × 8 dirs × 2 frames, structures/props/houses/trees/cars/containers) and
+  `web/world.js` (`WorldView`: affine procedural ground, soft shadows, painter-sorted sprites,
+  rotated 3D autogun barrel, animated Hearth fire, additive lights, moonlit night grade, fog,
+  vignette). Blood's `ui` layer draws HUD/menus + vector FX via `build_overlay`. Native builds
+  keep `build_frame`; WebGPU remains unused (upstream lacks a triangle pass).
 - **Audio payload** is 9.52 MB (vs 3.5 MB target): 123 s of music at 32 kHz mono 16-bit is
   7.87 MB; acceptable for local/browser, consider trimming loop lengths or compressing later.
 - **Android/iOS** are designed for (`ui.android` / `ui.ios`, touch controls) but not built —
@@ -96,4 +106,5 @@ bash _tools/studio_check.sh          # doc links + blood check/test
 bash _tools/ci_local.sh              # full matrix (docs, check, test, web, native, smoke)
 bash _tools/build_web.sh             # -> web/last-hearth.wasm
 node _tools/playtest_web.mjs --flow night1
+node _tools/playtest_coop.mjs        # two-tab co-op flow (builds server if missing)
 ```

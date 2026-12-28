@@ -1,6 +1,6 @@
 # LAST HEARTH — studio workspace
 
-A tilted top-down, low-poly, co-op zombie survival RPG built in Blood. You defend the last
+A tilted top-down, pre-rendered 3D (Diablo-style), co-op zombie survival RPG built in Blood. You defend the last
 hearth. This workspace is both the studio's ICM pipeline and the game's git repository.
 
 ## Where things live
