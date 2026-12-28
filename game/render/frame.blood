@@ -32,8 +32,14 @@ pub struct Frame {
     pub items: Vec<StandItem> = []
 }
 
-/// Clear the triangle list, keeping capacity (rendering.md §2).
+/// Clear the triangle list, keeping capacity (rendering.md §2): method form.
 pub fn Frame.clear(mut f: Frame) {
+    f.tris.clear()
+    f.items.clear()
+}
+
+/// Clear the triangle list, keeping capacity (rendering.md §2): free-function form.
+pub fn clear(mut f: Frame) {
     f.tris.clear()
     f.items.clear()
 }
