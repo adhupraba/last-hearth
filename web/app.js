@@ -262,9 +262,16 @@ async function handleHttp(msg) {
   let status = 0
   let bodyBytes = new Uint8Array(0)
   try {
-    const init = { method, headers: msg.headers || undefined }
-    if (method !== 'GET' && method !== 'HEAD' && typeof msg.body_b64 === 'string') {
-      init.body = b64Decode(msg.body_b64)
+    // Headers: a plain object (fetch HeadersInit) plus optional content_type shorthand.
+    const headers = {}
+    if (typeof msg.content_type === 'string' && msg.content_type) headers['content-type'] = msg.content_type
+    if (msg.headers && typeof msg.headers === 'object') {
+      for (const [k, v] of Object.entries(msg.headers)) headers[k] = String(v)
+    }
+    const init = { method, headers: Object.keys(headers).length ? headers : undefined }
+    if (method !== 'GET' && method !== 'HEAD') {
+      if (typeof msg.body_b64 === 'string' && msg.body_b64.length) init.body = b64Decode(msg.body_b64)
+      else if (typeof msg.body_text === 'string') init.body = encoder.encode(msg.body_text)
     }
     const res = await fetch(msg.url, init)
     status = res.status
@@ -274,7 +281,13 @@ async function handleHttp(msg) {
     bodyBytes = encoder.encode(JSON.stringify({ error: String(err?.message ?? err) }))
   }
   logCap(state.httpLog, { id, url: msg.url, method, status, bytes: bodyBytes.length, t: performance.now() })
-  pushInbox(1, { id, status, body_b64: b64Encode(bodyBytes) })
+  // body_text only when the reply is valid UTF-8 (JSON replies); binary snapshots stay b64-only.
+  let bodyText = ''
+  try {
+    const strict = new TextDecoder('utf-8', { fatal: true })
+    bodyText = strict.decode(bodyBytes)
+  } catch {}
+  pushInbox(1, { id, status, body_b64: b64Encode(bodyBytes), body_text: bodyText })
 }
 
 function handleStorePut(msg) {

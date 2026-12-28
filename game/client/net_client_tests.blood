@@ -1,0 +1,249 @@
+namespace lh.client
+
+// Client co-op net layer tests: base64, wire packing, hex tokens, code alphabet, inbox routing.
+
+fn push_http_reply_frame(mut app: App, id: str, status: u16, body_b64: str, body_text: str) {
+    let r = HttpReply { id: id.clone(), status, body_b64: body_b64.clone(), body_text: body_text.clone() }
+    let j = std.json.encode(r)
+    let b = std.bytes.of_str(j)
+    let _ = app.inbox.push_frame(1u8, b.view_of())
+}
+
+fn take_outbox_json(mut app: App, mut buf: [u8]) -> str {
+    let n = app.outbox.take_frame(mut buf).to_u64()
+    if n <= 5u64 { return "" }
+    try { std.text.from_utf8_slice(buf[5u64..n])? } catch { _ => "" }
+}
+
+test "client base64 encodes and decodes binary round trip" {
+    assert b64_encode(std.bytes.of_str("f").view_of()) == "Zg=="
+    assert b64_encode(std.bytes.of_str("fo").view_of()) == "Zm8="
+    assert b64_encode(std.bytes.of_str("foo").view_of()) == "Zm9v"
+    assert b64_encode(std.bytes.of_str("foob").view_of()) == "Zm9vYg=="
+    assert b64_encode(std.bytes.of_str("fooba").view_of()) == "Zm9vYmE="
+    assert b64_encode(std.bytes.of_str("foobar").view_of()) == "Zm9vYmFy"
+    assert b64_encode([]) == ""
+
+    let bin: Vec<u8> = []
+    for i in 0..256u64 { bin.push_byte(i.to_u8()) }
+    let enc = b64_encode(bin.view_of())
+    let back = b64_decode(enc) ?? []
+    assert back.len() == 256u64
+    for i in 0..256u64 { assert back[i] == i.to_u8() }
+
+    assert b64_decode("Zg==") is .Some(v) && v.len() == 1u64 && v[0u64] == 102u8
+    assert b64_decode("") is .Some(empty) && empty.len() == 0u64
+    assert b64_decode("abc") is .None
+    assert b64_decode("!!!!") is .None
+    assert b64_decode("Zg=A") is .None
+    assert b64_decode("Z===") is .None
+}
+
+test "client sync bytes pack the 36-byte wire layout" {
+    let ax0: f32 = 28.5
+    let az0: f32 = 24.25
+    let b = encode_sync_bytes("ABCD", 2u8, 0x0123_4567_89AB_CDEFu64, 0xFFu8, true, 3u8, 7u8, ax0, az0, 42u32, 99u32)
+    assert b.len() == 36u64
+    assert b[0u64] == 0x48u8 && b[1u64] == 0x4Cu8
+    assert b[2u64] == 1u8 && b[3u64] == 0xFFu8
+    assert b[4u64] == 'A' && b[5u64] == 'B' && b[6u64] == 'C' && b[7u64] == 'D'
+    assert b[8u64] == 2u8 && b[9u64] == NET_FLAG2_READY
+    assert b[10u64] == 3u8 && b[11u64] == 7u8
+    // token little-endian
+    assert b[12u64] == 0xEFu8 && b[13u64] == 0xCDu8 && b[14u64] == 0xABu8 && b[15u64] == 0x89u8
+    assert b[16u64] == 0x67u8 && b[17u64] == 0x45u8 && b[18u64] == 0x23u8 && b[19u64] == 0x01u8
+    assert net_read_u32_le(b, 20u64) == ax0.to_bits()
+    assert net_read_u32_le(b, 24u64) == az0.to_bits()
+    assert net_read_u32_le(b, 28u64) == 42u32
+    assert net_read_u32_le(b, 32u64) == 99u32
+    let ax1: f32 = -3.5
+    let az1: f32 = 0.0
+    let b2 = encode_sync_bytes("WXYZ", 0u8, 0u64, 0u8, false, 0u8, 255u8, ax1, az1, 0u32, 1u32)
+    assert b2.len() == 36u64 && b2[9u64] == 0u8 && b2[11u64] == 255u8
+    assert net_read_u32_le(b2, 20u64) == ax1.to_bits()
+}
+
+test "client hex tokens round-trip" {
+    assert hex_u64(0u64) == "0000000000000000"
+    assert hex_u64(0x0123_4567_89AB_CDEFu64) == "0123456789abcdef"
+    assert parse_hex_u64("0123456789abcdef") is .Some(v) && v == 0x0123_4567_89AB_CDEFu64
+    assert parse_hex_u64("0") is .Some(z) && z == 0u64
+    assert parse_hex_u64("zz") is .None
+    assert parse_hex_u64("") is .None
+    assert parse_hex_u64("0123456789abcdef0") is .None
+    for s in ["deadbeefdeadbeef", "0000000000000001", "fedcba9876543210"] {
+        let p = parse_hex_u64(s) ?? 0u64
+        assert hex_u64(p) == s
+    }
+}
+
+test "client code slot cycles through the alphabet" {
+    assert coop_code_cycle_char('A') == 'B'
+    assert coop_code_cycle_char('H') == 'J'
+    assert coop_code_cycle_char('Z') == '2'
+    assert coop_code_cycle_char('9') == 'A'
+    assert coop_code_cycle_char('I') == 'A'   // not in the alphabet -> first char
+    let cur = 'A'
+    let steps = 0u32
+    while steps < 100u32 {
+        cur = coop_code_cycle_char(cur)
+        steps += 1u32
+        if cur == 'A' { break }
+    }
+    assert steps == 32u32
+    // names are distinct for the join picker
+    let names = ""
+    for i in 0..6u8 {
+        names.push(coop_name_at(i))
+        names.push("|")
+    }
+    assert names == "Warden|Tess|Rook|Mara|Pell|Juno|"
+}
+
+test "client error field parses server errors" {
+    assert json_error_field("{\"error\":\"bad token\"}") == "bad token"
+    assert json_error_field("{\"phase\":\"dawn\",\"crew\":{}}") == ""
+    assert json_error_field("not json") == ""
+}
+
+test "client coop action and sync frames go out through the bridge" {
+    let app = App { web_mode: true }
+    app.coop_mode = true
+    app.crew_code = "ABCD"
+    app.crew_member = 1u8
+    app.crew_token = 0x0123_4567_89AB_CDEFu64
+    app.sync_inflight = false
+    coop_send_ready(mut app, true)
+    assert app.outbox.peek_kind() == 1u8
+    assert app.coop_busy
+    assert app.pending_action_kind == ACT_READY
+    let buf: [u8; 4096] = [0u8; 4096]
+    let j1 = take_outbox_json(mut app, mut buf)
+    assert j1.contains("\"method\":\"POST\"")
+    assert j1.contains("\"url\":\"/api/action\"")
+    assert j1.contains("\\\"action\\\":\\\"ready\\\"")
+    assert j1.contains("0123456789abcdef")
+    assert app.outbox.is_empty()
+
+    // sync: held walk + ability edge + ready edge
+    app.pointer_down = true
+    app.walk_hold = true
+    app.fire_hold = false
+    app.e_ability = true
+    app.e_ready = true
+    app.has_sim = true
+    app.crew_token = 0x0123_4567_89AB_CDEFu64
+    coop_send_sync(mut app)
+    assert app.sync_inflight
+    assert !app.e_ability && !app.e_ready
+    assert app.walk_hold && app.pointer_down   // held flags survive
+    assert app.outbox.peek_kind() == 1u8
+    let j2 = take_outbox_json(mut app, mut buf)
+    assert j2.contains("\"url\":\"/api/sync\"")
+    assert j2.contains("\"content_type\":\"application/octet-stream\"")
+    // pull the body_b64 value out and decode it
+    let jb = std.bytes.of_str(j2)
+    let c = std.json.Cursor.new(jb.view_of())
+    let b64 = try { c.str_or("body_b64", "")? } catch { _ => "" }
+    assert b64.len() > 0u64
+    let bin = b64_decode(b64) ?? []
+    assert bin.len() == 36u64
+    assert bin[3u64] & NET_FLAG_WALK != 0u8
+    assert bin[3u64] & NET_FLAG_ABILITY != 0u8
+    assert bin[3u64] & NET_FLAG_FIRE == 0u8
+    assert bin[9u64] == NET_FLAG2_READY
+    assert bin[8u64] == 1u8
+}
+
+test "client inbox routes snapshot, lobby and action replies" {
+    let sv = lh.core.new_save("Warden", 1u8, 7u64)
+    let _ = lh.core.add_member(mut sv, "Tess", 1u8)
+    sv.members[1].pending_picks = 1u8
+    let s0 = lh.core.make_setup(sv, 0u64)
+    let s1 = lh.core.make_setup(sv, 1u64)
+    let sim = lh.core.new_night(0u8, 1u8, 1u8, 0u8, 7u64, [s0, s1, lh.core.PlayerSetup {}, lh.core.PlayerSetup {}], 2u8, 80u32)
+    sim.events.push(lh.core.Event.ScrapGained { amount: 3u16 })
+    let snap = lh.core.encode_snapshot(sim)
+
+    let app = App { web_mode: true }
+    app.coop_mode = true
+    app.crew_code = "ABCD"
+    app.crew_member = 1u8
+    app.crew_token = 5u64
+    app.view_w = 1280.0
+    app.view_h = 720.0
+    app.cam.zoom = lh.render.default_zoom(1280.0, 720.0)
+    app.cam.vw = 1280.0
+    app.cam.vh = 720.0
+    // snapshot frame: header + snapshot bytes
+    let frame: Vec<u8> = []
+    frame.push_u16_le(0x4C48u16)
+    frame.push_byte(1u8)
+    frame.push_byte(2u8)
+    frame.push_u32_le(5u32)
+    frame.push_bytes(snap.view_of())
+    let b64 = b64_encode(frame.view_of())
+    push_http_reply_frame(mut app, "sync-1", 200u16, b64, "")
+    process_inbox(mut app)
+    assert app.has_sim && app.has_snapshot
+    assert app.last_snapshot_tick == 5u32
+    assert app.sim.events.len() == 0u64      // events consumed + cleared
+    assert app.sim.player_count == 2u8
+
+    // stale snapshot (tick 4) is ignored
+    let frame_old: Vec<u8> = []
+    frame_old.push_u16_le(0x4C48u16)
+    frame_old.push_byte(1u8)
+    frame_old.push_byte(2u8)
+    frame_old.push_u32_le(4u32)
+    frame_old.push_bytes(snap.view_of())
+    push_http_reply_frame(mut app, "sync-2", 200u16, b64_encode(frame_old.view_of()), "")
+    process_inbox(mut app)
+    assert app.last_snapshot_tick == 5u32
+
+    // lobby reply with phase playing enters the game screen
+    app.coop_mode = true
+    app.crew_code = "ABCD"
+    app.crew_member = 1u8
+    app.crew_token = 5u64
+    app.lobby_inflight = true
+    app.screen = SCREEN_LOBBY
+    app.has_sim = false
+    app.has_snapshot = false
+    let lobby = "{\"ok\":true,\"code\":\"ABCD\",\"phase\":\"playing\",\"night\":1,\"members\":[{\"name\":\"Warden\",\"class_id\":0,\"level\":1,\"ready\":true,\"connected\":true},{\"name\":\"Tess\",\"class_id\":1,\"level\":1,\"ready\":true,\"connected\":true}],\"crew\":${lh.core.save_encode(sv)}}"
+    push_http_reply_frame(mut app, "lobby-1", 200u16, "", lobby)
+    process_inbox(mut app)
+    assert !app.lobby_inflight
+    assert app.screen == SCREEN_GAME
+    assert app.crew_phase == COOP_PHASE_PLAYING
+    assert app.crew_members.len() == 2u64
+    assert app.crew_members[1].class_id == 1u8
+    assert app.crew_members[1].connected
+
+    // idle sync JSON (dawn) populates offers for my member and flips to the dawn screen
+    let idle = "{\"phase\":\"dawn\",\"night\":2,\"offers\":[{\"a\":255,\"b\":255,\"c\":255},{\"a\":4,\"b\":9,\"c\":17}],\"crew\":${lh.core.save_encode(sv)},\"dawn\":{\"night\":1,\"kills\":12,\"xp\":62,\"scrap\":55,\"unlock\":4,\"cleared\":false,\"time_s\":30},\"defeat\":{\"reason\":0,\"kills\":0,\"wave\":0,\"night\":1}}"
+    let frame_idle: Vec<u8> = []
+    frame_idle.push_u16_le(0x4C48u16)
+    frame_idle.push_byte(1u8)
+    frame_idle.push_byte(1u8)
+    frame_idle.push_u32_le(0u32)
+    frame_idle.push_bytes(std.bytes.of_str(idle).view_of())
+    push_http_reply_frame(mut app, "sync-3", 200u16, b64_encode(frame_idle.view_of()), "")
+    process_inbox(mut app)
+    assert app.screen == SCREEN_DAWN
+    assert app.crew_phase == COOP_PHASE_DAWN
+    assert app.offers[0u64] == 4u8 && app.offers[1u64] == 9u8 && app.offers[2u64] == 17u8
+    assert app.dawn_kills == 12u32 && app.dawn_xp == 62u32 && app.dawn_scrap == 55u32
+    assert app.dawn_unlock == 4u8
+    assert app.offer_member == 1u64
+
+    // error action reply surfaces the server message and clears busy
+    app.screen = SCREEN_LOBBY
+    app.pending_action_kind = ACT_JOIN
+    app.coop_busy = true
+    push_http_reply_frame(mut app, "act-9", 404u16, "", "{\"error\":\"no such crew\"}")
+    process_inbox(mut app)
+    assert !app.coop_busy
+    assert app.coop_error == "no such crew"
+    assert app.pending_action_kind == ACT_NONE
+}
