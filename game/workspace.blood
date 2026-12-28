@@ -1,3 +1,3 @@
 Workspace {
-    members: ["core", "render", "audio", "bake", "client", "server"]
+    members: ["core", "render", "audio", "bake", "client", "server", "webprobe"]
 }

@@ -1,0 +1,42 @@
+namespace lh.webprobe_tests
+
+test "bridge queue frames round-trip header and payload in order" {
+    let q = lh.webprobe.BridgeQueue {}
+    assert q.push_frame(1u8, std.bytes.of_str("{\"id\":\"a\"}"))
+    assert q.push_frame(4u8, std.bytes.of_str("beep"))
+    assert q.bytes.len() == (5u64 + 10u64) + (5u64 + 4u64)
+    assert q.peek_kind() == 1u8
+    assert q.next_frame_len() == 15u64
+    let buf: [u8; 32] = [0u8; 32]
+    let n1 = q.take_frame(mut buf)
+    assert n1 == 15u32
+    assert buf[0u64] == 1u8
+    assert buf[1u64] == 10u8 && buf[2u64] == 0u8 && buf[3u64] == 0u8 && buf[4u64] == 0u8
+    assert buf[5u64] == 123u8 && buf[6u64] == 34u8 && buf[14u64] == 125u8
+    let n2 = q.take_frame(mut buf)
+    assert n2 == 9u32
+    assert buf[0u64] == 4u8 && buf[1u64] == 4u8
+    assert q.take_frame(mut buf) == 0u32
+    assert q.bytes.len() == 0u64 && q.pos == 0u64
+}
+
+test "bridge queue rejects short buffers and incomplete frames without losing data" {
+    let q = lh.webprobe.BridgeQueue {}
+    assert q.push_frame(2u8, std.bytes.of_str("hello"))
+    let tiny: [u8; 4] = [0u8; 4]
+    assert q.take_frame(mut tiny) == 0u32
+    assert q.peek_kind() == 2u8
+    let ok: [u8; 16] = [0u8; 16]
+    assert q.take_frame(mut ok) == 10u32
+    assert q.bytes.len() == 0u64
+
+    let r = lh.webprobe.BridgeQueue {}
+    r.bytes.push_byte(3u8)
+    r.bytes.push_byte(20u8)
+    r.bytes.push_byte(0u8)
+    r.bytes.push_byte(0u8)
+    r.bytes.push_byte(0u8)
+    r.bytes.push_byte(120u8)
+    assert r.next_frame_len() == 0u64
+    assert r.take_frame(mut ok) == 0u32
+}

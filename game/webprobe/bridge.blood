@@ -1,0 +1,75 @@
+namespace lh.webprobe
+
+/// Framed host-bridge queue (copy-ready for `lh.client.host_web`).
+///
+/// Wire frame: `[kind: u8][len: u32 little-endian][payload: len bytes]`.
+/// `bytes` holds concatenated frames; `pos` is the read cursor. A queue is cleared
+/// once the last frame has been consumed so its allocation is reused next frame.
+pub struct BridgeQueue {
+    pub bytes: Vec<u8> = []
+    pub pos: u64 = 0u64
+}
+
+/// Appends one complete frame to the queue. Fails (returns false) only for a
+/// payload larger than the 32-bit length field.
+pub fn BridgeQueue.push_frame(mut q: BridgeQueue, kind: u8, payload: [u8]) -> bool {
+    let n = payload.len()
+    if n > 4294967295u64 { return false }
+    q.bytes.push_byte(kind)
+    q.bytes.push_u32_le(n.to_u32())
+    for i in 0..n { q.bytes.push_byte(payload[i]) }
+    true
+}
+
+/// Total byte length of the frame at the read cursor, or 0 when empty/incomplete.
+pub fn BridgeQueue.next_frame_len(q: BridgeQueue) -> u64 {
+    let total = q.bytes.len()
+    let pos = q.pos
+    if pos >= total || total - pos < 5u64 { return 0u64 }
+    let len = q.bytes[pos + 1u64].to_u64()
+        | (q.bytes[pos + 2u64].to_u64() << 8u64)
+        | (q.bytes[pos + 3u64].to_u64() << 16u64)
+        | (q.bytes[pos + 4u64].to_u64() << 24u64)
+    let frame_len = 5u64 + len
+    if pos + frame_len > total { return 0u64 }
+    frame_len
+}
+
+/// Copies the next complete framed message (header + payload) into `dst` and
+/// advances the read cursor. Returns bytes written, or 0 when the queue is empty,
+/// the next frame is incomplete, or `dst` is smaller than the frame.
+pub fn BridgeQueue.take_frame(mut q: BridgeQueue, mut dst: [u8]) -> u32 {
+    let total = q.bytes.len()
+    if q.pos >= total {
+        q.bytes.clear()
+        q.pos = 0u64
+        return 0u32
+    }
+    let frame_len = q.next_frame_len()
+    if frame_len == 0u64 || dst.len() < frame_len { return 0u32 }
+    let pos = q.pos
+    for i in 0..frame_len { dst[i] = q.bytes[pos + i] }
+    q.pos = pos + frame_len
+    if q.pos >= q.bytes.len() {
+        q.bytes.clear()
+        q.pos = 0u64
+    }
+    frame_len.to_u32()
+}
+
+/// Drops the next frame without copying (used by tests and simple consumers).
+pub fn BridgeQueue.skip_frame(mut q: BridgeQueue) -> bool {
+    let frame_len = q.next_frame_len()
+    if frame_len == 0u64 { return false }
+    q.pos += frame_len
+    if q.pos >= q.bytes.len() {
+        q.bytes.clear()
+        q.pos = 0u64
+    }
+    true
+}
+
+/// Kind byte of the frame at the read cursor (0 when empty).
+pub fn BridgeQueue.peek_kind(q: BridgeQueue) -> u8 {
+    if q.next_frame_len() == 0u64 { 0u8 } else { q.bytes[q.pos] }
+}

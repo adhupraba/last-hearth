@@ -1,0 +1,129 @@
+namespace lh.webprobe
+
+/// Probe app messages. `.Boot` is delivered by a synthetic key event from app.js
+/// (Blood has no mutable globals / boot hook on `ui.web.Surface`); every other
+/// message arms the next `.Tick` so the host keeps waking.
+@derive(Copy, Eq)
+pub enum Msg { Boot, Tick, Inc, Toggle, Ping, StoreRoundTrip, Beep }
+
+/// Copy-ready framing helpers live in `bridge.blood`; this struct is the probe app state.
+pub struct ProbeApp {
+    pub count: u64 = 0u64
+    pub ticks: u64 = 0u64
+    pub hello_seq: u64 = 0u64
+    pub inbox_count: u64 = 0u64
+    pub last_in_kind: u8 = 0u8
+    pub enabled: bool = false
+    pub booted: bool = false
+    pub outbox: BridgeQueue = BridgeQueue {}
+    pub inbox: BridgeQueue = BridgeQueue {}
+}
+
+priv fn drain_inbox(mut s: ProbeApp) {
+    loop {
+        let frame_len = s.inbox.next_frame_len()
+        if frame_len == 0u64 { break }
+        s.last_in_kind = s.inbox.peek_kind()
+        s.inbox_count += 1u64
+        let _ = s.inbox.skip_frame()
+    }
+}
+
+/// Emits one outbox message. Kind 0 is the probe's log/hello channel; kinds 1..4
+/// are the netcode.md bridge channels (HTTP, store put, store get, audio).
+pub fn emit_probe(mut s: ProbeApp, kind: u8, payload: [u8]) {
+    let _ = s.outbox.push_frame(kind, payload)
+}
+
+/// Probe draw: title, live counter/ticks, a `v.tris` gradient mesh, a `ui.kit.button`
+/// and a `ui.kit.switch` control.
+pub fn draw_probe(s: ProbeApp, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Char { ch: 126u32 }, ui.Mods {}, Msg.Boot)
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(28.0) })
+    let title = v.style(ui.Style { font: ui.Font.sized(26.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+    let gold = ui.Color.srgb(255u8, 196u8, 84u8, 1.0)
+    let heading = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_MEDIUM), color: .Some(gold) })
+    let body = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_REGULAR), color: .Some(t.muted) })
+    let mesh_bg = v.style(ui.Style { bg: .Some(t.surface), radius: 10.0, border_w: 1.0, border: .Some(t.border), clip_children: true })
+    let mesh_tris = probe_mesh()
+    v.col("root", ui.Box { h: .Fill, gap: 14.0, style: root }) { mut v =>
+        v.text("title", "LAST HEARTH — web probe", title)
+        v.text("heading", "S2 · wasm window ABI + JS bridge", heading)
+        v.text("counter", "Counter: ${s.count}    Ticks: ${s.ticks}    Hello: ${s.hello_seq}    Inbox: ${s.inbox_count}", body)
+        v.col("mesh", ui.Box { w: .Fixed { pt: 520.0 }, h: .Fixed { pt: 190.0 }, style: mesh_bg }) { mut v =>
+            v.tris(mesh_tris)
+        }
+        v.row("controls", ui.Box { gap: 14.0, align: .Center }, |mut v| {
+            ui.kit.button(mut v, "inc", "Increment counter", ui.kit.ButtonStyle { kind: .Primary, size: .Md, radius: 10.0, fill: false }, .Dark, Msg.Inc)
+            ui.kit.switch(mut v, "boost", "Boost", s.enabled, Msg.Toggle, .Dark)
+            ui.kit.button(mut v, "ping", "HTTP ping", ui.kit.ButtonStyle { kind: .Secondary, size: .Md, radius: 10.0, fill: false }, .Dark, Msg.Ping)
+            ui.kit.button(mut v, "store", "Store round-trip", ui.kit.ButtonStyle { kind: .Secondary, size: .Md, radius: 10.0, fill: false }, .Dark, Msg.StoreRoundTrip)
+            ui.kit.button(mut v, "beep", "Beep", ui.kit.ButtonStyle { kind: .Secondary, size: .Md, radius: 10.0, fill: false }, .Dark, Msg.Beep)
+        })
+        v.text("hint", "State lives in Blood; JS drains the outbox and answers via the inbox.", body)
+    }
+}
+
+/// Four Gouraud-shaded triangles in a 520x190 local frame, exercising per-vertex
+/// linear premultiplied half-float colors through `View.tris`.
+pub fn probe_mesh() -> [ui.engine.TriInst; 4] {
+    let red = ui.Color.srgb(238u8, 74u8, 74u8, 1.0)
+    let amber = ui.Color.srgb(255u8, 190u8, 60u8, 1.0)
+    let deep = ui.Color.srgb(120u8, 32u8, 64u8, 1.0)
+    let teal = ui.Color.srgb(40u8, 200u8, 170u8, 1.0)
+    let blue = ui.Color.srgb(64u8, 120u8, 240u8, 1.0)
+    let violet = ui.Color.srgb(160u8, 78u8, 230u8, 1.0)
+    let green = ui.Color.srgb(120u8, 220u8, 100u8, 1.0)
+    let gold = ui.Color.srgb(250u8, 220u8, 90u8, 1.0)
+    let pink = ui.Color.srgb(250u8, 110u8, 180u8, 1.0)
+    [
+        ui.engine.tri_inst(8.0, 8.0, 168.0, 8.0, 88.0, 180.0, red, amber, deep, 1.0, ui.engine.NO_CLIP, 0u32)
+        ui.engine.tri_inst(176.0, 8.0, 336.0, 8.0, 256.0, 180.0, teal, blue, violet, 1.0, ui.engine.NO_CLIP, 0u32)
+        ui.engine.tri_inst(344.0, 8.0, 512.0, 8.0, 428.0, 180.0, green, gold, pink, 1.0, ui.engine.NO_CLIP, 0u32)
+        ui.engine.tri_inst(88.0, 180.0, 256.0, 180.0, 172.0, 96.0, deep, violet, ui.Color.srgb(240u8, 240u8, 250u8, 1.0), 1.0, ui.engine.NO_CLIP, 0u32)
+    ]
+}
+
+/// App update: `.Boot` starts the single 16 ms Tick chain; each `.Tick` reschedules
+/// itself (so the host keeps waking with `wakeup.at`), emits a periodic hello every
+/// 30 ticks, and drains inbound bridge frames. Other messages never add timers.
+pub fn on_probe(mut s: ProbeApp, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let again = false
+    match msg {
+        Msg.Boot => {
+            s.booted = true
+            emit_probe(mut s, 0u8, std.bytes.of_str("{\"hello\":\"last-hearth\",\"event\":\"boot\"}"))
+            again = true
+        }
+        Msg.Tick => {
+            s.ticks += 1u64
+            drain_inbox(mut s)
+            if s.ticks % 30u64 == 0u64 {
+                s.hello_seq += 1u64
+                let text = "{\"hello\":\"last-hearth\",\"seq\":${s.hello_seq},\"ticks\":${s.ticks},\"count\":${s.count}}"
+                emit_probe(mut s, 0u8, std.bytes.of_str(text))
+            }
+            again = true
+        }
+        Msg.Inc => { s.count += 1u64 }
+        Msg.Toggle => {
+            s.enabled = !s.enabled
+            emit_probe(mut s, 2u8, std.bytes.of_str("{\"key\":\"last-hearth/probe/toggle\",\"value\":\"${s.enabled}\"}"))
+        }
+        Msg.Ping => {
+            emit_probe(mut s, 1u8, std.bytes.of_str("{\"id\":\"ping-${s.count}\",\"url\":\"/probe.json\",\"method\":\"GET\"}"))
+        }
+        Msg.StoreRoundTrip => {
+            emit_probe(mut s, 2u8, std.bytes.of_str("{\"key\":\"last-hearth/probe/value\",\"value\":\"counter-${s.count}\"}"))
+            emit_probe(mut s, 3u8, std.bytes.of_str("{\"id\":\"probe-store-1\",\"key\":\"last-hearth/probe/value\"}"))
+        }
+        Msg.Beep => {
+            emit_probe(mut s, 4u8, std.bytes.of_str("{\"cmd\":\"play\",\"id\":\"probe\",\"gain\":0.25,\"loop\":false}"))
+        }
+    }
+    if again {
+        cmds.after(std.time.millis(16), Msg.Tick)
+    }
+    cmds
+}
