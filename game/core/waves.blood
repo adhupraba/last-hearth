@@ -1,0 +1,270 @@
+namespace lh.core
+
+// Wave director, zombie spawning, day stragglers and acid glob spawning.
+
+// Wave director, zombie spawning, zombie AI, boss behaviours and separation.
+
+// ---------------------------------------------------------------- wave director
+
+/// Builds the spawn orders for wave `wave` (0..2) into s.wave.orders.
+pub fn build_wave_orders(mut s: Sim, wave: u8) -> () {
+    let comp = wave_comp(s.night, s.difficulty, s.modifier, wave)
+    let spawn_ticks = wave_spawn_ticks(wave)
+    let lane_count = if s.lane_count == 0u8 { 1u32 } else { s.lane_count.to_u32() }
+    let entries: Vec<SpawnOrder> = []
+    for _i in 0..comp.walkers.to_u32() {
+        let elite = if comp.elite_pct > 0.0 { s.rng.chance(comp.elite_pct) } else { false }
+        entries.push(SpawnOrder { kind: Z_WALKER, elite, boss_kind: BOSS_NONE })
+    }
+    for _i in 0..comp.runners.to_u32() {
+        let elite = if comp.elite_pct > 0.0 { s.rng.chance(comp.elite_pct) } else { false }
+        entries.push(SpawnOrder { kind: Z_RUNNER, elite, boss_kind: BOSS_NONE })
+    }
+    for _i in 0..comp.spitters.to_u32() {
+        let elite = if comp.elite_pct > 0.0 { s.rng.chance(comp.elite_pct) } else { false }
+        entries.push(SpawnOrder { kind: Z_SPITTER, elite, boss_kind: BOSS_NONE })
+    }
+    for _i in 0..comp.brutes.to_u32() {
+        let elite = if comp.elite_pct > 0.0 { s.rng.chance(comp.elite_pct) } else { false }
+        entries.push(SpawnOrder { kind: Z_BRUTE, elite, boss_kind: BOSS_NONE })
+    }
+    // Fisher-Yates shuffle within the whole list (then lane cycling spreads it evenly).
+    let n = entries.len()
+    if n > 1u64 {
+        let i = n - 1u64
+        loop (i: u64 = i) {
+            let j = s.rng.range_u32((i + 1u64).to_u32()).to_u64()
+            let tmp = entries[i]
+            entries[i] = entries[j]
+            entries[j] = tmp
+            if i == 0u64 { break }
+            continue(i - 1u64)
+        }
+    }
+    for i in 0..n {
+        let o = entries[i]
+        o.at_tick = (i.to_u32() * spawn_ticks) / n.to_u32()
+        o.lane = (i % lane_count.to_u64()).to_u8()
+        o.done = false
+        entries[i] = o
+    }
+    let final: Vec<SpawnOrder> = []
+    if comp.boss != BOSS_NONE {
+        let nearest = 0u8
+        let best_d2 = 1.0e18
+        for li in 0..lane_count {
+            let lx = s.lane_x[li.to_u64()]
+            let lz = s.lane_z[li.to_u64()]
+            let dx = lx - s.hearth_x
+            let dz = lz - s.hearth_z
+            let d2 = dx * dx + dz * dz
+            if d2 < best_d2 {
+                best_d2 = d2
+                nearest = li.to_u8()
+            }
+        }
+        final.push(SpawnOrder { at_tick: 0u32, lane: nearest, kind: Z_BOSS, elite: false, boss_kind: comp.boss, done: false })
+    }
+    for i in 0..n { final.push(entries[i]) }
+    let total = final.len().to_u16()
+    s.wave.orders = final
+    s.wave.cursor = 0u64
+    s.wave.wave_total = total
+}
+
+pub fn start_wave(mut s: Sim, wave: u8) -> () {
+    s.wave.wave = wave
+    s.wave.state = WAVE_SPAWNING
+    s.wave.spawn_t = 0u32
+    s.wave.timer = 0u32
+    build_wave_orders(mut s, wave)
+    s.events.push(Event.WaveStarted { wave })
+}
+
+priv fn spawn_order(mut s: Sim, o: SpawnOrder) -> () {
+    let li = if o.lane.to_u32() < s.lane_count.to_u32() { o.lane.to_u32() } else { 0u32 }
+    let lx = s.lane_x[li.to_u64()]
+    let lz = s.lane_z[li.to_u64()]
+    if o.kind == Z_BOSS {
+        let id = spawn_zombie(mut s, Z_BOSS, lx, lz, false, o.boss_kind, false)
+        let _ = id
+        s.boss_alive = true
+        s.boss_kind = o.boss_kind
+        s.events.push(Event.BossSpawned { kind: o.boss_kind })
+        return
+    }
+    let ang = s.rng.range_f32(0.0, TAU_F)
+    let rad = s.rng.range_f32(0.0, 0.9)
+    let x = clampf(lx + std.f32.cos(ang) * rad, 0.6, MAP_W - 0.6)
+    let z = clampf(lz + std.f32.sin(ang) * rad, 0.6, MAP_H - 0.6)
+    let _ = spawn_zombie(mut s, o.kind, x, z, o.elite, BOSS_NONE, false)
+}
+
+/// Advances the 3-wave night director (call once per night tick in step 1).
+pub fn wave_spawner(mut s: Sim) -> () {
+    if s.phase != PHASE_NIGHT { return }
+    if s.wave.state == WAVE_SPAWNING {
+        let ticks = wave_spawn_ticks(s.wave.wave)
+        let guard = 0u32
+        while s.wave.cursor < s.wave.orders.len() && guard < 4096u32 {
+            guard += 1u32
+            let oi = s.wave.cursor
+            let o = s.wave.orders[oi]
+            if o.at_tick <= s.wave.spawn_t {
+                spawn_order(mut s, o)
+                s.wave.orders[oi].done = true
+                s.wave.cursor += 1u64
+            } else {
+                break
+            }
+        }
+        s.wave.spawn_t += 1u32
+        if s.wave.spawn_t >= ticks && s.wave.cursor >= s.wave.orders.len() {
+            s.wave.state = WAVE_CLEARING
+        }
+    } else if s.wave.state == WAVE_CLEARING {
+        if s.zombies.len() == 0u64 {
+            if s.wave.wave + 1u8 >= WAVE_COUNT {
+                s.wave.wave = WAVE_COUNT
+            } else {
+                s.wave.wave += 1u8
+                s.wave.state = WAVE_GAP
+                s.wave.timer = WAVE_GAP_TICKS
+            }
+        }
+    } else {
+        if s.wave.timer > 0u32 { s.wave.timer -= 1u32 }
+        if s.wave.timer == 0u32 {
+            let w = s.wave.wave
+            start_wave(mut s, w)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- spawning
+
+/// Spawns one zombie with night/difficulty/elite scaling. Returns its id.
+priv fn spawn_zombie(mut s: Sim, kind: u8, x: f32, z: f32, elite: bool, boss_kind: u8, straggler: bool) -> u32 {
+    let def = zombie_def(kind)
+    let hp_base = def.hp.to_f32()
+    let spd_min = def.spd_min
+    let spd_max = def.spd_max
+    let dp = def.dmg_player
+    let ds = def.dmg_struct
+    let period = def.cd
+    let xp = def.xp
+    let radius = def.radius
+    let boss = false
+    if kind == Z_BOSS {
+        boss = true
+        let bd = boss_def(boss_kind)
+        hp_base = bd.hp.to_f32()
+        spd_min = 0.75
+        spd_max = 0.75
+        dp = 28.0
+        ds = 80.0 * bd.struct_mult
+        period = bd.slam_cd
+        xp = 60
+        radius = 1.10
+    }
+    let hp = fx_round(hp_base * hp_scale(s.night) * diff_hp(s.difficulty) * (if elite { ELITE_HP_MULT } else { 1.0 }))
+    if hp < 1 { hp = 1 }
+    let speed = 0.0
+    if kind == Z_BOSS {
+        speed = 0.75 * spd_scale(s.night)
+    } else {
+        speed = s.rng.range_f32(spd_min, spd_max) * spd_scale(s.night)
+        if elite { speed *= ELITE_SPEED_MULT }
+        if kind == Z_RUNNER && s.modifier == M_STAMPEDE { speed *= STAMPEDE_RUNNER_SPEED }
+    }
+    let dscale = dmg_scale(s.night) * diff_dmg(s.difficulty) * (if elite { ELITE_DMG_MULT } else { 1.0 })
+    let xp_out = if straggler { 0u32 } else { if elite { xp * 2u32 } else { xp } }
+    let bd2 = boss_def(if boss { boss_kind } else { BOSS_BUTCHER })
+    let id = s.next_id
+    s.next_id += 1u32
+    let d0 = dir_to(V2 { x, z }, V2 { x: s.hearth_x, z: s.hearth_z })
+    let zb = Zombie {
+        id,
+        kind,
+        x,
+        z,
+        hp,
+        max_hp: hp,
+        speed,
+        dmg_player: dp * dscale,
+        dmg_struct: ds * dscale,
+        radius,
+        attack_cd: 0.0,
+        attack_period: period,
+        xp: xp_out,
+        scrap_chance: def.scrap_chance,
+        target_kind: TK_HEARTH,
+        target_id: 0u32,
+        aggro_t: 0.0,
+        aggro_check: 0.0,
+        move_x: d0.x,
+        move_z: d0.z,
+        elite,
+        boss,
+        boss_kind: if boss { boss_kind } else { BOSS_NONE },
+        summon_t: if boss { bd2.summon_every } else { 0.0 },
+        spit_t: if boss { bd2.spit_every } else { 0.0 },
+        straggler,
+    }
+    s.zombies.push(zb)
+    id
+}
+
+/// Day stragglers: 3 + n/3 walkers and (n>=2) 1 + n/4 runners near crate points.
+pub fn spawn_day_stragglers(mut s: Sim) -> () {
+    let n = s.night.to_u32()
+    let walkers = 3u32 + n / 3u32
+    let runners = if n >= 2u32 { 1u32 + n / 4u32 } else { 0u32 }
+    let cc = s.crates.len()
+    if cc == 0u64 { return }
+    for _k in 0..walkers { spawn_straggler_at_crate(mut s, Z_WALKER, cc) }
+    for _k in 0..runners { spawn_straggler_at_crate(mut s, Z_RUNNER, cc) }
+}
+
+priv fn spawn_straggler_at_crate(mut s: Sim, kind: u8, cc: u64) -> () {
+    let ci = s.rng.range_u32(cc.to_u32()).to_u64()
+    let c = s.crates[ci]
+    let ang = s.rng.range_f32(0.0, TAU_F)
+    let rad = s.rng.range_f32(1.4, 2.8)
+    let x = clampf(c.x + std.f32.cos(ang) * rad, 0.6, MAP_W - 0.6)
+    let z = clampf(c.z + std.f32.sin(ang) * rad, 0.6, MAP_H - 0.6)
+    let _ = spawn_zombie(mut s, kind, x, z, false, BOSS_NONE, true)
+}
+
+pub fn remove_stragglers(mut s: Sim) -> () {
+    let n = s.zombies.len()
+    let w = 0u64
+    for i in 0..n {
+        let z = s.zombies[i]
+        if !z.straggler {
+            s.zombies[w] = z
+            w += 1u64
+        }
+    }
+    while s.zombies.len() > w { let _ = s.zombies.pop() ?? Zombie {} }
+}
+
+pub fn spawn_acid_glob(mut s: Sim, sx: f32, sz: f32, tx: f32, tz: f32, dmg_p: f32, dmg_s: f32, toxic: bool) -> () {
+    let mult = if toxic { TOXIC_ACID_MULT } else { 1.0 }
+    let p = Projectile {
+        id: s.next_id,
+        kind: PROJ_ACID,
+        sx, sz, tx, tz,
+        x: sx, z: sz,
+        t: 0.0,
+        dur: SPIT_FLIGHT,
+        dmg_player: dmg_p * mult,
+        dmg_struct: dmg_s * mult,
+        radius: ACID_POOL_RADIUS,
+        owner: 0u8,
+        toxic,
+    }
+    s.next_id += 1u32
+    s.projectiles.push(p)
+}
+

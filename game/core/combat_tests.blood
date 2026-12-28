@@ -1,0 +1,734 @@
+namespace lh.core
+
+// Weapons, abilities, structures, crates, build/repair and player passives.
+
+priv fn day_sim(setup: PlayerSetup, seed: u64) -> Sim {
+    let s = new_night(0u8, 1u8, DIFF_WARDEN, M_NONE, seed, [setup, PlayerSetup {}, PlayerSetup {}, PlayerSetup {}], 1u8, 200u32)
+    tk_strip_day(mut s)
+    tk_place(mut s, 0u64, 20.0, 22.0)
+    s
+}
+
+test "pistol hitscan hits nearest zombie" {
+    let s = day_sim(tk_zero_crit(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 1u64)
+    let z = tk_add_zombie(mut s, Z_WALKER, 22.0, 22.0)
+    let inp = tk_inputs()
+    inp[0] = tk_fire(30.0, 22.0, 0u32)
+    step(mut s, inp)
+    assert tk_zmob(s, z).hp == 16
+    assert s.players[0].ammo == 11u8
+    assert tk_count_events(s, 0u8) == 1u32
+}
+
+test "hitscan stops at static props" {
+    let s = day_sim(tk_zero_crit(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 2u64)
+    tk_place(mut s, 0u64, 6.0, 6.0)
+    let z = tk_add_zombie(mut s, Z_WALKER, 14.0, 6.0)
+    tk_freeze_zombie(mut s, z)
+    let inp = tk_inputs()
+    inp[0] = tk_fire(20.0, 6.0, 0u32)
+    step(mut s, inp)
+    assert tk_zmob(s, z).hp == 30
+    assert tk_count_events(s, 0u8) == 1u32
+}
+
+test "shotgun fires seven pellets and kills a close walker" {
+    let s = day_sim(tk_zero_crit(tk_setup(CLASS_VANGUARD, W_SHOTGUN, W_CROWBAR)), 3u64)
+    let z = tk_add_zombie(mut s, Z_WALKER, 21.2, 22.0)
+    tk_freeze_zombie(mut s, z)
+    let inp = tk_inputs()
+    inp[0] = tk_fire(30.0, 22.0, 0u32)
+    step(mut s, inp)
+    assert find_zombie_ix(s, z) < 0
+    assert s.kills == 1u32
+    assert tk_count_events(s, 0u8) == 1u32
+    assert tk_count_events(s, 3u8) == 1u32
+}
+
+test "rifle pierces one extra zombie" {
+    let s = day_sim(tk_zero_crit(tk_setup(CLASS_VANGUARD, W_RIFLE, W_CROWBAR)), 4u64)
+    let z1 = tk_add_zombie(mut s, Z_WALKER, 22.0, 22.0)
+    let z2 = tk_add_zombie(mut s, Z_WALKER, 24.0, 22.0)
+    let z3 = tk_add_zombie(mut s, Z_WALKER, 26.0, 22.0)
+    tk_freeze_zombie(mut s, z1)
+    tk_freeze_zombie(mut s, z2)
+    tk_freeze_zombie(mut s, z3)
+    let inp = tk_inputs()
+    inp[0] = tk_fire(30.0, 22.0, 0u32)
+    step(mut s, inp)
+    assert find_zombie_ix(s, z1) < 0
+    assert find_zombie_ix(s, z2) < 0
+    assert tk_zmob(s, z3).hp == 30
+    assert s.kills == 2u32
+}
+
+test "rifle knocks a brute back" {
+    let s = day_sim(tk_zero_crit(tk_setup(CLASS_VANGUARD, W_RIFLE, W_CROWBAR)), 5u64)
+    tk_place(mut s, 0u64, 20.0, 20.0)
+    let z = tk_add_zombie(mut s, Z_BRUTE, 20.0, 22.0)
+    let inp = tk_inputs()
+    inp[0] = tk_fire(20.0, 23.0, 0u32)
+    step(mut s, inp)
+    let zb = tk_zmob(s, z)
+    assert zb.hp == 320 - 42
+    assert zb.z > 22.05
+}
+
+test "flamer cone burns zombies in front and misses behind" {
+    let s = day_sim(tk_zero_crit(tk_setup(CLASS_VANGUARD, W_FLAMER, W_CROWBAR)), 6u64)
+    let front = tk_add_zombie(mut s, Z_WALKER, 22.0, 22.0)
+    let back = tk_add_zombie(mut s, Z_WALKER, 18.0, 22.0)
+    tk_freeze_zombie(mut s, front)
+    tk_freeze_zombie(mut s, back)
+    let inp = tk_inputs()
+    inp[0] = tk_fire(30.0, 22.0, 0u32)
+    step(mut s, inp)
+    let zf = tk_zmob(s, front)
+    assert zf.hp == 24
+    assert zf.burn_dps == 4.0 && zf.burn_t > 1.9
+    assert s.players[0].ammo == 79u8
+    assert tk_zmob(s, back).hp == 30
+    // burn ticks 4 dps for 2 s = 8 more damage
+    tk_idle(mut s, 60u32)
+    assert tk_zmob(s, front).hp == 16
+    assert tk_zmob(s, front).burn_t == 0.0
+}
+
+test "launcher lobbed grenade explodes with direct and splash damage" {
+    let s = day_sim(tk_zero_crit(tk_setup(CLASS_VANGUARD, W_LAUNCHER, W_CROWBAR)), 7u64)
+    let center = tk_add_zombie(mut s, Z_WALKER, 30.0, 22.0)
+    let edge = tk_add_zombie(mut s, Z_WALKER, 32.5, 22.0)
+    tk_freeze_zombie(mut s, center)
+    tk_freeze_zombie(mut s, edge)
+    let inp = tk_inputs()
+    inp[0] = tk_fire(30.0, 22.0, 0u32)
+    step(mut s, inp)
+    assert s.projectiles.len() == 1u64
+    assert tk_count_events(s, 4u8) == 0u32
+    assert s.players[0].ammo == 3u8
+    tk_idle(mut s, 19u32)
+    assert s.projectiles.len() == 0u64
+    assert tk_count_events(s, 4u8) == 1u32
+    assert find_zombie_ix(s, center) < 0
+    let ze = tk_zmob(s, edge)
+    assert ze.hp > 0 && ze.hp < 30
+}
+
+test "melee arc hits in front not behind" {
+    let s = day_sim(tk_zero_crit(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 8u64)
+    let front = tk_add_zombie(mut s, Z_WALKER, 21.4, 22.0)
+    let back = tk_add_zombie(mut s, Z_WALKER, 18.6, 22.0)
+    tk_freeze_zombie(mut s, front)
+    tk_freeze_zombie(mut s, back)
+    let inp = tk_inputs()
+    inp[0].swap = true
+    inp[0] = tk_fire(30.0, 22.0, 0u32)
+    inp[0].swap = true
+    step(mut s, inp)
+    assert tk_zmob(s, front).hp == 6
+    assert tk_zmob(s, back).hp == 30
+    assert tk_count_events(s, 1u8) == 1u32
+}
+
+test "sledge stagger and knockback land on a brute" {
+    let s = day_sim(tk_zero_crit(tk_setup(CLASS_VANGUARD, W_PISTOL, W_SLEDGE)), 9u64)
+    let z = tk_add_zombie(mut s, Z_BRUTE, 21.5, 22.0)
+    let inp = tk_inputs()
+    inp[0] = tk_fire(30.0, 22.0, 0u32)
+    inp[0].swap = true
+    step(mut s, inp)
+    let zb = tk_zmob(s, z)
+    assert zb.hp == 320 - 55
+    assert zb.stagger_t > 0.2
+    assert zb.kx > 10.0
+}
+
+test "empty magazine triggers automatic reload" {
+    let s = day_sim(tk_zero_crit(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 10u64)
+    let _ = tk_add_zombie(mut s, Z_WALKER, 22.0, 22.0)
+    s.players[0].ammo = 1u8
+    let inp = tk_inputs()
+    inp[0] = tk_fire(30.0, 22.0, 0u32)
+    step(mut s, inp)
+    assert s.players[0].ammo == 0u8
+    assert s.players[0].reload_t > 0.9
+    tk_idle(mut s, 29u32)
+    assert s.players[0].ammo == 0u8
+    tk_idle(mut s, 1u32)
+    assert s.players[0].ammo == 12u8
+    assert s.players[0].reload_t == 0.0
+}
+
+test "swap toggles melee and back" {
+    let s = day_sim(tk_zero_crit(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 11u64)
+    let inp = tk_inputs()
+    inp[0].swap = true
+    step(mut s, inp)
+    assert s.players[0].using_melee
+    assert s.players[0].ammo == 12u8
+    let z = tk_add_zombie(mut s, Z_WALKER, 21.4, 22.0)
+    tk_freeze_zombie(mut s, z)
+    let fire = tk_inputs()
+    fire[0] = tk_fire(30.0, 22.0, 0u32)
+    step(mut s, fire)
+    assert tk_zmob(s, z).hp == 6
+    let back = tk_inputs()
+    back[0].swap = true
+    step(mut s, back)
+    assert !s.players[0].using_melee
+}
+
+test "guaranteed crit multiplies damage by 1.6" {
+    let p = tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)
+    p.gun_st.crit = 1.0
+    p.gun_st.crit_mult = 1.6
+    let s = day_sim(p, 12u64)
+    let z = tk_add_zombie(mut s, Z_WALKER, 22.0, 22.0)
+    tk_freeze_zombie(mut s, z)
+    let inp = tk_inputs()
+    inp[0] = tk_fire(30.0, 22.0, 0u32)
+    step(mut s, inp)
+    assert tk_zmob(s, z).hp == 8    // 30 - round(14 * 1.6 = 22.4)
+    let crits = 0u32
+    for i in 0..s.events.len() {
+        match s.events[i] {
+            Event.Hit { crit, .. } => { if crit { crits += 1u32 } },
+            _ => (),
+        }
+    }
+    assert crits == 1u32
+}
+
+test "frag rounds splash a nearby zombie" {
+    let p = tk_zero_crit(tk_setup_cards(CLASS_VANGUARD, W_PISTOL, W_CROWBAR, CARD_FRAG, 1u8))
+    let s = day_sim(p, 13u64)
+    let primary = tk_add_zombie(mut s, Z_WALKER, 22.0, 22.0)
+    let neighbor = tk_add_zombie(mut s, Z_WALKER, 22.8, 22.0)
+    tk_freeze_zombie(mut s, primary)
+    tk_freeze_zombie(mut s, neighbor)
+    let inp = tk_inputs()
+    inp[0] = tk_fire(30.0, 22.0, 0u32)
+    step(mut s, inp)
+    assert tk_zmob(s, primary).hp == 16
+    assert tk_zmob(s, neighbor).hp == 28   // round(14 * 0.15) = 2
+}
+
+test "on hit burn and slow statuses are applied" {
+    let p = tk_zero_crit(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR))
+    p.gun_st.burn = 3.0
+    p.gun_st.slow = 0.25
+    let s = day_sim(p, 14u64)
+    let z = tk_add_zombie(mut s, Z_WALKER, 22.0, 22.0)
+    tk_freeze_zombie(mut s, z)
+    let inp = tk_inputs()
+    inp[0] = tk_fire(30.0, 22.0, 0u32)
+    step(mut s, inp)
+    let zb = tk_zmob(s, z)
+    assert zb.burn_t > 1.9 && zb.burn_dps == 3.0
+    assert zb.slow_t > 1.9 && zb.slow_pct == 0.25
+}
+
+test "hunter bonus increases damage to brutes" {
+    let p = tk_zero_crit(tk_setup(CLASS_VANGUARD, W_RIFLE, W_CROWBAR))
+    p.gun_st.hunter_mult = 0.2
+    let s = day_sim(p, 15u64)
+    let brute = tk_add_zombie(mut s, Z_BRUTE, 22.0, 22.0)
+    tk_freeze_zombie(mut s, brute)
+    let inp = tk_inputs()
+    inp[0] = tk_fire(30.0, 22.0, 0u32)
+    step(mut s, inp)
+    assert tk_zmob(s, brute).hp == 320 - 50  // 42 * 1.2 = 50.4
+}
+
+test "rifle pierces through brute into a walker" {
+    let p = tk_zero_crit(tk_setup(CLASS_VANGUARD, W_RIFLE, W_CROWBAR))
+    p.gun_st.hunter_mult = 0.2
+    let s = day_sim(p, 16u64)
+    let brute = tk_add_zombie(mut s, Z_BRUTE, 22.0, 22.0)
+    let walker = tk_add_zombie(mut s, Z_WALKER, 24.0, 22.0)
+    tk_freeze_zombie(mut s, brute)
+    tk_freeze_zombie(mut s, walker)
+    let inp = tk_inputs()
+    inp[0] = tk_fire(30.0, 22.0, 0u32)
+    step(mut s, inp)
+    assert tk_zmob(s, brute).hp == 270
+    assert find_zombie_ix(s, walker) < 0
+}
+
+// ---------------------------------------------------------------- abilities
+
+test "bulwark taunts zombies within 7 m and grants damage reduction" {
+    let s = day_sim(tk_zero_crit(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 20u64)
+    let near = tk_add_zombie(mut s, Z_WALKER, 24.0, 22.0)
+    let far = tk_add_zombie(mut s, Z_WALKER, 29.0, 22.0)
+    tk_freeze_zombie(mut s, near)
+    tk_freeze_zombie(mut s, far)
+    let inp = tk_inputs()
+    inp[0].ability = true
+    step(mut s, inp)
+    let zn = tk_zmob(s, near)
+    assert zn.taunt_t > 3.9
+    assert zn.target_kind == TK_PLAYER && zn.target_id == 0u32
+    assert tk_zmob(s, far).taunt_t == 0.0
+    assert s.players[0].ability_t > 3.9
+    assert s.players[0].ability_cd > 13.0
+    // 100 * 0.88 (armor) * 0.60 (bulwark) = 52.8 -> 53
+    damage_player(mut s, 0u64, 100.0, Z_WALKER, 0.0, 0.0)
+    assert s.players[0].hp == 150 - 53
+    // brute source also gets stalwart -15%
+    damage_player(mut s, 0u64, 100.0, Z_BRUTE, 0.0, 0.0)
+    assert s.players[0].hp == 97 - 45
+}
+
+test "ironclad card extends bulwark and adds damage reduction" {
+    let p = tk_zero_crit(tk_setup_cards(CLASS_VANGUARD, W_PISTOL, W_CROWBAR, CARD_BULWARK, 1u8))
+    let s = day_sim(p, 21u64)
+    let inp = tk_inputs()
+    inp[0].ability = true
+    step(mut s, inp)
+    assert s.players[0].ability_t > 5.4
+    // 100 * 0.88 * 0.50 = 44
+    damage_player(mut s, 0u64, 100.0, Z_WALKER, 0.0, 0.0)
+    assert s.players[0].hp == 150 - 44
+}
+
+test "deadeye adds damage pierce and duration" {
+    let p = tk_zero_crit(tk_setup(CLASS_RANGER, W_RIFLE, W_CROWBAR))
+    let s = day_sim(p, 22u64)
+    let z1 = tk_add_zombie(mut s, Z_WALKER, 22.0, 22.0)
+    let z2 = tk_add_zombie(mut s, Z_WALKER, 24.0, 22.0)
+    let z3 = tk_add_zombie(mut s, Z_WALKER, 26.0, 22.0)
+    tk_freeze_zombie(mut s, z1)
+    tk_freeze_zombie(mut s, z2)
+    tk_freeze_zombie(mut s, z3)
+    let inp = tk_inputs()
+    inp[0].ability = true
+    inp[0] = tk_fire(30.0, 22.0, 0u32)
+    inp[0].ability = true
+    step(mut s, inp)
+    assert s.players[0].ability_t > 2.9
+    assert find_zombie_ix(s, z1) < 0 && find_zombie_ix(s, z2) < 0 && find_zombie_ix(s, z3) < 0
+    assert s.kills == 3u32
+}
+
+test "cold nerve extends deadeye and crit damage" {
+    let p = tk_setup_cards(CLASS_RANGER, W_RIFLE, W_CROWBAR, CARD_DEADEYE, 1u8)
+    p.gun_st.crit = 0.8
+    let s = day_sim(p, 23u64)
+    let brute = tk_add_zombie(mut s, Z_BRUTE, 22.0, 22.0)
+    tk_freeze_zombie(mut s, brute)
+    let inp = tk_inputs()
+    inp[0].ability = true
+    inp[0] = tk_fire(30.0, 22.0, 0u32)
+    inp[0].ability = true
+    step(mut s, inp)
+    assert s.players[0].ability_t > 3.9
+    // 42 * 1.5 (deadeye) * (1.6 + 0.15) = 110.25 -> 110
+    assert tk_zmob(s, brute).hp == 320 - 110
+}
+
+test "overclock repairs a structure and boosts its fire rate" {
+    let p = tk_zero_crit(tk_setup(CLASS_ENGINEER, W_SMG, W_WRENCH))
+    let s = day_sim(p, 24u64)
+    // stand near pad 0 and build an autogun
+    s.players[0].x = s.pad_x[0]
+    s.players[0].z = s.pad_z[0]
+    let b = tk_inputs()
+    b[0].build_choice = S_AUTOGUN + 1u8
+    b[0].build_pad = 0u8
+    step(mut s, b)
+    assert s.structures.len() == 1u64
+    s.structures[0].hp = 20
+    let cast = tk_inputs()
+    cast[0].ability = true
+    cast[0].aim_x = s.structures[0].x
+    cast[0].aim_z = s.structures[0].z
+    step(mut s, cast)
+    assert s.structures[0].hp == s.structures[0].max_hp
+    assert s.structures[0].overclock_t > 7.9
+    assert s.structures[0].overclock_bonus == 0.60
+    assert s.players[0].ability_cd > 17.0
+    assert tk_count_events(s, 25u8) == 1u32
+}
+
+test "overclock card extends duration and bonus" {
+    let p = tk_zero_crit(tk_setup_cards(CLASS_ENGINEER, W_SMG, W_WRENCH, CARD_OVERCLOCK, 1u8))
+    let s = day_sim(p, 25u64)
+    s.players[0].x = s.pad_x[0]
+    s.players[0].z = s.pad_z[0]
+    let b = tk_inputs()
+    b[0].build_choice = S_BARRICADE + 1u8
+    b[0].build_pad = 0u8
+    step(mut s, b)
+    let cast = tk_inputs()
+    cast[0].ability = true
+    cast[0].aim_x = s.structures[0].x
+    cast[0].aim_z = s.structures[0].z
+    step(mut s, cast)
+    assert s.structures[0].overclock_t > 9.9
+    assert s.structures[0].overclock_bonus == 0.80
+}
+
+test "overclock without a structure does not consume cooldown" {
+    let s = day_sim(tk_setup(CLASS_ENGINEER, W_SMG, W_WRENCH), 26u64)
+    let inp = tk_inputs()
+    inp[0].ability = true
+    step(mut s, inp)
+    assert s.players[0].ability_cd == 0.0
+    assert tk_count_events(s, 13u8) == 0u32
+}
+
+test "field kit heals allies and self and revives downed allies" {
+    let p0 = tk_setup(CLASS_MEDIC, W_SMG, W_CROWBAR)
+    let p1 = tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)
+    let s = new_night(0u8, 1u8, DIFF_WARDEN, M_NONE, 27u64, [p0, p1, PlayerSetup {}, PlayerSetup {}], 2u8, 100u32)
+    tk_strip_day(mut s)
+    tk_place(mut s, 0u64, 20.0, 22.0)
+    tk_place(mut s, 1u64, 23.0, 22.0)
+    s.players[0].hp = 80
+    s.players[1].hp = 50
+    let inp = tk_inputs()
+    inp[0].ability = true
+    step(mut s, inp)
+    assert s.players[1].hp == 95
+    assert s.players[0].hp == 110
+    assert s.players[0].ability_cd > 15.0
+    // now down the ally and use field kit again after cooldown
+    s.players[0].ability_cd = 0.0
+    s.players[1].hp = 100
+    damage_player(mut s, 1u64, 9999.0, Z_WALKER, 0.0, 0.0)
+    assert s.players[1].downed
+    let cast2 = tk_inputs()
+    cast2[0].ability = true
+    step(mut s, cast2)
+    assert !s.players[1].downed && s.players[1].alive
+    assert s.players[1].hp == 68   // round(150 * 0.45)
+    assert tk_count_events(s, 15u8) == 1u32
+}
+
+test "field kit card increases radius and heal" {
+    let p0 = tk_setup_cards(CLASS_MEDIC, W_SMG, W_CROWBAR, CARD_FIELDKIT, 1u8)
+    let p1 = tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)
+    let s = new_night(0u8, 1u8, DIFF_WARDEN, M_NONE, 28u64, [p0, p1, PlayerSetup {}, PlayerSetup {}], 2u8, 100u32)
+    tk_strip_day(mut s)
+    tk_place(mut s, 0u64, 20.0, 22.0)
+    tk_place(mut s, 1u64, 27.0, 22.0)   // distance 7.0, inside 7.5 but outside 6
+    s.players[0].hp = 50
+    s.players[1].hp = 40
+    let inp = tk_inputs()
+    inp[0].ability = true
+    step(mut s, inp)
+    assert s.players[1].hp == 105     // 40 + 65
+    assert s.players[0].hp == 100     // 50 + 50
+}
+
+test "triage boosts crate scrap and med crate medkits for medics" {
+    let p_med = tk_setup(CLASS_MEDIC, W_SMG, W_CROWBAR)
+    let p_van = tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)
+    let a = day_sim(p_med, 31u64)
+    let b = day_sim(p_van, 31u64)
+    // craft an identical scrap crate in both
+    a.crates.clear()
+    b.crates.clear()
+    a.crates.push(Crate { id: 900u32, x: 20.0, z: 22.0, kind: CRATE_SCRAP })
+    b.crates.push(Crate { id: 900u32, x: 20.0, z: 22.0, kind: CRATE_SCRAP })
+    let i1 = tk_inputs()
+    i1[0].interact_pressed = true
+    step(mut a, i1)
+    step(mut b, i1)
+    tk_idle(mut a, 8u32)
+    tk_idle(mut b, 8u32)
+    let ga = a.scrap - 200u32
+    let gb = b.scrap - 200u32
+    assert ga >= 23u32 && ga <= 38u32   // 18..30 * 1.25 rounded
+    assert gb >= 18u32 && gb <= 30u32
+    assert ga > gb
+    // med crate: medic gets 2 medkits, vanguard 1
+    a.crates.clear()
+    b.crates.clear()
+    a.crates.push(Crate { id: 901u32, x: 20.0, z: 22.0, kind: CRATE_MED })
+    b.crates.push(Crate { id: 901u32, x: 20.0, z: 22.0, kind: CRATE_MED })
+    a.players[0].medkits = 0u8
+    b.players[0].medkits = 0u8
+    a.crates[0].open_t = 0.0001
+    a.crates[0].opener = 0i8
+    b.crates[0].open_t = 0.0001
+    b.crates[0].opener = 0i8
+    tk_idle(mut a, 8u32)
+    tk_idle(mut b, 8u32)
+    assert a.players[0].medkits == 2u8
+    assert b.players[0].medkits == 1u8
+}
+
+// ---------------------------------------------------------------- build / power / repair
+
+test "engineer builds at 85 percent cost and regular class at full cost" {
+    let p_eng = tk_setup(CLASS_ENGINEER, W_SMG, W_WRENCH)
+    let p_van = tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)
+    let a = day_sim(p_eng, 40u64)
+    let b = day_sim(p_van, 40u64)
+    a.players[0].x = a.pad_x[0]; a.players[0].z = a.pad_z[0]
+    b.players[0].x = b.pad_x[0]; b.players[0].z = b.pad_z[0]
+    let inp = tk_inputs()
+    inp[0].build_choice = S_BARRICADE + 1u8
+    inp[0].build_pad = 0u8
+    step(mut a, inp)
+    step(mut b, inp)
+    assert a.structures.len() == 1u64 && b.structures.len() == 1u64
+    assert a.scrap == 200 - 17 && b.scrap == 200 - 20
+    assert a.pad_used[0] == S_BARRICADE + 1u8
+    assert a.structures[0].cost == 17 && b.structures[0].cost == 20
+    assert tk_count_events(a, 7u8) == 1u32
+}
+
+test "build rejects occupied pads bad range no scrap and power overflow" {
+    let p = tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)
+    let s = day_sim(p, 41u64)
+    s.players[0].x = s.pad_x[0]; s.players[0].z = s.pad_z[0]
+    s.scrap = 15u32   // less than barricade 20
+    let inp = tk_inputs()
+    inp[0].build_choice = S_BARRICADE + 1u8
+    inp[0].build_pad = 0u8
+    step(mut s, inp)
+    assert s.structures.len() == 0u64
+    s.scrap = 500u32
+    // far from pad 0: out of range
+    s.players[0].x = 5.0; s.players[0].z = 5.0
+    step(mut s, inp)
+    assert s.structures.len() == 0u64
+    // back in range: barricade ok
+    s.players[0].x = s.pad_x[0]; s.players[0].z = s.pad_z[0]
+    step(mut s, inp)
+    assert s.structures.len() == 1u64
+    // occupied pad rejected
+    let before = s.scrap
+    step(mut s, inp)
+    assert s.structures.len() == 1u64 && s.scrap == before
+    // power cap is 1: first autogun ok, second needs more capacity
+    s.players[0].x = s.pad_x[1]; s.players[0].z = s.pad_z[1]
+    let ag = tk_inputs()
+    ag[0].build_choice = S_AUTOGUN + 1u8
+    ag[0].build_pad = 1u8
+    step(mut s, ag)
+    assert s.structures.len() == 2u64 && s.power_used == 1u8
+    s.players[0].x = s.pad_x[2]; s.players[0].z = s.pad_z[2]
+    ag[0].build_pad = 2u8
+    step(mut s, ag)
+    assert s.structures.len() == 2u64
+    // generator adds power; engineer-built generator gives +3, regular +2
+    let gen = tk_inputs()
+    gen[0].build_choice = S_GENERATOR + 1u8
+    gen[0].build_pad = 2u8
+    step(mut s, gen)
+    assert s.structures.len() == 3u64
+    assert s.power_cap == 1 + 2
+    assert s.structures[2].power_give == 2u8
+}
+
+test "blackout removes base power and engineer generator gives three" {
+    let p_eng = tk_setup(CLASS_ENGINEER, W_SMG, W_WRENCH)
+    let s = new_night(0u8, 6u8, DIFF_WARDEN, M_BLACKOUT, 42u64, tk_party(p_eng), 1u8, 500u32)
+    tk_strip_day(mut s)
+    assert s.power_cap == 0u8
+    s.players[0].x = s.pad_x[0]; s.players[0].z = s.pad_z[0]
+    let ag = tk_inputs()
+    ag[0].build_choice = S_AUTOGUN + 1u8
+    ag[0].build_pad = 0u8
+    step(mut s, ag)
+    assert s.structures.len() == 0u64
+    let gen = tk_inputs()
+    gen[0].build_choice = S_GENERATOR + 1u8
+    gen[0].build_pad = 0u8
+    step(mut s, gen)
+    assert s.structures.len() == 1u64
+    assert s.power_cap == 3u8
+    assert s.structures[0].power_give == 3u8
+    // autogun now fits (uses 1 of 3)
+    s.players[0].x = s.pad_x[1]; s.players[0].z = s.pad_z[1]
+    ag[0].build_pad = 1u8
+    step(mut s, ag)
+    assert s.structures.len() == 2u64
+    assert s.power_used == 1u8
+}
+
+test "repair channel spends scrap for hp and stops at full" {
+    let p = tk_zero_crit(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR))
+    let s = day_sim(p, 43u64)
+    s.players[0].x = s.pad_x[0]; s.players[0].z = s.pad_z[0]
+    let b = tk_inputs()
+    b[0].build_choice = S_BARRICADE + 1u8
+    b[0].build_pad = 0u8
+    step(mut s, b)
+    s.structures[0].hp = 100
+    s.scrap = 10u32
+    let hold = tk_inputs()
+    hold[0].interact_held = true
+    step(mut s, hold)
+    assert s.structures[0].hp == 101
+    assert s.scrap == 9u32
+    // 30 ticks at 1 hp per tick -> +30 hp, 5 scrap spent (1 scrap = 6 hp)
+    tk_idle_hold(mut s, 29u32, hold)
+    assert s.structures[0].hp == 130
+    assert s.scrap == 5u32
+    // all 10 scrap -> +60 hp total, then no scrap stops it
+    tk_idle_hold(mut s, 35u32, hold)
+    assert s.structures[0].hp == 160
+    assert s.scrap == 0u32
+    tk_idle_hold(mut s, 5u32, hold)
+    assert s.structures[0].hp == 160
+    assert tk_count_events(s, 9u8) >= 60u32
+}
+
+priv fn tk_idle_hold(mut s: Sim, n: u32, inp: [Input; 4]) -> () {
+    for _i in 0..n { step(mut s, inp) }
+}
+
+test "engineer repairs twice as fast and cheaper" {
+    let p = tk_zero_crit(tk_setup(CLASS_ENGINEER, W_SMG, W_WRENCH))
+    let s = day_sim(p, 44u64)
+    s.players[0].x = s.pad_x[0]; s.players[0].z = s.pad_z[0]
+    let b = tk_inputs()
+    b[0].build_choice = S_BARRICADE + 1u8
+    b[0].build_pad = 0u8
+    step(mut s, b)
+    s.structures[0].hp = 100
+    s.scrap = 10u32
+    let hold = tk_inputs()
+    hold[0].interact_held = true
+    // first tick buys 1 scrap = 9 hp, heals 2
+    step(mut s, hold)
+    assert s.structures[0].hp == 102
+    assert s.scrap == 9u32
+    tk_idle_hold(mut s, 3u32, hold)
+    // 4 ticks * 2 hp = 8 hp total; credit 9 -> uses 1 scrap
+    assert s.structures[0].hp == 108
+    assert s.scrap == 9u32
+    // finish: 10 scrap -> 90 hp total (with welder below), here plain 90 hp: 100+90=190
+    tk_idle_hold(mut s, 200u32, hold)
+    assert s.structures[0].hp == 190
+    assert s.scrap == 0u32
+}
+
+test "welder card boosts repair efficiency" {
+    let p = tk_zero_crit(tk_setup_cards(CLASS_ENGINEER, W_SMG, W_WRENCH, CARD_WELDER, 1u8))
+    let s = day_sim(p, 45u64)
+    s.players[0].x = s.pad_x[0]; s.players[0].z = s.pad_z[0]
+    let b = tk_inputs()
+    b[0].build_choice = S_BARRICADE + 1u8
+    b[0].build_pad = 0u8
+    step(mut s, b)
+    s.structures[0].hp = 100
+    s.scrap = 1u32
+    let hold = tk_inputs()
+    hold[0].interact_held = true
+    tk_idle_hold(mut s, 20u32, hold)
+    // 1 scrap: 6 * 1.5 * 1.3 = 11.7 hp -> 11 whole hp
+    assert s.structures[0].hp == 111
+    assert s.scrap == 0u32
+}
+
+test "mason card gives new structures more max hp" {
+    let p = tk_zero_crit(tk_setup_cards(CLASS_VANGUARD, W_PISTOL, W_CROWBAR, CARD_MASON, 1u8))
+    let s = day_sim(p, 46u64)
+    s.players[0].x = s.pad_x[0]; s.players[0].z = s.pad_z[0]
+    let b = tk_inputs()
+    b[0].build_choice = S_BARRICADE + 1u8
+    b[0].build_pad = 0u8
+    step(mut s, b)
+    assert s.structures[0].max_hp == 300
+    assert s.structures[0].hp == 300
+}
+
+// ---------------------------------------------------------------- structure behaviours
+
+test "autogun shoots nearest zombie within 14 m" {
+    let p = tk_zero_crit(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR))
+    let s = day_sim(p, 50u64)
+    s.players[0].x = s.pad_x[0]; s.players[0].z = s.pad_z[0]
+    let b = tk_inputs()
+    b[0].build_choice = S_AUTOGUN + 1u8
+    b[0].build_pad = 0u8
+    step(mut s, b)
+    let stx = s.structures[0].x
+    let stz = s.structures[0].z
+    let near = tk_add_zombie(mut s, Z_BRUTE, stx + 5.0, stz)
+    let far = tk_add_zombie(mut s, Z_BRUTE, stx + 16.0, stz)
+    tk_freeze_zombie(mut s, near)
+    tk_freeze_zombie(mut s, far)
+    tk_idle(mut s, 12u32)
+    assert tk_zmob(s, near).hp < 320
+    assert tk_zmob(s, far).hp == 320
+}
+
+test "flame vent burns zombies in its cone" {
+    let p = tk_zero_crit(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR))
+    let s = day_sim(p, 51u64)
+    s.players[0].x = s.pad_x[0]; s.players[0].z = s.pad_z[0]
+    let b = tk_inputs()
+    b[0].build_choice = S_FLAME_VENT + 1u8
+    b[0].build_pad = 0u8
+    step(mut s, b)
+    let stx = s.structures[0].x
+    let stz = s.structures[0].z
+    let front = tk_add_zombie(mut s, Z_BRUTE, stx, stz + 3.0)
+    tk_freeze_zombie(mut s, front)
+    tk_idle(mut s, 10u32)
+    let zb = tk_zmob(s, front)
+    assert zb.hp < 320
+    assert zb.burn_t > 0.0 && zb.burn_dps >= 6.0
+}
+
+test "shock coil chains up to three zombies and slows" {
+    let p = tk_zero_crit(tk_setup(CLASS_ENGINEER, W_SMG, W_WRENCH))
+    let s = day_sim(p, 52u64)
+    // generator first (+2 power), then coil (uses 2)
+    s.players[0].x = s.pad_x[1]; s.players[0].z = s.pad_z[1]
+    let gb = tk_inputs()
+    gb[0].build_choice = S_GENERATOR + 1u8
+    gb[0].build_pad = 1u8
+    step(mut s, gb)
+    s.players[0].x = s.pad_x[0]; s.players[0].z = s.pad_z[0]
+    let b = tk_inputs()
+    b[0].build_choice = S_SHOCK_COIL + 1u8
+    b[0].build_pad = 0u8
+    step(mut s, b)
+    assert s.structures.len() == 2u64
+    assert s.structures[1].kind == S_SHOCK_COIL
+    let stx = s.structures[1].x
+    let stz = s.structures[1].z
+    let z1 = tk_add_zombie(mut s, Z_BRUTE, stx + 3.0, stz)
+    let z2 = tk_add_zombie(mut s, Z_BRUTE, stx + 6.0, stz)
+    let z3 = tk_add_zombie(mut s, Z_BRUTE, stx + 9.0, stz)
+    let z4 = tk_add_zombie(mut s, Z_BRUTE, stx + 13.0, stz)
+    tk_freeze_zombie(mut s, z1)
+    tk_freeze_zombie(mut s, z2)
+    tk_freeze_zombie(mut s, z3)
+    tk_freeze_zombie(mut s, z4)
+    tk_idle(mut s, 2u32)
+    assert tk_zmob(s, z1).hp == 320 - 18
+    assert tk_zmob(s, z2).hp == 320 - 18
+    assert tk_zmob(s, z3).hp == 320 - 18
+    assert tk_zmob(s, z4).hp == 320
+    assert tk_zmob(s, z1).slow_pct == 0.25 && tk_zmob(s, z1).slow_t > 0.3
+    assert tk_count_events(s, 6u8) >= 3u32
+}
+
+test "med bay heals nearby players when no zombie is near" {
+    let s = day_sim(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR), 53u64)
+    s.players[0].x = s.pad_x[0]; s.players[0].z = s.pad_z[0]
+    let b = tk_inputs()
+    b[0].build_choice = S_MED_BAY + 1u8
+    b[0].build_pad = 0u8
+    step(mut s, b)
+    s.players[0].hp = 100
+    tk_idle(mut s, 31u32)
+    // 4 HP/s: ~4 hp in one second
+    let healed = s.players[0].hp - 100
+    assert healed >= 4 && healed <= 5
+    // zombie within 9 m stops healing
+    let z = tk_add_zombie(mut s, Z_WALKER, s.structures[0].x + 4.0, s.structures[0].z)
+    tk_freeze_zombie(mut s, z)
+    let hp_before = s.players[0].hp
+    tk_idle(mut s, 30u32)
+    assert s.players[0].hp == hp_before
+}

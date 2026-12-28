@@ -1,0 +1,505 @@
+namespace lh.core
+
+// Damage, player weapons, abilities, structure behaviours, projectiles and acid pools.
+
+pub fn fx_round(x: f32) -> i32 {
+    if x >= 0.0 { return std.f32.floor(x + 0.5).to_i32() }
+    std.f32.ceil(x - 0.5).to_i32()
+}
+
+pub fn dmg_u16(d: i32) -> u16 {
+    if d <= 0 { return 0u16 }
+    if d >= 65535 { return 65535u16 }
+    d.to_u16()
+}
+
+priv fn dist2_xy(ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
+    let dx = ax - bx
+    let dz = az - bz
+    dx * dx + dz * dz
+}
+
+// ---------------------------------------------------------------- damage application
+
+/// Applies damage to zombie index `zi`, clamps HP, records the killer and emits Hit.
+priv fn damage_zombie(mut s: Sim, zi: u64, amount: f32, crit: bool, killer: i8, emit_hit: bool) -> () {
+    if zi >= s.zombies.len() { return }
+    let z = s.zombies[zi]
+    if z.hp <= 0 { return }
+    let d = fx_round(amount)
+    if d < 1 && amount > 0.0 { d = 1 }
+    z.hp -= d
+    if z.hp < 0 { z.hp = 0 }
+    if z.hp > z.max_hp { z.hp = z.max_hp }
+    if killer >= 0 && killer < 4 { z.killer = killer }
+    z.hit_flash = 0.18
+    s.zombies[zi] = z
+    if emit_hit {
+        s.events.push(Event.Hit { x: z.x, z: z.z, amount: dmg_u16(d), crit, kind: HIT_ZOMBIE })
+    }
+}
+
+/// Burn refreshes (never stacks), strongest burn dps wins; slow likewise.
+pub fn apply_hit_status(mut s: Sim, zi: u64, burn: f32, slow: f32) -> () {
+    if zi >= s.zombies.len() { return }
+    let z = s.zombies[zi]
+    if z.hp <= 0 { return }
+    if burn > 0.0 {
+        if z.burn_t <= 0.0 || burn > z.burn_dps { z.burn_dps = burn }
+        z.burn_t = BURN_TIME
+    }
+    if slow > 0.0 {
+        if z.slow_t <= 0.0 || slow > z.slow_pct { z.slow_pct = slow }
+        z.slow_t = CHILL_TIME
+    }
+    s.zombies[zi] = z
+}
+
+pub fn apply_knock(mut s: Sim, zi: u64, dir_x: f32, dir_z: f32, knock: f32) -> () {
+    if zi >= s.zombies.len() || knock <= 0.0 { return }
+    let z = s.zombies[zi]
+    z.kx += dir_x * knock * ZOMBIE_KNOCK_DECAY
+    z.kz += dir_z * knock * ZOMBIE_KNOCK_DECAY
+    s.zombies[zi] = z
+}
+
+/// Frag Rounds: splash `amount` to zombies within FRAG_RADIUS of (cx, cz), skipping exclude_id.
+pub fn apply_frag_splash(mut s: Sim, cx: f32, cz: f32, amount: f32, killer: i8, exclude_id: u32) -> () {
+    if amount <= 0.0 { return }
+    let r2 = FRAG_RADIUS * FRAG_RADIUS
+    let n = s.zombies.len()
+    for i in 0..n {
+        let z = s.zombies[i]
+        if z.hp <= 0 || z.id == exclude_id { continue }
+        if dist2_xy(z.x, z.z, cx, cz) <= r2 {
+            damage_zombie(mut s, i, amount, false, killer, true)
+        }
+    }
+}
+
+/// Heals a living, non-downed player; returns HP actually restored. Emits Healed.
+pub fn heal_player(mut s: Sim, pi: u64, amount: i32) -> i32 {
+    if pi >= 4u64 { return 0 }
+    let p = s.players[pi]
+    if !p.active || !p.alive || p.downed || p.hp <= 0 { return 0 }
+    if amount <= 0 || p.hp >= p.max_hp { return 0 }
+    let heal = amount
+    if p.hp + heal > p.max_hp { heal = p.max_hp - p.hp }
+    s.players[pi].hp += heal
+    s.events.push(Event.Healed { player: pi.to_u8(), amount: dmg_u16(heal) })
+    heal
+}
+
+/// Applies damage to a player after armor, Bulwark, and Stalwart. Handles downing.
+pub fn damage_player(mut s: Sim, pi: u64, amount: f32, source_kind: u8, knock_x: f32, knock_z: f32) -> () {
+    if pi >= 4u64 { return }
+    let p = s.players[pi]
+    if !p.active || !p.alive || p.downed { return }
+    if p.dodge_t > 0.0 { return }
+    let mult = 1.0 - clampf(p.armor, 0.0, 0.75)
+    if p.class_id == CLASS_VANGUARD && p.ability_t > 0.0 {
+        let dr = clampf(BULWARK_DR + BULWARK_CARD_DR * p.mods.bulwark_stacks.to_f32(), 0.0, 0.85)
+        mult *= 1.0 - dr
+    }
+    if p.class_id == CLASS_VANGUARD && (source_kind == Z_BRUTE || source_kind == Z_BOSS) {
+        mult *= STALWART_MULT
+    }
+    let d = fx_round(amount * mult)
+    if d < 1 { d = 1 }
+    let px = p.x
+    let pz = p.z
+    p.hp -= d
+    if p.hp < 0 { p.hp = 0 }
+    p.hurt_t = 0.25
+    if knock_x != 0.0 || knock_z != 0.0 {
+        p.kx += knock_x
+        p.kz += knock_z
+    }
+    s.players[pi] = p
+    s.events.push(Event.Hit { x: px, z: pz, amount: dmg_u16(d), crit: false, kind: HIT_PLAYER })
+    if p.hp <= 0 {
+        s.players[pi].downed = true
+        s.players[pi].bleedout = BLEEDOUT_TIME
+        s.players[pi].revive_prog = 0.0
+        s.players[pi].medkit_t = 0.0
+        s.players[pi].dodge_t = 0.0
+        s.players[pi].ability_t = 0.0
+        s.players[pi].reload_t = 0.0
+        s.players[pi].kx = 0.0
+        s.players[pi].kz = 0.0
+        s.events.push(Event.PlayerDowned { player: pi.to_u8() })
+    }
+}
+
+pub fn damage_structure(mut s: Sim, si: u64, amount: f32) -> () {
+    if si >= s.structures.len() { return }
+    let st = s.structures[si]
+    if st.hp <= 0 { return }
+    let d = fx_round(amount)
+    if d < 1 && amount > 0.0 { d = 1 }
+    st.hp -= d
+    if st.hp < 0 { st.hp = 0 }
+    st.hit_flash = 0.18
+    s.structures[si] = st
+    s.events.push(Event.Hit { x: st.x, z: st.z, amount: dmg_u16(d), crit: false, kind: HIT_STRUCT })
+}
+
+pub fn hearth_armor(s: Sim) -> f32 {
+    let best = 0.0
+    for i in 0..4u64 {
+        let p = s.players[i]
+        if p.active && p.alive && p.mods.hearth_armor > best { best = p.mods.hearth_armor }
+    }
+    clampf(best, 0.0, 0.9)
+}
+
+pub fn damage_hearth(mut s: Sim, amount: f32) -> () {
+    if amount <= 0.0 { return }
+    let mult = 1.0 - hearth_armor(s)
+    let d = fx_round(amount * mult)
+    if d < 1 { d = 1 }
+    s.hearth_hp -= d
+    if s.hearth_hp < 0 { s.hearth_hp = 0 }
+    s.hearth_flash = 0.2
+    s.events.push(Event.HearthHit { amount: dmg_u16(d) })
+    s.events.push(Event.Hit { x: s.hearth_x, z: s.hearth_z, amount: dmg_u16(d), crit: false, kind: HIT_HEARTH })
+}
+
+// ---------------------------------------------------------------- player weapons
+
+pub fn aim_dir(s: Sim, pi: u64, input: Input) -> V2 {
+    let p = s.players[pi]
+    if input.fire_target != 0u32 {
+        let zi = find_zombie_ix(s, input.fire_target)
+        if zi >= 0 {
+            let z = s.zombies[zi.to_u64()]
+            return dir_to(V2 { x: p.x, z: p.z }, V2 { x: z.x, z: z.z })
+        }
+    }
+    dir_to(V2 { x: p.x, z: p.z }, V2 { x: input.aim_x, z: input.aim_z })
+}
+
+priv fn spread_dir(mut s: Sim, dir: V2, spread_deg: f32) -> V2 {
+    if spread_deg <= 0.0 { return dir }
+    let half = deg_to_rad(spread_deg * 0.5)
+    let ang = s.rng.range_f32(-half, half)
+    let c = std.f32.cos(ang)
+    let sn = std.f32.sin(ang)
+    V2 { x: dir.x * c - dir.z * sn, z: dir.x * sn + dir.z * c }
+}
+
+/// One hitscan/pellet ray. Returns true if any zombie was hit.
+priv fn hitscan_ray(mut s: Sim, pi: u64, dir: V2, st: WStats, dmg_mult: f32, crit_chance: f32, crit_mult: f32, pierce: u8, allow_knock: bool) -> bool {
+    let p = s.players[pi]
+    let ox = p.x
+    let oz = p.z
+    let max_t = st.range
+    let prop_t = prop_ray_block(s, ox, oz, dir.x, dir.z, max_t)
+    if prop_t >= 0.0 && prop_t < max_t { max_t = prop_t }
+    let max_hits = if pierce == DEADEYE_PIERCE_ALL { 4096u32 } else { pierce.to_u32() + 1u32 }
+    let hit_ids: Vec<u32> = []
+    let any = false
+    let killer = pi.to_i8()
+    for _pass in 0..max_hits {
+        let best_zi: i64 = -1
+        let best_t = max_t + 0.0001
+        let n = s.zombies.len()
+        for zi in 0..n {
+            let z = s.zombies[zi]
+            if z.hp <= 0 { continue }
+            if hit_ids.contains(z.id) { continue }
+            let t = ray_circle(ox, oz, dir.x, dir.z, max_t, z.x, z.z, z.radius)
+            if t >= 0.0 && t < best_t {
+                best_t = t
+                best_zi = zi.to_i64()
+            }
+        }
+        if best_zi < 0 { break }
+        let zi = best_zi.to_u64()
+        let z = s.zombies[zi]
+        hit_ids.push(z.id)
+        any = true
+        let dmg = st.dmg * dmg_mult
+        if st.falloff < 1.0 {
+            let frac = clampf(best_t / st.range, 0.0, 1.0)
+            dmg *= lerpf(1.0, st.falloff, frac)
+        }
+        if (z.kind == Z_BRUTE || z.kind == Z_BOSS) && st.hunter_mult > 0.0 {
+            dmg *= 1.0 + st.hunter_mult
+        }
+        let crit = s.rng.chance(crit_chance)
+        if crit { dmg *= crit_mult }
+        damage_zombie(mut s, zi, dmg, crit, killer, true)
+        apply_hit_status(mut s, zi, st.burn, st.slow)
+        if st.splash_frac > 0.0 {
+            apply_frag_splash(mut s, z.x, z.z, dmg * st.splash_frac, killer, z.id)
+        }
+        if allow_knock && st.knock > 0.0 {
+            apply_knock(mut s, zi, dir.x, dir.z, st.knock)
+        }
+    }
+    any
+}
+
+/// Fires or swings the player's equipped weapon if ready. Called from player tick.
+pub fn fire_weapon(mut s: Sim, pi: u64, input: Input) -> () {
+    let p = s.players[pi]
+    let is_melee = p.using_melee
+    let st = if is_melee { p.melee_st } else { p.gun_st }
+    if p.fire_cd > 0.0 { return }
+    if !is_melee {
+        if p.reload_t > 0.0 { return }
+        if p.ammo == 0u8 {
+            s.players[pi].reload_t = st.reload
+            return
+        }
+    }
+    if st.rate <= 0.0 { return }
+    let dir = aim_dir(s, pi, input)
+    let deadeye = p.class_id == CLASS_RANGER && p.ability_t > 0.0
+    let crit_chance = clampf(st.crit + if deadeye { DEADEYE_CRIT_ADD } else { 0.0 }, 0.0, 1.0)
+    let crit_mult = st.crit_mult + if deadeye { DEADEYE_CARD_CRIT_DMG * p.mods.deadeye_stacks.to_f32() } else { 0.0 }
+    let dmg_mult = if deadeye { DEADEYE_DMG_MULT } else { 1.0 }
+    let pierce = if deadeye { DEADEYE_PIERCE_ALL } else { st.pierce }
+    let rate = st.rate
+    if p.mods.adrenaline && p.hp * 2 < p.max_hp { rate *= ADRENALINE_ROF }
+    s.players[pi].face_x = dir.x
+    s.players[pi].face_z = dir.z
+    s.players[pi].fire_cd += 1.0 / rate
+    let px = p.x
+    let pz = p.z
+    let killer = pi.to_i8()
+
+    if st.kind == WKIND_HITSCAN || st.kind == WKIND_PELLET {
+        s.players[pi].ammo -= 1u8
+        let any_hit = false
+        if st.kind == WKIND_PELLET {
+            let n = if st.pellets == 0u8 { 1u32 } else { st.pellets.to_u32() }
+            for k in 0..n {
+                let d2 = spread_dir(mut s, dir, st.spread)
+                if hitscan_ray(mut s, pi, d2, st, dmg_mult, crit_chance, crit_mult, pierce, k == 0u32) {
+                    any_hit = true
+                }
+            }
+        } else {
+            let d2 = spread_dir(mut s, dir, st.spread)
+            any_hit = hitscan_ray(mut s, pi, d2, st, dmg_mult, crit_chance, crit_mult, pierce, true)
+        }
+        let wid = s.players[pi].gun.base
+        s.events.push(Event.Shot { player: pi.to_u8(), weapon: wid, x: px, z: pz, dir_x: dir.x, dir_z: dir.z, range: st.range, hit: any_hit })
+        if s.players[pi].ammo == 0u8 { s.players[pi].reload_t = st.reload }
+        return
+    }
+    if st.kind == WKIND_FLAME {
+        s.players[pi].ammo -= 1u8
+        let cos_half = std.f32.cos(deg_to_rad(st.arc * 0.5))
+        let any_hit = false
+        let n = s.zombies.len()
+        for zi in 0..n {
+            let z = s.zombies[zi]
+            if z.hp <= 0 { continue }
+            let dx = z.x - px
+            let dz = z.z - pz
+            let dist = std.f32.sqrt(dx * dx + dz * dz)
+            if dist > st.range + z.radius { continue }
+            if dist > 0.0001 {
+                let dot = (dx * dir.x + dz * dir.z) / dist
+                if dot < cos_half { continue }
+            }
+            let dmg = st.dmg * dmg_mult
+            if (z.kind == Z_BRUTE || z.kind == Z_BOSS) && st.hunter_mult > 0.0 {
+                dmg *= 1.0 + st.hunter_mult
+            }
+            damage_zombie(mut s, zi, dmg, false, killer, true)
+            apply_hit_status(mut s, zi, st.burn, st.slow)
+            if st.splash_frac > 0.0 {
+                apply_frag_splash(mut s, z.x, z.z, dmg * st.splash_frac, killer, z.id)
+            }
+            any_hit = true
+        }
+        let wid = s.players[pi].gun.base
+        s.events.push(Event.Shot { player: pi.to_u8(), weapon: wid, x: px, z: pz, dir_x: dir.x, dir_z: dir.z, range: st.range, hit: any_hit })
+        if s.players[pi].ammo == 0u8 { s.players[pi].reload_t = st.reload }
+        return
+    }
+    if st.kind == WKIND_LAUNCH {
+        s.players[pi].ammo -= 1u8
+        let tx = input.aim_x
+        let tz = input.aim_z
+        if input.fire_target != 0u32 {
+            let zix = find_zombie_ix(s, input.fire_target)
+            if zix >= 0 {
+                let z = s.zombies[zix.to_u64()]
+                tx = z.x
+                tz = z.z
+            }
+        }
+        let base_d = dir_to(V2 { x: px, z: pz }, V2 { x: tx, z: tz })
+        let dd = spread_dir(mut s, base_d, st.spread)
+        let raw_dist = std.f32.sqrt((tx - px) * (tx - px) + (tz - pz) * (tz - pz))
+        let dist = clampf(raw_dist, LAUNCHER_MIN_RANGE, st.range)
+        let fx = px + dd.x * dist
+        let fz = pz + dd.z * dist
+        let proj = Projectile {
+            id: s.next_id,
+            kind: PROJ_GRENADE,
+            sx: px, sz: pz,
+            tx: fx, tz: fz,
+            x: px, z: pz,
+            t: 0.0,
+            dur: st.flight,
+            dmg_player: st.dmg * dmg_mult,
+            dmg_struct: st.splash * dmg_mult,
+            radius: st.splash_r,
+            owner: pi.to_u8(),
+            toxic: false,
+        }
+        s.next_id += 1u32
+        s.projectiles.push(proj)
+        let wid = s.players[pi].gun.base
+        s.events.push(Event.Shot { player: pi.to_u8(), weapon: wid, x: px, z: pz, dir_x: dd.x, dir_z: dd.z, range: dist, hit: false })
+        if s.players[pi].ammo == 0u8 { s.players[pi].reload_t = st.reload }
+        return
+    }
+    // WKIND_MELEE
+    let cos_half = std.f32.cos(deg_to_rad(st.arc * 0.5))
+    let any_hit = false
+    let n = s.zombies.len()
+    for zi in 0..n {
+        let z = s.zombies[zi]
+        if z.hp <= 0 { continue }
+        let dx = z.x - px
+        let dz = z.z - pz
+        let dist = std.f32.sqrt(dx * dx + dz * dz)
+        if dist > st.range + z.radius { continue }
+        if dist > 0.0001 {
+            let dot = (dx * dir.x + dz * dir.z) / dist
+            if dot < cos_half { continue }
+        }
+        let dmg = st.dmg * dmg_mult
+        if (z.kind == Z_BRUTE || z.kind == Z_BOSS) && st.hunter_mult > 0.0 {
+            dmg *= 1.0 + st.hunter_mult
+        }
+        let crit = s.rng.chance(crit_chance)
+        if crit { dmg *= crit_mult }
+        damage_zombie(mut s, zi, dmg, crit, killer, true)
+        apply_hit_status(mut s, zi, st.burn, st.slow)
+        if st.splash_frac > 0.0 {
+            apply_frag_splash(mut s, z.x, z.z, dmg * st.splash_frac, killer, z.id)
+        }
+        apply_knock(mut s, zi, dir.x, dir.z, st.knock)
+        if s.players[pi].melee.base == W_SLEDGE {
+            let zz = s.zombies[zi]
+            if zz.stagger_t < SLEDGE_STAGGER { zz.stagger_t = SLEDGE_STAGGER }
+            s.zombies[zi] = zz
+        }
+        any_hit = true
+    }
+    let wid = s.players[pi].melee.base
+    s.events.push(Event.Melee { player: pi.to_u8(), x: px, z: pz, dir_x: dir.x, dir_z: dir.z, weapon: wid, hit: any_hit })
+}
+
+// ---------------------------------------------------------------- abilities
+
+pub fn cast_ability(mut s: Sim, pi: u64, input: Input) -> () {
+    let p = s.players[pi]
+    if !p.active || !p.alive || p.downed { return }
+    if p.ability_cd > 0.0 || p.medkit_t > 0.0 || p.dodge_t > 0.0 { return }
+    if p.class_id == CLASS_VANGUARD {
+        let dur = class_def(CLASS_VANGUARD).ability_dur + BULWARK_CARD_TIME * p.mods.bulwark_stacks.to_f32()
+        s.players[pi].ability_t = dur
+        s.players[pi].ability_dur = dur
+        s.players[pi].ability_cd = s.players[pi].ability_cd_max
+        s.players[pi].ability_flash = 0.35
+        let n = s.zombies.len()
+        for zi in 0..n {
+            let z = s.zombies[zi]
+            if z.hp <= 0 { continue }
+            if dist2_xy(z.x, z.z, p.x, p.z) <= BULWARK_RADIUS * BULWARK_RADIUS {
+                z.taunt_t = dur
+                z.taunt_by = pi.to_i8()
+                z.target_kind = TK_PLAYER
+                z.target_id = pi.to_u32()
+                z.aggro_t = 0.0
+                s.zombies[zi] = z
+            }
+        }
+        s.events.push(Event.Ability { player: pi.to_u8(), class: CLASS_VANGUARD })
+        return
+    }
+    if p.class_id == CLASS_RANGER {
+        let dur = DEADEYE_TIME + DEADEYE_CARD_TIME * p.mods.deadeye_stacks.to_f32()
+        s.players[pi].ability_t = dur
+        s.players[pi].ability_dur = dur
+        s.players[pi].ability_cd = s.players[pi].ability_cd_max
+        s.players[pi].ability_flash = 0.35
+        s.events.push(Event.Ability { player: pi.to_u8(), class: CLASS_RANGER })
+        return
+    }
+    if p.class_id == CLASS_ENGINEER {
+        let best: i64 = -1
+        let best_d2 = BULWARK_RADIUS * BULWARK_RADIUS
+        // prefer structure within 7 m of the cursor
+        for si in 0..s.structures.len() {
+            let st = s.structures[si]
+            if st.hp <= 0 { continue }
+            let d2 = dist2_xy(st.x, st.z, input.aim_x, input.aim_z)
+            if d2 <= OVERCLOCK_RADIUS * OVERCLOCK_RADIUS && d2 < best_d2 {
+                best_d2 = d2
+                best = si.to_i64()
+            }
+        }
+        if best < 0 {
+            best_d2 = OVERCLOCK_RADIUS * OVERCLOCK_RADIUS
+            for si in 0..s.structures.len() {
+                let st = s.structures[si]
+                if st.hp <= 0 { continue }
+                let d2 = dist2_xy(st.x, st.z, p.x, p.z)
+                if d2 <= OVERCLOCK_RADIUS * OVERCLOCK_RADIUS && d2 < best_d2 {
+                    best_d2 = d2
+                    best = si.to_i64()
+                }
+            }
+        }
+        if best < 0 { return }
+        let si = best.to_u64()
+        let st = s.structures[si]
+        let bonus = OVERCLOCK_BONUS + OVERCLOCK_CARD_BONUS * p.mods.overclock_stacks.to_f32()
+        let time = OVERCLOCK_TIME + OVERCLOCK_CARD_TIME * p.mods.overclock_stacks.to_f32()
+        st.hp = st.max_hp
+        st.overclock_t = time
+        st.overclock_bonus = bonus
+        s.structures[si] = st
+        s.players[pi].ability_cd = s.players[pi].ability_cd_max
+        s.players[pi].ability_flash = 0.35
+        s.events.push(Event.Overclock { x: st.x, z: st.z })
+        s.events.push(Event.Ability { player: pi.to_u8(), class: CLASS_ENGINEER })
+        return
+    }
+    // CLASS_MEDIC: Field Kit
+    let radius = FIELDKIT_RADIUS + FIELDKIT_CARD_RADIUS * p.mods.fieldkit_stacks.to_f32()
+    let heal = FIELDKIT_HEAL + FIELDKIT_CARD_HEAL * p.mods.fieldkit_stacks.to_i32()
+    let self_heal = FIELDKIT_SELF + FIELDKIT_CARD_HEAL * p.mods.fieldkit_stacks.to_i32()
+    s.players[pi].ability_cd = s.players[pi].ability_cd_max
+    s.players[pi].ability_flash = 0.35
+    for j in 0..4u64 {
+        if j == pi { continue }
+        let a = s.players[j]
+        if !a.active || !a.alive { continue }
+        if dist2_xy(a.x, a.z, p.x, p.z) > radius * radius { continue }
+        if a.downed {
+            let rhp = fx_round(a.max_hp.to_f32() * REVIVED_HP_FRAC)
+            if rhp < 1 { rhp = 1 }
+            s.players[j].downed = false
+            s.players[j].hp = rhp
+            s.players[j].bleedout = 0.0
+            s.players[j].revive_prog = 0.0
+            s.players[j].medkit_t = 0.0
+            s.events.push(Event.PlayerRevived { player: j.to_u8() })
+        } else {
+            let _ = heal_player(mut s, j, heal)
+        }
+    }
+    let _ = heal_player(mut s, pi, self_heal)
+    s.events.push(Event.Ability { player: pi.to_u8(), class: CLASS_MEDIC })
+}

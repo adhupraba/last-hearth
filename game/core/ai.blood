@@ -1,0 +1,525 @@
+namespace lh.core
+
+// Zombie AI: targeting, chase, boss behaviours, attacks, statuses and separation.
+
+// ---------------------------------------------------------------- zombie AI
+
+pub fn step_zombies(mut s: Sim) -> () {
+    ensure_flow(mut s)
+    let n = s.zombies.len()
+    for i in 0..n {
+        let z = s.zombies[i]
+        if z.hp <= 0 { continue }
+        if z.straggler {
+            step_straggler(mut s, i)
+        } else {
+            step_zombie(mut s, i)
+        }
+    }
+    separate_zombies(mut s)
+}
+
+/// Ticks burn/slow/stagger timers. Returns false when the zombie died or is frozen.
+priv fn tick_zombie_status(mut s: Sim, i: u64, z0: Zombie) -> bool {
+    let z = z0
+    if z.hit_flash > 0.0 {
+        z.hit_flash -= DT
+        if z.hit_flash < 0.0 { z.hit_flash = 0.0 }
+    }
+    if z.attack_anim > 0.0 {
+        z.attack_anim -= DT
+        if z.attack_anim < 0.0 { z.attack_anim = 0.0 }
+    }
+    if z.attack_cd > 0.0 {
+        z.attack_cd -= DT
+        if z.attack_cd < 0.0 { z.attack_cd = 0.0 }
+    }
+    if z.burn_t > 0.0 {
+        z.dot_acc += z.burn_dps * DT
+        if z.dot_acc >= 1.0 {
+            let d = std.f32.floor(z.dot_acc + 0.0001).to_i32()
+            z.dot_acc -= d.to_f32()
+            if d >= 1 {
+                z.hp -= d
+                if z.hp < 0 { z.hp = 0 }
+                z.hit_flash = 0.12
+                s.events.push(Event.Hit { x: z.x, z: z.z, amount: dmg_u16(d), crit: false, kind: HIT_ZOMBIE })
+            }
+        }
+        z.burn_t -= DT
+        if z.burn_t <= 0.0 {
+            z.burn_t = 0.0
+            z.burn_dps = 0.0
+            z.dot_acc = 0.0
+        }
+    }
+    if z.slow_t > 0.0 {
+        z.slow_t -= DT
+        if z.slow_t <= 0.0 {
+            z.slow_t = 0.0
+            z.slow_pct = 0.0
+        }
+    }
+    if z.stagger_t > 0.0 {
+        z.stagger_t -= DT
+        if z.stagger_t < 0.0 { z.stagger_t = 0.0 }
+    }
+    s.zombies[i] = z
+    z.hp > 0
+}
+
+/// Moves a zombie by steering + knockback with collision. Returns updated zombie.
+priv fn move_zombie(mut s: Sim, z0: Zombie, dir: V2, move_spd: f32) -> Zombie {
+    let z = z0
+    let dx = dir.x * move_spd * DT + z.kx * DT
+    let dz = dir.z * move_spd * DT + z.kz * DT
+    let nx = z.x + dx
+    let nz = z.z + dz
+    let q = collide_zombie(s, nx, nz, z.radius)
+    z.x = q.x
+    z.z = q.z
+    z.kx -= z.kx * clampf(ZOMBIE_KNOCK_DECAY * DT, 0.0, 1.0)
+    z.kz -= z.kz * clampf(ZOMBIE_KNOCK_DECAY * DT, 0.0, 1.0)
+    if std.f32.abs(z.kx) < 0.01 { z.kx = 0.0 }
+    if std.f32.abs(z.kz) < 0.01 { z.kz = 0.0 }
+    if move_spd > 0.0 && (dir.x != 0.0 || dir.z != 0.0) {
+        z.move_x = dir.x
+        z.move_z = dir.z
+        z.walk_phase += move_spd * DT
+    }
+    z
+}
+
+priv fn player_alive_at(s: Sim, pi: u64) -> bool {
+    if pi >= 4u64 { return false }
+    let p = s.players[pi]
+    p.active && p.alive && !p.downed
+}
+
+priv fn zombie_speed(z: Zombie, enraged_boss: bool) -> f32 {
+    let spd = z.speed
+    if z.slow_t > 0.0 { spd *= 1.0 - z.slow_pct }
+    if enraged_boss { spd *= BOSS_ENRAGE_SPEED }
+    if spd < 0.05 { spd = 0.05 }
+    spd
+}
+
+priv fn boss_slam(mut s: Sim, z: Zombie) -> () {
+    let bd = boss_def(z.boss_kind)
+    let r = bd.slam_radius
+    let r2 = r * r
+    let bx = z.x
+    let bz = z.z
+    for pi in 0..4u64 {
+        if !player_alive_at(s, pi) { continue }
+        let p = s.players[pi]
+        let dx = p.x - bx
+        let dz = p.z - bz
+        let d2 = dx * dx + dz * dz
+        if d2 <= r2 {
+            let d = std.f32.sqrt(d2)
+            let ux = if d > 0.0001 { dx / d } else { 1.0 }
+            let uz = if d > 0.0001 { dz / d } else { 0.0 }
+            damage_player(mut s, pi, z.dmg_player, Z_BOSS, ux * BOSS_KNOCK_SPD, uz * BOSS_KNOCK_SPD)
+        }
+    }
+    let ns = s.structures.len()
+    for si in 0..ns {
+        let st = s.structures[si]
+        if st.hp <= 0 { continue }
+        let dx = st.x - bx
+        let dz = st.z - bz
+        let rr = r + st.radius
+        if dx * dx + dz * dz <= rr * rr {
+            damage_structure(mut s, si, z.dmg_struct)
+        }
+    }
+    let hx = s.hearth_x - bx
+    let hz = s.hearth_z - bz
+    if hx * hx + hz * hz <= r2 {
+        damage_hearth(mut s, z.dmg_struct)
+    }
+}
+
+priv fn zombie_melee_attack(mut s: Sim, z: Zombie) -> () {
+    if z.boss {
+        boss_slam(mut s, z)
+        return
+    }
+    if z.target_kind == TK_PLAYER {
+        let pi = z.target_id.to_u64()
+        if player_alive_at(s, pi) {
+            let p = s.players[pi]
+            let d = dir_to(V2 { x: z.x, z: z.z }, V2 { x: p.x, z: p.z })
+            let kspd = 0.0
+            if z.kind == Z_BRUTE { kspd = BRUTE_KNOCK_SPD }
+            damage_player(mut s, pi, z.dmg_player, z.kind, d.x * kspd, d.z * kspd)
+        }
+    } else if z.target_kind == TK_STRUCT {
+        let si = find_structure_ix(s, z.target_id)
+        if si >= 0 {
+            let su = si.to_u64()
+            if s.structures[su].hp > 0 {
+                damage_structure(mut s, su, z.dmg_struct)
+            }
+        }
+    } else {
+        damage_hearth(mut s, z.dmg_struct)
+    }
+}
+
+priv fn step_zombie(mut s: Sim, i: u64) -> () {
+    let z0 = s.zombies[i]
+    if !tick_zombie_status(mut s, i, z0) { return }
+    let z = s.zombies[i]
+    if z.stagger_t > 0.0 { return }
+
+    // Taunt handling.
+    if z.taunt_t > 0.0 {
+        let tb = z.taunt_by
+        if tb >= 0i8 && tb < 4i8 && player_alive_at(s, tb.to_u64()) {
+            z.target_kind = TK_PLAYER
+            z.target_id = tb.to_u32()
+            z.aggro_t = 0.0
+        } else {
+            z.taunt_t = 0.0
+            z.taunt_by = -1i8
+        }
+        z.taunt_t -= DT
+        if z.taunt_t <= 0.0 {
+            z.taunt_t = 0.0
+            z.taunt_by = -1i8
+            z.target_kind = TK_HEARTH
+            z.target_id = 0u32
+            z.aggro_t = 0.0
+        }
+    }
+    let def = zombie_def(z.kind)
+    // Aggro rolls every 0.5 s.
+    z.aggro_check -= DT
+    if z.aggro_check <= 0.0 {
+        z.aggro_check += AGGRO_INTERVAL
+        if def.aggro_r > 0.0 && z.taunt_t <= 0.0 && z.target_kind != TK_PLAYER {
+            let best_pi: i64 = -1
+            let best_d2 = def.aggro_r * def.aggro_r
+            for pi in 0..4u64 {
+                if !player_alive_at(s, pi) { continue }
+                let p = s.players[pi]
+                let dx = p.x - z.x
+                let dz = p.z - z.z
+                let d2 = dx * dx + dz * dz
+                if d2 <= best_d2 {
+                    best_d2 = d2
+                    best_pi = pi.to_i64()
+                }
+            }
+            if best_pi >= 0 {
+                if s.rng.chance(def.aggro_p) {
+                    z.target_kind = TK_PLAYER
+                    z.target_id = best_pi.to_u32()
+                    z.aggro_t = AGGRO_TIME
+                }
+            }
+        }
+    }
+    // Chase timer expiry.
+    if z.target_kind == TK_PLAYER && z.taunt_t <= 0.0 {
+        z.aggro_t -= DT
+        if z.aggro_t <= 0.0 {
+            z.aggro_t = 0.0
+            z.target_kind = TK_HEARTH
+            z.target_id = 0u32
+        }
+    }
+    // Validate target.
+    if z.target_kind == TK_PLAYER {
+        if !player_alive_at(s, z.target_id.to_u64()) {
+            z.target_kind = TK_HEARTH
+            z.target_id = 0u32
+            z.aggro_t = 0.0
+        }
+    } else if z.target_kind == TK_STRUCT {
+        let si = find_structure_ix(s, z.target_id)
+        if si < 0 || s.structures[si.to_u64()].hp <= 0 {
+            z.target_kind = TK_HEARTH
+            z.target_id = 0u32
+        }
+    }
+    // Next cell structure blocking (only when walking to the Hearth).
+    if z.target_kind == TK_HEARTH {
+        let cx = cell_x(z.x)
+        let cz = cell_z(z.z)
+        let (nx, nz, found) = flow_next_cell(s, cx, cz)
+        if found {
+            let sid = structure_at_cell(s, nx, nz)
+            if sid != 0u32 {
+                z.target_kind = TK_STRUCT
+                z.target_id = sid
+            }
+        }
+    }
+
+    // Resolve target position.
+    let tx = s.hearth_x
+    let tz = s.hearth_z
+    let target_radius = 0.0
+    if z.target_kind == TK_PLAYER {
+        let p = s.players[z.target_id.to_u64()]
+        tx = p.x
+        tz = p.z
+    } else if z.target_kind == TK_STRUCT {
+        let si = find_structure_ix(s, z.target_id)
+        if si >= 0 {
+            let st = s.structures[si.to_u64()]
+            tx = st.x
+            tz = st.z
+            target_radius = st.radius
+        }
+    }
+    let ddx = tx - z.x
+    let ddz = tz - z.z
+    let dist = std.f32.sqrt(ddx * ddx + ddz * ddz)
+    let toxic = s.modifier == M_TOXIC_RAIN
+
+    if z.kind == Z_SPITTER {
+        let spd = zombie_speed(z, false)
+        if dist > SPITTER_STOP_RANGE {
+            let dir = if z.target_kind == TK_HEARTH {
+                flow_dir_at(s, z.x, z.z)
+            } else {
+                dir_to(V2 { x: z.x, z: z.z }, V2 { x: tx, z: tz })
+            }
+            z = move_zombie(mut s, z, dir, spd)
+        } else {
+            z = move_zombie(mut s, z, V2 { x: 0.0, z: 0.0 }, 0.0)
+            if z.attack_cd <= 0.0 {
+                spawn_acid_glob(mut s, z.x, z.z, tx, tz, z.dmg_player, z.dmg_struct, toxic)
+                z.attack_cd = z.attack_period
+                z.attack_anim = 0.3
+            }
+        }
+    } else {
+        let reach = HEARTH_REACH_BASE + z.radius
+        if z.target_kind == TK_PLAYER {
+            reach = z.radius + STRUCTURE_REACH_EXTRA
+        } else if z.target_kind == TK_STRUCT {
+            reach = target_radius + STRUCTURE_REACH_EXTRA
+        }
+        let spd = zombie_speed(z, z.boss && z.enraged)
+        if dist <= reach {
+            z = move_zombie(mut s, z, V2 { x: 0.0, z: 0.0 }, 0.0)
+            if z.attack_cd <= 0.0 {
+                zombie_melee_attack(mut s, z)
+                let period = z.attack_period
+                if z.boss && z.enraged { period *= BOSS_ENRAGE_SLAM_CD }
+                z.attack_cd = period
+                z.attack_anim = 0.25
+            }
+        } else {
+            let dir = if z.target_kind == TK_HEARTH {
+                flow_dir_at(s, z.x, z.z)
+            } else {
+                dir_to(V2 { x: z.x, z: z.z }, V2 { x: tx, z: tz })
+            }
+            z = move_zombie(mut s, z, dir, spd)
+        }
+    }
+
+    // Boss behaviours: enrage, summons, Patient Zero acid.
+    if z.boss && z.hp > 0 {
+        if !z.enraged && z.hp * 2 <= z.max_hp {
+            z.enraged = true
+            s.events.push(Event.BossEnraged { kind: z.boss_kind })
+        }
+        let bd = boss_def(z.boss_kind)
+        z.summon_t -= DT
+        if z.summon_t <= 0.0 {
+            z.summon_t += bd.summon_every
+            s.events.push(Event.Summon { x: z.x, z: z.z })
+            for _c in 0..bd.summon_count.to_u32() {
+                let ang = s.rng.range_f32(0.0, TAU_F)
+                let rad = s.rng.range_f32(1.5, BOSS_SUMMON_RADIUS)
+                let sx = clampf(z.x + std.f32.cos(ang) * rad, 0.6, MAP_W - 0.6)
+                let sz = clampf(z.z + std.f32.sin(ang) * rad, 0.6, MAP_H - 0.6)
+                let _ = spawn_zombie(mut s, bd.summon_kind, sx, sz, false, BOSS_NONE, false)
+            }
+        }
+        if bd.spit_every > 0.0 {
+            z.spit_t -= DT
+            if z.spit_t <= 0.0 {
+                z.spit_t += bd.spit_every
+                let sdef = zombie_def(Z_SPITTER)
+                let dsc = dmg_scale(s.night) * diff_dmg(s.difficulty)
+                let dp = sdef.dmg_player * dsc
+                let ds = sdef.dmg_struct * dsc
+                for _c in 0..BOSS_ACID_SPIT_COUNT.to_u32() {
+                    let eligible: Vec<u64> = []
+                    for pi in 0..4u64 {
+                        if player_alive_at(s, pi) { eligible.push(pi) }
+                    }
+                    let pt_x = s.hearth_x
+                    let pt_z = s.hearth_z
+                    if eligible.len() > 0u64 {
+                        let pick = s.rng.range_u32(eligible.len().to_u32()).to_u64()
+                        let pp = s.players[eligible[pick]]
+                        pt_x = pp.x
+                        pt_z = pp.z
+                    }
+                    spawn_acid_glob(mut s, z.x, z.z, pt_x, pt_z, dp, ds, toxic)
+                }
+            }
+        }
+    }
+    s.zombies[i] = z
+}
+
+priv fn step_straggler(mut s: Sim, i: u64) -> () {
+    let z0 = s.zombies[i]
+    if !tick_zombie_status(mut s, i, z0) { return }
+    let z = s.zombies[i]
+    if z.stagger_t > 0.0 { return }
+    // Stragglers idle near crates until a Warden comes close, then chase and bite.
+    let best_pi: i64 = -1
+    let best_d2 = 6.0 * 6.0
+    for pi in 0..4u64 {
+        if !player_alive_at(s, pi) { continue }
+        let p = s.players[pi]
+        let dx = p.x - z.x
+        let dz = p.z - z.z
+        let d2 = dx * dx + dz * dz
+        if d2 <= best_d2 {
+            best_d2 = d2
+            best_pi = pi.to_i64()
+        }
+    }
+    if best_pi < 0 {
+        z = move_zombie(mut s, z, V2 { x: 0.0, z: 0.0 }, 0.0)
+        s.zombies[i] = z
+        return
+    }
+    let pi = best_pi.to_u64()
+    let p = s.players[pi]
+    z.target_kind = TK_PLAYER
+    z.target_id = pi.to_u32()
+    let dist = std.f32.sqrt(best_d2)
+    let reach = z.radius + STRUCTURE_REACH_EXTRA
+    if dist <= reach {
+        z = move_zombie(mut s, z, V2 { x: 0.0, z: 0.0 }, 0.0)
+        if z.attack_cd <= 0.0 {
+            let d = dir_to(V2 { x: z.x, z: z.z }, V2 { x: p.x, z: p.z })
+            let kspd = if z.kind == Z_BRUTE { BRUTE_KNOCK_SPD } else { 0.0 }
+            damage_player(mut s, pi, z.dmg_player, z.kind, d.x * kspd, d.z * kspd)
+            z.attack_cd = z.attack_period
+            z.attack_anim = 0.25
+        }
+    } else {
+        let dir = dir_to(V2 { x: z.x, z: z.z }, V2 { x: p.x, z: p.z })
+        z = move_zombie(mut s, z, dir, zombie_speed(z, false))
+    }
+    s.zombies[i] = z
+}
+
+// ---------------------------------------------------------------- separation (spatial hash, 2 m cells)
+
+pub fn separate_zombies(mut s: Sim) -> () {
+    let n = s.zombies.len()
+    if n <= 1u64 { return }
+    let gw = 28u64
+    let gh = 20u64
+    let buckets = gw * gh
+    if s.hash_head.len() != buckets {
+        s.hash_head = Vec.filled<i32>(buckets, -1)
+    } else {
+        for i in 0..buckets { s.hash_head[i] = -1 }
+    }
+    if s.hash_next.len() != n {
+        s.hash_next = Vec.filled<i32>(n, -1)
+    } else {
+        for i in 0..n { s.hash_next[i] = -1 }
+    }
+    for i in 0..n {
+        let z = s.zombies[i]
+        if z.hp <= 0 { continue }
+        let gx = clamp_cell(z.x, gw)
+        let gz = clamp_cell(z.z, gh)
+        let b = gz * gw + gx
+        s.hash_next[i] = s.hash_head[b]
+        s.hash_head[b] = i.to_i32()
+    }
+    if s.push_x.len() != n {
+        s.push_x = Vec.filled<f32>(n, 0.0)
+        s.push_z = Vec.filled<f32>(n, 0.0)
+    } else {
+        for k in 0..n { s.push_x[k] = 0.0; s.push_z[k] = 0.0 }
+    }
+    for i in 0..n {
+        let a = s.zombies[i]
+        if a.hp <= 0 { continue }
+        let gx = clamp_cell(a.x, gw).to_i32()
+        let gz = clamp_cell(a.z, gh).to_i32()
+        for oz in 0..3 {
+            let cz = gz + oz.to_i32() - 1
+            if cz < 0 || cz >= gh.to_i32() { continue }
+            for ox in 0..3 {
+                let cx = gx + ox.to_i32() - 1
+                if cx < 0 || cx >= gw.to_i32() { continue }
+                let b = cz.to_u64() * gw + cx.to_u64()
+                let j = s.hash_head[b]
+                let guard = 0u32
+                while j >= 0i32 && guard < 4096u32 {
+                    guard += 1u32
+                    let ju = j.to_u64()
+                    if ju > i && ju < n {
+                        let c = s.zombies[ju]
+                        if c.hp > 0 {
+                            let dx = c.x - a.x
+                            let dz = c.z - a.z
+                            let min_d = a.radius + c.radius
+                            let d2 = dx * dx + dz * dz
+                            if d2 < min_d * min_d {
+                                if d2 > 0.0000001 {
+                                    let d = std.f32.sqrt(d2)
+                                    let overlap = (min_d - d) * 0.5
+                                    let ux = dx / d
+                                    let uz = dz / d
+                                    s.push_x[i] -= ux * overlap
+                                    s.push_z[i] -= uz * overlap
+                                    s.push_x[ju] += ux * overlap
+                                    s.push_z[ju] += uz * overlap
+                                } else {
+                                    s.push_x[i] -= 0.01
+                                    s.push_x[ju] += 0.01
+                                }
+                            }
+                        }
+                    }
+                    j = s.hash_next[ju]
+                }
+            }
+        }
+    }
+    let max_disp = SEP_MAX_SPD * DT
+    for i in 0..n {
+        let z = s.zombies[i]
+        if z.hp <= 0 { continue }
+        let px = s.push_x[i]
+        let pz = s.push_z[i]
+        let len = std.f32.sqrt(px * px + pz * pz)
+        if len > 0.000001 {
+            let f = if len > max_disp { max_disp / len } else { 1.0 }
+            let nx = z.x + px * f
+            let nz = z.z + pz * f
+            let q = collide_zombie(s, nx, nz, z.radius)
+            z.x = q.x
+            z.z = q.z
+            s.zombies[i] = z
+        }
+    }
+}
+
+priv fn clamp_cell(v: f32, max_cells: u64) -> u64 {
+    let c = std.f32.floor(v / SEP_CELL).to_i32()
+    if c < 0 { return 0u64 }
+    if c >= max_cells.to_i32() { return max_cells - 1u64 }
+    c.to_u64()
+}

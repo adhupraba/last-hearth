@@ -1,0 +1,309 @@
+namespace lh.core
+
+// Navigation flow field (Dijkstra toward the Hearth), static collision and power bookkeeping.
+// See 01_design/output/systems.md §5 (zombie AI) and §4 (structures).
+
+pub const FLOW_INF: u16 = 65535
+pub const FLOW_ORTH: u16 = 10
+pub const FLOW_DIAG: u16 = 14
+pub const FLOW_STRUCT_COST: u16 = 25
+pub const FLOW_BARRICADE_COST: u16 = 40
+
+// Deterministic neighbour order: N, E, S, W, NE, SE, SW, NW.
+const FLOW_DX: [i32; 8] = [0, 1, 0, -1, 1, 1, -1, -1]
+const FLOW_DZ: [i32; 8] = [-1, 0, 1, 0, -1, 1, 1, -1]
+
+pub fn hearth_cell(s: Sim) -> (u32, u32) {
+    (cell_x(s.hearth_x), cell_z(s.hearth_z))
+}
+
+pub fn cell_x(x: f32) -> u32 {
+    let c = std.f32.floor(x).to_i32()
+    if c < 0 { return 0u32 }
+    if c >= GRID_W.to_i32() { return GRID_W - 1u32 }
+    c.to_u32()
+}
+
+pub fn cell_z(z: f32) -> u32 {
+    let c = std.f32.floor(z).to_i32()
+    if c < 0 { return 0u32 }
+    if c >= GRID_H.to_i32() { return GRID_H - 1u32 }
+    c.to_u32()
+}
+
+pub fn cell_index(cx: u32, cz: u32) -> u64 {
+    cz.to_u64() * GRID_W.to_u64() + cx.to_u64()
+}
+
+priv fn heap_push(mut h: Vec<u64>, v: u64) -> () {
+    h.push(v)
+    let i = h.len() - 1u64
+    loop (i: u64 = i) {
+        if i == 0u64 { break }
+        let parent = (i - 1u64) / 2u64
+        if h[parent] <= h[i] { break }
+        let tmp = h[parent]
+        h[parent] = h[i]
+        h[i] = tmp
+        continue(parent)
+    }
+}
+
+priv fn heap_pop(mut h: Vec<u64>) -> u64 {
+    let top = h[0]
+    let last = h.pop() ?? 0u64
+    if h.len() == 0u64 { return top }
+    h[0] = last
+    let n = h.len()
+    loop (i: u64 = 0) {
+        let l = i * 2u64 + 1u64
+        if l >= n { break }
+        let r = l + 1u64
+        let mut_min = l
+        if r < n && h[r] < h[l] { mut_min = r }
+        if h[i] <= h[mut_min] { break }
+        let tmp = h[i]
+        h[i] = h[mut_min]
+        h[mut_min] = tmp
+        continue(mut_min)
+    }
+    top
+}
+
+/// Recomputes base power capacity and total draw from the structure list.
+pub fn recompute_power(mut s: Sim) -> () {
+    let cap: u32 = if s.modifier == M_BLACKOUT { 0u32 } else { BASE_POWER.to_u32() }
+    let used = 0u32
+    for i in 0..s.structures.len() {
+        cap += s.structures[i].power_give.to_u32()
+        used += s.structures[i].power_use.to_u32()
+    }
+    s.power_cap = cap.to_u8()
+    s.power_used = used.to_u8()
+}
+
+/// Extra flow cost for entering cell (cx, cz): 0 free, 25 structure, 40 barricade, INF blocked.
+priv fn flow_cell_enter_cost(s: Sim, cx: u32, cz: u32) -> u16 {
+    let ix = cell_index(cx, cz)
+    if ix >= s.blocked.len() { return FLOW_INF }
+    let b = s.blocked[ix]
+    if b == 1u8 { return FLOW_INF }
+    if b == 2u8 {
+        for i in 0..s.structures.len() {
+            let st = s.structures[i]
+            if st.hp > 0 && cell_x(st.x) == cx && cell_z(st.z) == cz {
+                if st.kind == S_BARRICADE { return FLOW_BARRICADE_COST }
+                return FLOW_STRUCT_COST
+            }
+        }
+        return FLOW_STRUCT_COST
+    }
+    0u16
+}
+
+/// Rebuilds blocked cells and runs Dijkstra from the Hearth over the 56x40 grid.
+pub fn recompute_flow(mut s: Sim) -> () {
+    // blocked: 0 free, 1 static prop, 2 structure cell
+    if s.blocked.len() != GRID_CELLS { s.blocked = Vec.filled<u8>(GRID_CELLS, 0u8) }
+    for i in 0..GRID_CELLS { s.blocked[i] = 0u8 }
+    for pi in 0..s.props.len() {
+        let p = s.props[pi]
+        let hw = p.w * 0.5
+        let hd = if prop_is_circle(p.kind) { hw } else { p.d * 0.5 }
+        let cx0 = cell_x(p.x - hw - 1.0)
+        let cx1 = cell_x(p.x + hw + 1.0)
+        let cz0 = cell_z(p.z - hd - 1.0)
+        let cz1 = cell_z(p.z + hd + 1.0)
+        for cz in cz0..(cz1 + 1u32) {
+            for cx in cx0..(cx1 + 1u32) {
+                if point_in_prop(p, cx.to_f32() + 0.5, cz.to_f32() + 0.5, 0.0) {
+                    s.blocked[cell_index(cx, cz)] = 1u8
+                }
+            }
+        }
+    }
+    for si in 0..s.structures.len() {
+        let st = s.structures[si]
+        if st.hp <= 0 { continue }
+        let cx = cell_x(st.x)
+        let cz = cell_z(st.z)
+        s.blocked[cell_index(cx, cz)] = 2u8
+    }
+    if s.flow.len() != GRID_CELLS {
+        s.flow = Vec.filled<u16>(GRID_CELLS, FLOW_INF)
+    }
+    for i in 0..GRID_CELLS { s.flow[i] = FLOW_INF }
+    let (hx, hz) = hearth_cell(s)
+    let hidx = cell_index(hx, hz)
+    s.flow[hidx] = 0u16
+    let heap: Vec<u64> = []
+    heap_push(mut heap, hidx)
+    while heap.len() > 0u64 {
+        let top = heap_pop(mut heap)
+        let d = (top >> 32).to_u16()
+        let ix = top & 0xFFFF_FFFFu64
+        if d > s.flow[ix] { continue }
+        let cx = (ix % GRID_W.to_u64()).to_u32()
+        let cz = (ix / GRID_W.to_u64()).to_u32()
+        for k in 0..8u64 {
+            let nx_i = cx.to_i32() + FLOW_DX[k]
+            let nz_i = cz.to_i32() + FLOW_DZ[k]
+            if nx_i < 0 || nx_i >= GRID_W.to_i32() || nz_i < 0 || nz_i >= GRID_H.to_i32() { continue }
+            let nx = nx_i.to_u32()
+            let nz = nz_i.to_u32()
+            let enter = flow_cell_enter_cost(s, nx, nz)
+            if enter == FLOW_INF { continue }
+            let step = if k < 4u64 { FLOW_ORTH } else { FLOW_DIAG }
+            let nd32 = d.to_u32() + step.to_u32() + enter.to_u32()
+            if nd32 >= FLOW_INF.to_u32() { continue }
+            let nd = nd32.to_u16()
+            let nix = cell_index(nx, nz)
+            if nd < s.flow[nix] {
+                s.flow[nix] = nd
+                heap_push(mut heap, (nd.to_u64() << 32) | nix)
+            }
+        }
+    }
+    s.flow_dirty = false
+}
+
+pub fn ensure_flow(mut s: Sim) -> () {
+    if s.flow_dirty || s.flow.len() != GRID_CELLS || s.blocked.len() != GRID_CELLS {
+        recompute_flow(mut s)
+    }
+}
+
+/// Next cell down the flow field from (cx, cz). Returns (nx, nz, found).
+pub fn flow_next_cell(s: Sim, cx: u32, cz: u32) -> (u32, u32, bool) {
+    let cur = s.flow[cell_index(cx, cz)]
+    let best = FLOW_INF
+    let bx = cx
+    let bz = cz
+    let found = false
+    for k in 0..8u64 {
+        let nx_i = cx.to_i32() + FLOW_DX[k]
+        let nz_i = cz.to_i32() + FLOW_DZ[k]
+        if nx_i < 0 || nx_i >= GRID_W.to_i32() || nz_i < 0 || nz_i >= GRID_H.to_i32() { continue }
+        let nx = nx_i.to_u32()
+        let nz = nz_i.to_u32()
+        let nd = s.flow[cell_index(nx, nz)]
+        if nd < best && nd < cur {
+            best = nd
+            bx = nx
+            bz = nz
+            found = true
+        }
+    }
+    (bx, bz, found)
+}
+
+/// Steering direction for a zombie at (x, z) following the flow field.
+pub fn flow_dir_at(s: Sim, x: f32, z: f32) -> V2 {
+    let cx = cell_x(x)
+    let cz = cell_z(z)
+    let (nx, nz, found) = flow_next_cell(s, cx, cz)
+    if found {
+        let tx = nx.to_f32() + 0.5
+        let tz = nz.to_f32() + 0.5
+        return dir_to(V2 { x, z }, V2 { x: tx, z: tz })
+    }
+    dir_to(V2 { x, z }, V2 { x: s.hearth_x, z: s.hearth_z })
+}
+
+/// Structure id whose centre cell is (cx, cz), or 0.
+pub fn structure_at_cell(s: Sim, cx: u32, cz: u32) -> u32 {
+    for i in 0..s.structures.len() {
+        let st = s.structures[i]
+        if st.hp <= 0 { continue }
+        if cell_x(st.x) == cx && cell_z(st.z) == cz { return st.id }
+    }
+    0u32
+}
+
+/// Index into s.structures for an id, or -1.
+pub fn find_structure_ix(s: Sim, id: u32) -> i64 {
+    if id == 0u32 { return -1 }
+    for i in 0..s.structures.len() {
+        if s.structures[i].id == id { return i.to_i64() }
+    }
+    -1i64
+}
+
+/// Index into s.zombies for an id (live hp > 0), or -1.
+pub fn find_zombie_ix(s: Sim, id: u32) -> i64 {
+    if id == 0u32 { return -1 }
+    for i in 0..s.zombies.len() {
+        if s.zombies[i].id == id && s.zombies[i].hp > 0 { return i.to_i64() }
+    }
+    -1i64
+}
+
+/// Earliest ray hit against static props in [0, max_t], or -1.
+pub fn prop_ray_block(s: Sim, ox: f32, oz: f32, dx: f32, dz: f32, max_t: f32) -> f32 {
+    let best = -1.0
+    for i in 0..s.props.len() {
+        let p = s.props[i]
+        let t = if prop_is_circle(p.kind) {
+            ray_circle(ox, oz, dx, dz, max_t, p.x, p.z, p.w * 0.5)
+        } else {
+            ray_aabb(ox, oz, dx, dz, max_t, p.x, p.z, p.w * 0.5, p.d * 0.5)
+        }
+        if t >= 0.0 && (best < 0.0 || t < best) { best = t }
+    }
+    best
+}
+
+/// Push a circle out of static props (no world bounds, no structures).
+pub fn collide_props(s: Sim, x: f32, z: f32, r: f32) -> V2 {
+    let px = x
+    let pz = z
+    for i in 0..s.props.len() {
+        let p = s.props[i]
+        if prop_is_circle(p.kind) {
+            let q = circle_push_circle(px, pz, r, p.x, p.z, p.w * 0.5)
+            px = q.x
+            pz = q.z
+        } else {
+            let q = circle_push_aabb(px, pz, r, p.x, p.z, p.w * 0.5, p.d * 0.5)
+            px = q.x
+            pz = q.z
+        }
+    }
+    V2 { x: px, z: pz }
+}
+
+priv fn clamp_bounds(x: f32, z: f32, r: f32) -> V2 {
+    V2 { x: clampf(x, r, MAP_W - r), z: clampf(z, r, MAP_H - r) }
+}
+
+/// Collide a player circle with props, structures and map bounds.
+pub fn collide_player(s: Sim, x: f32, z: f32, r: f32) -> V2 {
+    let q = collide_props(s, x, z, r)
+    let px = q.x
+    let pz = q.z
+    for i in 0..s.structures.len() {
+        let st = s.structures[i]
+        if st.hp <= 0 { continue }
+        let q2 = circle_push_circle(px, pz, r, st.x, st.z, st.radius)
+        px = q2.x
+        pz = q2.z
+    }
+    let b = clamp_bounds(px, pz, r)
+    b
+}
+
+/// Collide a zombie circle with props, structures and map bounds.
+pub fn collide_zombie(s: Sim, x: f32, z: f32, r: f32) -> V2 {
+    let q = collide_props(s, x, z, r)
+    let px = q.x
+    let pz = q.z
+    for i in 0..s.structures.len() {
+        let st = s.structures[i]
+        if st.hp <= 0 { continue }
+        let q2 = circle_push_circle(px, pz, r, st.x, st.z, st.radius)
+        px = q2.x
+        pz = q2.z
+    }
+    let b = clamp_bounds(px, pz, r)
+    b
+}
