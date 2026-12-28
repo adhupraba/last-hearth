@@ -59,8 +59,8 @@ pub enum Msg {
     PickCard(u8)
     // game
     Tick(u64)
-    PointerMove(f32, f32)
-    PointerDown(f32, f32)
+    PointerMove(f32, f32, f32, f32)
+    PointerDown(f32, f32, f32, f32)
     PointerUp
     PointerCancel
     Hotkey(u8)
@@ -104,6 +104,40 @@ pub struct App {
     pub frames: u64 = 0,
     // transient status line for unavailable features (e.g. co-op before M4)
     pub status_line: str = "",
+    // ---- live game session (solo) ----
+    pub has_sim: bool = false,
+    pub sim: lh.core.Sim = lh.core.Sim {},
+    pub cam: lh.render.Camera = lh.render.Camera {},
+    pub fx: lh.render.FxState = lh.render.FxState {},
+    pub terrain: lh.render.TerrainCache = lh.render.TerrainCache {},
+    pub terrain_map: u8 = 255,
+    pub cursor_sx: f32 = 640.0,
+    pub cursor_sy: f32 = 360.0,
+    pub cursor_wx: f32 = 28.0,
+    pub cursor_wz: f32 = 24.0,
+    pub view_w: f32 = 1280.0,
+    pub view_h: f32 = 720.0,
+    pub pointer_down: bool = false,
+    pub fire_hold: bool = false,
+    pub walk_hold: bool = false,
+    pub interact_latch: bool = false,
+    pub build_open: bool = false,
+    pub build_pad: u8 = 255,
+    pub paused: bool = false,
+    pub e_ability: bool = false,
+    pub e_interact: bool = false,
+    pub e_dodge: bool = false,
+    pub e_medkit: bool = false,
+    pub e_swap: bool = false,
+    pub e_ready: bool = false,
+    pub e_build_choice: u8 = 0,
+    pub e_build_pad: u8 = 255,
+    pub last_now_ns: u64 = 0,
+    pub acc_ns: u64 = 0,
+    pub night_xp: u32 = 0,
+    pub night_start_scrap: u32 = 0,
+    pub pre_night_save: str = "",
+    pub fps_value: f32 = 0.0,
 }
 
 fn decode_save_or(text: str) -> (lh.core.RunSave, bool) {
@@ -202,7 +236,7 @@ fn bind_hotkeys(s: App, mut v: ui.View<Msg>) {
     }
 }
 
-pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Env } {
+pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     s.frames += 1u64
     if s.toast_frames > 0u32 { s.toast_frames -= 1u32 }
     match msg {
@@ -219,7 +253,7 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> ne
         Msg.GoHowTo => { s.prev_screen = s.screen; s.screen = SCREEN_HOWTO; s.info_tab = 0u8 }
         Msg.GoSettings => { s.prev_screen = s.screen; s.screen = SCREEN_SETTINGS; s.reset_confirm = false }
         Msg.GoLobby => {
-            s.status_line = "Co-op Needs the crew server (next milestone). Solo is ready now."
+            s.status_line = "Co-op needs the crew server (next milestone). Solo is ready now."
             s.screen = SCREEN_LOBBY
         }
         Msg.Back => { s.screen = s.prev_screen }
@@ -291,7 +325,15 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> ne
             }
         }
         Msg.NextNight => {
-            if s.dawn_night >= 12u8 && s.dawn_cleared_campaign {
+            if s.dawn_night >= 13u8 {
+                s.night_pick = s.dawn_night + 1u8
+                s.replay = false
+                s.offer_member = 0u64
+                refresh_offers(mut s)
+                s.screen = SCREEN_BRIEFING
+                return move cmds
+            }
+            if s.dawn_night == 12u8 && s.dawn_cleared_campaign {
                 s.screen = SCREEN_CAMPAIGN
                 return move cmds
             }
@@ -311,8 +353,8 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> ne
         }
         Msg.StartNight => { start_night(mut s, mut cmds) }
         Msg.Tick(now_ns) => { game_tick(mut s, now_ns, mut cmds) }
-        Msg.PointerMove(x, y) => { game_pointer_move(mut s, x, y) }
-        Msg.PointerDown(x, y) => { game_pointer_down(mut s, x, y) }
+        Msg.PointerMove(x, y, w, h) => { game_pointer_move(mut s, x, y, w, h) }
+        Msg.PointerDown(x, y, w, h) => { game_pointer_down(mut s, x, y, w, h) }
         Msg.PointerUp => { game_pointer_up(mut s) }
         Msg.PointerCancel => { game_pointer_cancel(mut s) }
         Msg.Hotkey(hk) => { game_hotkey(mut s, hk, mut cmds) }

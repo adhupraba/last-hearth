@@ -1,0 +1,698 @@
+namespace lh.client
+
+// In-game screen: world mesh via lh.render, HUD, input plumbing and the solo session driver.
+
+fn now_ns() -> u64 needs { std.sys.Clock } {
+    let v = std.time.wall_ns()
+    if v < 0 { return 0u64 }
+    v.to_u64()
+}
+
+fn hex_col(c: u32) -> ui.Color {
+    let r = ((c >> 24) & 255u32).to_u8()
+    let g = ((c >> 16) & 255u32).to_u8()
+    let b = ((c >> 8) & 255u32).to_u8()
+    let a = (c & 255u32).to_f32() / 255.0
+    ui.Color.srgb(r, g, b, a)
+}
+
+fn st_hud_panel<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(cola(C_PANEL, 0.86)),
+        border: .Some(cola(C_LINE, 0.95)),
+        border_w: 1.0,
+        radius: 10.0,
+        pad: ui.Insets.xy(12.0, 8.0),
+    })
+}
+
+fn st_pill<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(cola(C_INK, 0.82)),
+        border: .Some(cola(C_LINE, 0.95)),
+        border_w: 1.0,
+        radius: 999.0,
+        pad: ui.Insets.xy(14.0, 7.0),
+    })
+}
+
+// ---------------------------------------------------------------- session lifecycle
+
+pub fn start_night(mut s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
+    if !s.has_save { return }
+    let night = s.night_pick
+    let map_id = lh.core.map_for_night(night)
+    let modifier = lh.core.modifier_for_night(night)
+    let seed = s.save.seed ^ (night.to_u64().wrapping_mul(0x9E3779B97F4A7C15u64))
+    let setup = lh.core.make_setup(s.save, 0u64)
+    let party: [lh.core.PlayerSetup; 4] = [setup, lh.core.PlayerSetup {}, lh.core.PlayerSetup {}, lh.core.PlayerSetup {}]
+    let sim = lh.core.new_night(map_id, night, s.save.difficulty, modifier, seed, party, 1u8, s.save.scrap_bank)
+    s.sim = sim
+    s.has_sim = true
+    s.night_xp = 0u32
+    s.night_start_scrap = s.save.scrap_bank
+    s.pre_night_save = lh.core.save_encode(s.save)
+    if s.terrain_map != map_id {
+        s.terrain = lh.render.build_terrain(lh.core.map_def(map_id))
+        s.terrain_map = map_id
+    }
+    s.fx = lh.render.FxState {}
+    s.cam = lh.render.Camera { cx: sim.hearth_x, cz: sim.hearth_z, zoom: lh.render.default_zoom(s.view_w, s.view_h), vw: s.view_w, vh: s.view_h }
+    s.pointer_down = false
+    s.fire_hold = false
+    s.walk_hold = false
+    s.interact_latch = false
+    s.build_open = false
+    s.build_pad = lh.core.NO_PAD
+    s.paused = false
+    s.e_ability = false
+    s.e_interact = false
+    s.e_dodge = false
+    s.e_medkit = false
+    s.e_swap = false
+    s.e_ready = false
+    s.e_build_choice = 0u8
+    s.e_build_pad = lh.core.NO_PAD
+    s.cursor_sx = s.view_w * 0.5
+    s.cursor_sy = s.view_h * 0.5
+    s.cursor_wx = sim.hearth_x
+    s.cursor_wz = sim.hearth_z
+    s.screen = SCREEN_GAME
+    s.acc_ns = 0u64
+    s.last_now_ns = now_ns()
+    cmds.after(std.time.millis(16), Msg.Tick(0u64))
+}
+
+pub fn game_tick(mut s: App, now_hint: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
+    if s.screen != SCREEN_GAME || !s.has_sim { return }
+    let now = now_ns()
+    if s.last_now_ns == 0u64 || now <= s.last_now_ns {
+        s.last_now_ns = now
+        cmds.after(std.time.millis(15), Msg.Tick(0u64))
+        return
+    }
+    let dt_ns = now - s.last_now_ns
+    if dt_ns > 150_000_000u64 { dt_ns = 150_000_000u64 }
+    s.last_now_ns = now
+    if dt_ns > 0u64 {
+        let fps = 1_000_000_000.0 / dt_ns.to_f32()
+        s.fps_value = s.fps_value * 0.9 + fps * 0.1
+    }
+    let dt_s = dt_ns.to_f32() / 1_000_000_000.0
+    if !s.paused {
+        s.acc_ns += dt_ns
+        let step_ns: u64 = 33_333_333u64
+        let steps = 0u32
+        while s.acc_ns >= step_ns && steps < 4u32 {
+            sim_step(mut s)
+            s.acc_ns -= step_ns
+            steps += 1u32
+            if s.screen != SCREEN_GAME { break }
+        }
+        if s.acc_ns >= step_ns { s.acc_ns = 0u64 }
+        if s.screen == SCREEN_GAME {
+            lh.render.fx_step(mut s.fx, dt_s, s.sim)
+            update_camera(mut s, dt_s)
+        }
+    }
+    if s.screen == SCREEN_GAME {
+        cmds.after(std.time.millis(15), Msg.Tick(0u64))
+    }
+}
+
+fn refresh_cursor(mut s: App) {
+    if s.cam.vw <= 0.0 || s.cam.vh <= 0.0 { return }
+    let p = lh.render.unproject_ground(s.cam, s.cursor_sx, s.cursor_sy)
+    s.cursor_wx = p.x
+    s.cursor_wz = p.y
+}
+
+fn update_camera(mut s: App, dt_s: f32) {
+    let tx = s.sim.hearth_x
+    let tz = s.sim.hearth_z
+    let sx = 0.0
+    let sz = 0.0
+    let cnt = 0u32
+    for i in 0..4u64 {
+        let pl = s.sim.players[i]
+        if pl.active && pl.alive {
+            sx += pl.x
+            sz += pl.z
+            cnt += 1u32
+        }
+    }
+    if cnt > 0u32 {
+        tx = sx / cnt.to_f32()
+        tz = sz / cnt.to_f32()
+    }
+    let k = clampf(dt_s * 4.5, 0.0, 1.0)
+    let nx = s.cam.cx + (tx - s.cam.cx) * k
+    let nz = s.cam.cz + (tz - s.cam.cz) * k
+    let zoom = lh.render.default_zoom(s.view_w, s.view_h)
+    let c = lh.render.clamp_camera(nx, nz, zoom, s.view_w, s.view_h)
+    s.cam.cx = c.x
+    s.cam.cz = c.y
+    s.cam.zoom = zoom
+    s.cam.vw = s.view_w
+    s.cam.vh = s.view_h
+}
+
+fn sim_step(mut s: App) {
+    if !s.has_sim { return }
+    if s.sim.phase == lh.core.PHASE_DAWN || s.sim.phase == lh.core.PHASE_DEFEAT { return }
+    s.cam.vw = s.view_w
+    s.cam.vh = s.view_h
+    refresh_cursor(mut s)
+
+    let pr = lh.core.prompt_for(s.sim, 0u8)
+    if s.interact_latch && pr.kind != lh.core.PROMPT_REPAIR && pr.kind != lh.core.PROMPT_REVIVE {
+        s.interact_latch = false
+    }
+    if s.walk_hold { s.interact_latch = false }
+
+    let inp = lh.core.Input {}
+    inp.aim_x = s.cursor_wx
+    inp.aim_z = s.cursor_wz
+    inp.walk = s.walk_hold && s.pointer_down && !s.fire_hold
+    inp.fire = s.fire_hold && s.pointer_down
+    if inp.fire {
+        inp.fire_target = lh.core.pick_target(s.sim, s.cursor_wx, s.cursor_wz, 0.6)
+    }
+    inp.ability = s.e_ability
+    inp.interact_pressed = s.e_interact
+    inp.interact_held = s.interact_latch
+    inp.dodge = s.e_dodge
+    inp.medkit = s.e_medkit
+    inp.swap = s.e_swap
+    inp.ready = s.e_ready
+    inp.build_choice = s.e_build_choice
+    inp.build_pad = s.e_build_pad
+    s.e_ability = false
+    s.e_interact = false
+    s.e_dodge = false
+    s.e_medkit = false
+    s.e_swap = false
+    s.e_ready = false
+    s.e_build_choice = 0u8
+    s.e_build_pad = lh.core.NO_PAD
+
+    let inputs: [lh.core.Input; 4] = [inp, lh.core.Input {}, lh.core.Input {}, lh.core.Input {}]
+    lh.core.step(mut s.sim, inputs)
+
+    let n = s.sim.events.len()
+    if n > 0u64 {
+        for i in 0..n {
+            let ev = s.sim.events[i]
+            match ev {
+                .ZombieDied { xp, .. } => { s.night_xp += xp.to_u32() }
+                .WeaponDropped { weapon, tier, affix_a, affix_b } => {
+                    let _ = lh.core.armory_add(mut s.save, lh.core.WeaponInst { base: weapon, tier, affix_a, affix_b })
+                }
+                _ => {}
+            }
+        }
+        lh.render.fx_apply_events(mut s.fx, s.sim.events)
+        s.sim.events.clear()
+    }
+    if s.sim.outcome == lh.core.OUTCOME_DAWN {
+        finish_dawn(mut s)
+    } else if s.sim.outcome == lh.core.OUTCOME_DEFEAT_HEARTH || s.sim.outcome == lh.core.OUTCOME_DEFEAT_CREW {
+        finish_defeat(mut s)
+    }
+}
+
+fn finish_dawn(mut s: App) needs { std.sys.Fs, std.sys.Env } {
+    let night = s.night_pick
+    s.has_sim = false
+    s.paused = false
+    s.build_open = false
+    s.dawn_night = night
+    s.dawn_kills = s.sim.kills
+    s.dawn_time_s = s.sim.tick / 30u32
+    s.dawn_scrap = s.sim.scrap_earned
+    s.save.scrap_bank = s.sim.scrap
+    s.save.stats.kills += s.sim.kills
+    s.save.stats.nights_cleared += 1u32
+    s.save.stats.scrap_earned += s.sim.scrap_earned
+    let xp_total = s.night_xp + 15u32 + 5u32 * night.to_u32()
+    s.dawn_xp = xp_total
+    let _ = lh.core.apply_xp(mut s.save, 0u64, xp_total)
+    s.dawn_unlock = 255u8
+    s.dawn_cleared_campaign = false
+    if night <= 12u8 {
+        if night == s.save.campaign_night {
+            if lh.core.unlock_for_clear(mut s.save, night) is .Some(base) {
+                s.dawn_unlock = base
+            }
+            if night + 1u8 > s.save.campaign_night {
+                s.save.campaign_night = night + 1u8
+            }
+            if s.save.campaign_night > s.save.best_night_reached {
+                s.save.best_night_reached = s.save.campaign_night
+            }
+            if night == 12u8 {
+                s.save.endless_unlocked = true
+                s.dawn_cleared_campaign = true
+            }
+        }
+    } else {
+        let score = night.to_u32() * 100u32 + s.save.stats.kills
+        if score > s.save.endless_best { s.save.endless_best = score }
+        if night > s.save.best_night_reached { s.save.best_night_reached = night }
+    }
+    s.offer_member = 0u64
+    refresh_offers(mut s)
+    s.screen = SCREEN_DAWN
+    persist_save_native(s)
+}
+
+fn finish_defeat(mut s: App) {
+    s.has_sim = false
+    s.paused = false
+    s.build_open = false
+    s.defeat_reason = s.sim.defeat_reason
+    s.defeat_kills = s.sim.kills
+    s.defeat_wave = s.sim.wave.wave + 1u8
+    if s.defeat_wave > lh.core.WAVE_COUNT { s.defeat_wave = lh.core.WAVE_COUNT }
+    s.defeat_night = s.night_pick
+    let (sv, ok) = decode_save_or(s.pre_night_save)
+    if ok { s.save = sv }
+    s.screen = SCREEN_DEFEAT
+}
+
+// ---------------------------------------------------------------- pointer / hotkeys
+
+fn world_input_reply(e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        ui.InputKind.Down { button, .. } => {
+            if button is .Left {
+                return ui.Reply.Send(Msg.PointerDown(e.x, e.y, e.rect.w, e.rect.h))
+            }
+            ui.Reply.Pass
+        }
+        ui.InputKind.Move => ui.Reply.Send(Msg.PointerMove(e.x, e.y, e.rect.w, e.rect.h)),
+        ui.InputKind.Up { button } => {
+            if button is .Left {
+                return ui.Reply.Send(Msg.PointerUp)
+            }
+            ui.Reply.Pass
+        }
+        ui.InputKind.Cancel => ui.Reply.Send(Msg.PointerCancel),
+        _ => ui.Reply.Pass,
+    }
+}
+
+pub fn game_pointer_move(mut s: App, x: f32, y: f32, w: f32, h: f32) {
+    if s.screen != SCREEN_GAME { return }
+    if w > 0.0 && h > 0.0 {
+        s.view_w = w
+        s.view_h = h
+        s.cam.vw = w
+        s.cam.vh = h
+        if s.cam.zoom <= 0.0 { s.cam.zoom = lh.render.default_zoom(w, h) }
+    }
+    s.cursor_sx = x
+    s.cursor_sy = y
+    refresh_cursor(mut s)
+}
+
+pub fn game_pointer_down(mut s: App, x: f32, y: f32, w: f32, h: f32) {
+    if s.screen != SCREEN_GAME || s.paused || s.build_open || !s.has_sim { return }
+    game_pointer_move(mut s, x, y, w, h)
+    s.pointer_down = true
+    s.interact_latch = false
+    let tid = lh.core.pick_target(s.sim, s.cursor_wx, s.cursor_wz, 0.6)
+    if tid != 0u32 {
+        s.fire_hold = true
+        s.walk_hold = false
+    } else {
+        s.walk_hold = true
+        s.fire_hold = false
+    }
+}
+
+pub fn game_pointer_up(mut s: App) {
+    s.pointer_down = false
+    s.fire_hold = false
+    s.walk_hold = false
+}
+
+pub fn game_pointer_cancel(mut s: App) {
+    s.pointer_down = false
+    s.fire_hold = false
+    s.walk_hold = false
+}
+
+fn interact_action(mut s: App) {
+    if !s.has_sim || s.paused { return }
+    if s.build_open {
+        s.build_open = false
+        s.build_pad = lh.core.NO_PAD
+        return
+    }
+    let pr = lh.core.prompt_for(s.sim, 0u8)
+    if pr.kind == lh.core.PROMPT_BUILD {
+        s.build_open = true
+        s.build_pad = pr.pad
+    } else if pr.kind == lh.core.PROMPT_CRATE {
+        s.e_interact = true
+    } else if pr.kind == lh.core.PROMPT_REVIVE {
+        s.e_interact = true
+        s.interact_latch = true
+    } else if pr.kind == lh.core.PROMPT_REPAIR {
+        s.interact_latch = !s.interact_latch
+    } else if s.sim.phase == lh.core.PHASE_DAY {
+        s.e_ready = true
+    }
+}
+
+pub fn game_hotkey(mut s: App, hk: u8, mut cmds: ui.Cmds<Msg>) {
+    if s.screen != SCREEN_GAME { return }
+    if hk == HK_PAUSE {
+        if s.build_open {
+            s.build_open = false
+            s.build_pad = lh.core.NO_PAD
+            return
+        }
+        s.paused = !s.paused
+        return
+    }
+    if s.paused { return }
+    if hk == HK_ABILITY { s.e_ability = true }
+    else if hk == HK_INTERACT { interact_action(mut s) }
+    else if hk == HK_DODGE { s.e_dodge = true }
+    else if hk == HK_MEDKIT { s.e_medkit = true }
+    else if hk == HK_SWAP { s.e_swap = true }
+    else if hk == HK_READY {
+        if s.has_sim && s.sim.phase == lh.core.PHASE_DAY { s.e_ready = true }
+    }
+}
+
+pub fn game_build_pick(mut s: App, n: u8) {
+    if s.screen != SCREEN_GAME || !s.has_sim || s.paused { return }
+    if !s.build_open && s.build_pad == lh.core.NO_PAD { return }
+    if n == 0u8 || n > 6u8 { return }
+    if s.build_pad == lh.core.NO_PAD { return }
+    s.e_build_choice = n
+    s.e_build_pad = s.build_pad
+    s.build_open = false
+    s.build_pad = lh.core.NO_PAD
+    s.pointer_down = false
+    s.fire_hold = false
+    s.walk_hold = false
+}
+
+pub fn game_close_build(mut s: App) {
+    s.build_open = false
+    s.build_pad = lh.core.NO_PAD
+}
+
+pub fn game_toggle_pause(mut s: App) {
+    if s.screen == SCREEN_GAME { s.paused = !s.paused }
+}
+
+pub fn game_resume(mut s: App) {
+    s.paused = false
+}
+
+pub fn game_abandon(mut s: App) {
+    if s.screen != SCREEN_GAME { return }
+    let (sv, ok) = decode_save_or(s.pre_night_save)
+    if ok { s.save = sv }
+    s.has_sim = false
+    s.paused = false
+    s.build_open = false
+    s.pointer_down = false
+    s.fire_hold = false
+    s.walk_hold = false
+    s.screen = SCREEN_CAMPAIGN
+}
+
+// ---------------------------------------------------------------- drawing
+
+pub fn draw_game_screen(s: App, mut v: ui.View<Msg>) {
+    let bg = v.style(ui.Style { bg: .Some(col(0x05070A)) })
+    v.stack("game_root", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
+        v.col("world", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if s.has_sim {
+                let cam = s.cam
+                cam.vw = s.view_w
+                cam.vh = s.view_h
+                if cam.zoom <= 0.0 { cam.zoom = lh.render.default_zoom(s.view_w, s.view_h) }
+                if s.settings.shake && !s.paused {
+                    let sh = lh.render.fx_shake(s.fx)
+                    cam.cx += sh.x / cam.zoom
+                    cam.cz += sh.y / cam.zoom
+                }
+                let frame = lh.render.Frame {}
+                lh.render.build_frame(mut frame, s.sim, cam, s.fx, s.terrain, 0u8)
+                let insts: Vec<ui.engine.TriInst> = []
+                for i in 0..frame.tris.len() {
+                    let t = frame.tris[i]
+                    insts.push(ui.engine.tri_inst(t.ax, t.ay, t.bx, t.by, t.cx, t.cy, hex_col(t.ca), hex_col(t.cb), hex_col(t.cc), 1.0, ui.engine.NO_CLIP, 0u32))
+                }
+                v.tris(insts.view_of())
+            }
+        }
+        if s.has_sim {
+            draw_hud(s, mut v)
+        } else {
+            v.text("game_wait", "Preparing the night…", st_text(mut v, C_BONE, 22.0, ui.FACE_SEMIBOLD))
+        }
+        if s.paused {
+            draw_pause_overlay(s, mut v)
+        }
+    }
+    v.on_input(|move e| world_input_reply(move e))
+}
+
+fn fmt_clock(total_s: u32) -> str {
+    let m = total_s / 60u32
+    let r = total_s % 60u32
+    let rr = if r < 10u32 { "0$r" } else { "$r" }
+    "$m:$rr"
+}
+
+fn phase_label(sim: lh.core.Sim) -> str {
+    if sim.phase == lh.core.PHASE_DAY {
+        let secs = (sim.day_ticks_left + 29u32) / 30u32
+        return "DAY ${fmt_clock(secs)}"
+    }
+    if sim.boss_alive { return "BOSS" }
+    let w = sim.wave.wave + 1u8
+    let wn = if w > lh.core.WAVE_COUNT { lh.core.WAVE_COUNT } else { w }
+    "WAVE $wn/3"
+}
+
+fn draw_hud(s: App, mut v: ui.View<Msg>) {
+    let sim = s.sim
+    let day = sim.phase == lh.core.PHASE_DAY
+    v.col("hud", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0), gap: 6.0 }) { mut v =>
+        // ------------------------------------------------ top row
+        v.row("hud_top", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Start, gap: 12.0 }) { mut v =>
+            v.col("hud_left", ui.Box { gap: 6.0, style: st_hud_panel(mut v) }) { mut v =>
+                v.text("hud_night", "NIGHT ${sim.night}  ·  ${lh.core.map_def(sim.map_id).name}", st_text(mut v, C_BONE, 14.0, ui.FACE_SEMIBOLD))
+                let md = lh.core.modifier_def(sim.modifier)
+                v.text("hud_mod", md.name, st_chip(mut v, night_mod_color(sim.modifier)))
+            }
+            v.col("hud_hearth", ui.Box { gap: 4.0, align: .Center, w: .Fixed(360.0) }) { mut v =>
+                let hf = if sim.hearth_max > 0 { sim.hearth_hp.to_f32() / sim.hearth_max.to_f32() } else { 0.0 }
+                let hcol = if hf > 0.5 { C_AMBER } else if hf > 0.25 { C_GOLD } else { C_CRIMSON }
+                v.row("hud_hearth_top", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.text("hud_hearth_l", "▲ HEARTH", st_text(mut v, C_AMBER, 12.0, ui.FACE_SEMIBOLD))
+                    v.text("hud_hearth_r", "${sim.hearth_hp} / ${sim.hearth_max}", st_text(mut v, C_BONE, 13.0, ui.FACE_MONO))
+                }
+                bar(mut v, "hud_hearth_bar", hf, 360.0, 14.0, hcol)
+                if sim.boss_alive {
+                    let bhp = 1i32
+                    let bmax = 1i32
+                    for i in 0..sim.zombies.len() {
+                        let z = sim.zombies[i]
+                        if z.boss {
+                            bhp = z.hp
+                            bmax = z.max_hp
+                            break
+                        }
+                    }
+                    let bn = boss_name(sim)
+                    let bf = bhp.to_f32() / bmax.to_f32()
+                    v.row("hud_boss_top", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.text("hud_boss_l", bn, st_text(mut v, C_CRIMSON, 12.0, ui.FACE_SEMIBOLD))
+                        v.text("hud_boss_r", "$bhp / $bmax", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_MONO))
+                    }
+                    bar(mut v, "hud_boss_bar", bf, 360.0, 8.0, C_CRIMSON)
+                }
+            }
+            v.col("hud_right", ui.Box { gap: 6.0, align: .End, style: st_hud_panel(mut v) }) { mut v =>
+                v.text("hud_scrap", "◆ ${sim.scrap}", st_text(mut v, C_GOLD, 17.0, ui.FACE_SEMIBOLD))
+                let pcol = if day { C_AMBER } else { C_CRIMSON }
+                v.text("hud_phase", phase_label(sim), st_chip(mut v, pcol))
+                if s.settings.fps {
+                    v.text("hud_fps", "${s.fps_value.to_u32()} fps", st_text_a(mut v, C_BONE_DIM, 0.8, 11.0, ui.FACE_MONO))
+                }
+            }
+        }
+        v.spacer("hud_mid", ui.Sizing.Fill, ui.Sizing.Fill)
+        // ------------------------------------------------ bottom-center: build panel or prompt
+        v.col("hud_center", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+            if s.build_open {
+                draw_build_panel(s, mut v)
+            } else {
+                draw_prompt(s, mut v)
+            }
+        }
+        // ------------------------------------------------ bottom row
+        v.row("hud_bottom", ui.Box { w: .Fill, justify: .SpaceBetween, align: .End, gap: 12.0 }) { mut v =>
+            draw_player_card(s, mut v)
+            v.col("hud_legend", ui.Box { gap: 2.0, align: .End }) { mut v =>
+                v.text("legend1", "LMB walk / attack  ·  Q ability  ·  E interact  ·  Space dodge", st_text_a(mut v, C_BONE_DIM, 0.75, 11.0, ui.FACE_REGULAR))
+                v.text("legend2", "H medkit  ·  F swap  ·  R ready  ·  Esc pause", st_text_a(mut v, C_BONE_DIM, 0.75, 11.0, ui.FACE_REGULAR))
+            }
+        }
+    }
+}
+
+fn boss_name(sim: lh.core.Sim) -> str {
+    // the active boss is the one with the largest max HP among boss zombies
+    for i in 0..sim.zombies.len() {
+        let z = sim.zombies[i]
+        if z.boss {
+            let bd = lh.core.boss_def(z.boss_kind)
+            return bd.name
+        }
+    }
+    "BOSS"
+}
+
+fn draw_prompt(s: App, mut v: ui.View<Msg>) {
+    let sim = s.sim
+    if sim.phase == lh.core.PHASE_DAWN || sim.phase == lh.core.PHASE_DEFEAT { return }
+    let pr = lh.core.prompt_for(sim, 0u8)
+    if pr.kind == lh.core.PROMPT_REVIVE {
+        prompt_pill(mut v, "prompt_revive", "E", if s.interact_latch { "Reviving…" } else { "Hold E  ·  Revive" }, C_CRIMSON)
+    } else if pr.kind == lh.core.PROMPT_CRATE {
+        prompt_pill(mut v, "prompt_crate", "E", "Open crate", C_AMBER)
+    } else if pr.kind == lh.core.PROMPT_BUILD {
+        prompt_pill(mut v, "prompt_build", "E", "Build here", C_AMBER)
+    } else if pr.kind == lh.core.PROMPT_REPAIR {
+        prompt_pill(mut v, "prompt_repair", "E", if s.interact_latch { "Repairing…  (E to stop)" } else { "Repair  ·  1 scrap per 6 HP" }, C_AMBER)
+    } else if sim.phase == lh.core.PHASE_DAY {
+        if sim.players[0].ready {
+            prompt_pill(mut v, "prompt_ready", "R", "Ready — waiting for dusk", C_AMBER)
+        } else {
+            prompt_pill(mut v, "prompt_ready", "R", "Ready for dusk", C_BONE_DIM)
+        }
+    }
+}
+
+fn prompt_pill(mut v: ui.View<Msg>, key: str, k: str, txt: str, hex: u32) {
+    v.row(key, ui.Box { gap: 10.0, align: .Center, style: st_pill(mut v) }) { mut v =>
+        v.text("${key}_k", k, st_chip(mut v, hex))
+        v.text("${key}_t", txt, st_text(mut v, C_BONE, 14.0, ui.FACE_MEDIUM))
+    }
+}
+
+fn build_cost_for(s: App, structure_id: u8) -> u32 {
+    let def = lh.core.structure_def(structure_id)
+    let cost = def.cost
+    if s.sim.players[0].class_id == lh.core.CLASS_ENGINEER {
+        cost = (cost * 85u32) / 100u32
+    }
+    cost
+}
+
+fn draw_build_panel(s: App, mut v: ui.View<Msg>) {
+    let sim = s.sim
+    let power_cap = sim.power_cap
+    let power_used = sim.power_used
+    v.col("build_panel", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        v.text("build_h", "BUILD  ·  PAD ${s.build_pad + 1u8}  ·  scrape together what holds", st_text_a(mut v, C_BONE_DIM, 0.9, 12.0, ui.FACE_MEDIUM))
+        v.row("build_row", ui.Box { gap: 8.0, align: .End }) { mut v =>
+            for i in 0..6u64 {
+                let sid = i.to_u8()
+                let def = lh.core.structure_def(sid)
+                let cost = build_cost_for(s, sid)
+                let ok = sim.scrap >= cost
+                if def.power_use > 0u8 {
+                    if power_used + def.power_use > power_cap { ok = false }
+                }
+                let style = if ok { st_card(mut v, C_AMBER) } else { st_panel_plain(mut v) }
+                v.col("bopt_${i}", ui.Box { w: .Fixed(150.0), style, gap: 4.0, pad: ui.Insets.all(9.0) }) { mut v =>
+                    v.row("bopt_top_${i}", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.text("bopt_key_${i}", "${i + 1u64}", st_chip(mut v, if ok { C_AMBER } else { C_BONE_DIM }))
+                        v.text("bopt_hp_${i}", "${def.hp} HP", st_text_a(mut v, C_BONE_DIM, 0.8, 11.0, ui.FACE_MONO))
+                    }
+                    v.text("bopt_name_${i}", def.name, st_text(mut v, if ok { C_BONE } else { C_BONE_DIM }, 15.0, ui.FACE_SEMIBOLD))
+                    let pw = if def.power_use > 0u8 { "  ·  power ${def.power_use}" } else if def.power_give > 0u8 { "  ·  +${def.power_give} power" } else { "" }
+                    v.text("bopt_cost_${i}", "◆ $cost$pw", st_text(mut v, if ok { C_GOLD } else { C_BONE_DIM }, 12.0, ui.FACE_MONO))
+                    if !ok {
+                        if sim.scrap < cost { v.text("bopt_why_${i}", "Not enough scrap", st_text_a(mut v, C_CRIMSON, 0.9, 11.0, ui.FACE_REGULAR)) }
+                        else { v.text("bopt_why_${i}", "No power", st_text_a(mut v, C_CRIMSON, 0.9, 11.0, ui.FACE_REGULAR)) }
+                    }
+                }
+                v.on_click(Msg.BuildPick(i.to_u8() + 1u8))
+            }
+        }
+    }
+}
+
+fn draw_player_card(s: App, mut v: ui.View<Msg>) {
+    let p = s.sim.players[0]
+    let cd = lh.core.class_def(p.class_id)
+    let wid = if p.using_melee { p.melee.base } else { p.gun.base }
+    let wd = lh.core.weapon_def(wid)
+    let cc = cd.color
+    let hpf = if p.max_hp > 0 { p.hp.to_f32() / p.max_hp.to_f32() } else { 0.0 }
+    v.col("pc", ui.Box { w: .Fixed(360.0), style: st_hud_panel(mut v), gap: 5.0 }) { mut v =>
+        v.row("pc_head", ui.Box { gap: 8.0, align: .Center, w: .Fill }) { mut v =>
+            v.rect("pc_cc", ui.Box { w: .Fixed(5.0), h: .Fixed(20.0), style: v.style(ui.Style { bg: .Some(col(cc)), radius: 2.0 }) })
+            v.text("pc_name", "Warden", st_text(mut v, C_BONE, 15.0, ui.FACE_SEMIBOLD))
+            v.text("pc_cls", "· ${cd.name}", st_text(mut v, C_BONE_DIM, 13.0, ui.FACE_MEDIUM))
+            v.spacer("pc_sp1", ui.Sizing.Fill, ui.Sizing.Hug)
+            if p.downed {
+                v.text("pc_down", "DOWN  ${p.bleedout.to_u32()}s", st_text(mut v, C_CRIMSON, 13.0, ui.FACE_SEMIBOLD))
+            } else if !p.alive {
+                v.text("pc_down", "DOWN FOR THE NIGHT", st_text(mut v, C_CRIMSON, 12.0, ui.FACE_SEMIBOLD))
+            }
+        }
+        v.row("pc_hp_row", ui.Box { gap: 8.0, align: .Center, w: .Fill }) { mut v =>
+            let hcol = if hpf > 0.5 { C_HEAL } else if hpf > 0.25 { C_GOLD } else { C_CRIMSON }
+            bar(mut v, "pc_hp_bar", hpf, 250.0, 12.0, hcol)
+            v.text("pc_hp_txt", "${p.hp}/${p.max_hp}", st_text(mut v, C_BONE, 13.0, ui.FACE_MONO))
+        }
+        v.row("pc_ab_row", ui.Box { gap: 8.0, align: .Center, w: .Fill }) { mut v =>
+            v.text("pc_ab_key", "Q", st_chip(mut v, cc))
+            v.text("pc_ab_name", cd.ability_name, st_text(mut v, C_BONE, 13.0, ui.FACE_MEDIUM))
+            v.spacer("pc_sp2", ui.Sizing.Fill, ui.Sizing.Hug)
+            let ab_txt = if p.ability_t > 0.0 { "ACTIVE ${p.ability_t.to_u32() + 1u32}s" } else if p.ability_cd > 0.0 { "${p.ability_cd.to_u32() + 1u32}s" } else { "READY" }
+            let ab_col = if p.ability_t > 0.0 { cc } else if p.ability_cd > 0.0 { C_BONE_DIM } else { C_AMBER }
+            v.text("pc_ab_state", ab_txt, st_text(mut v, ab_col, 12.0, ui.FACE_SEMIBOLD))
+        }
+        v.row("pc_w_row", ui.Box { gap: 8.0, align: .Center, w: .Fill }) { mut v =>
+            v.text("pc_w_name", wd.name, st_text(mut v, C_BONE, 13.0, ui.FACE_MEDIUM))
+            if wd.kind == lh.core.WKIND_MELEE {
+                v.text("pc_w_ammo", "melee", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_MONO))
+            } else if p.reload_t > 0.0 {
+                v.text("pc_w_ammo", "RELOADING ${p.reload_t.to_f32()}", st_text(mut v, C_CRIMSON, 12.0, ui.FACE_MONO))
+            } else {
+                v.text("pc_w_ammo", "${p.ammo}/${p.gun_st.mag}", st_text(mut v, C_BONE, 13.0, ui.FACE_MONO))
+            }
+            v.spacer("pc_sp3", ui.Sizing.Fill, ui.Sizing.Hug)
+            v.text("pc_medkits", "H ${stack_pips(p.medkits, p.medkit_max)}", st_text(mut v, C_HEAL, 12.0, ui.FACE_MONO))
+        }
+    }
+}
+
+fn draw_pause_overlay(s: App, mut v: ui.View<Msg>) {
+    let scrim = st_scrim(mut v)
+    v.col("pause_scrim", ui.Box { w: .Fill, h: .Fill, style: scrim, align: .Center, justify: .Center }) { mut v =>
+        v.col("pause_panel", ui.Box { w: .Fixed(420.0), style: st_panel(mut v), gap: 12.0, pad: ui.Insets.all(24.0) }) { mut v =>
+            v.text("pause_title", "PAUSED", st_text(mut v, C_BONE, 28.0, ui.FACE_BOLD))
+            v.text("pause_note", "The dead will wait. They are patient.", st_text(mut v, C_BONE_DIM, 13.0, ui.FACE_REGULAR))
+            v.hline("pause_line", C_LINE)
+            v.button_styled("pause_resume", "Resume", st_btn_primary(mut v), Msg.Resume)
+            v.button_styled("pause_settings", "Settings", st_btn_secondary(mut v), Msg.GoSettings)
+            v.button_styled("pause_abandon", "Abandon Night", st_btn_danger(mut v), Msg.AbandonNight)
+        }
+    }
+}
