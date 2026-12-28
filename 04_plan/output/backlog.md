@@ -80,3 +80,17 @@ Dependencies by id. Items are atomic enough for one worktree/branch.
 | M5-1 | director | `_tools/ci_local.sh` full matrix + `README.md` + run scripts | M3, M4 | green | todo |
 | M5-2 | director | Final docs sync + CHANGELOG + status.md + tag v0.1.0 | M5-1 | tag exists | todo |
 | M5-3 | qa | Final solo + co-op playtest reports; triage bug log | M5-1 | report | todo |
+
+## Status roll-up — 2026-12-28
+
+**Done (on `main`):** M0-1, M0-2, M0-3, M0-4, M0-5 · M1-1 … M1-20 (core sim, renderer, client shell,
+web host, solo playtest) · M2-1 … M2-15 except browser-campaign breadth (full rules sim + audio
+bake + all solo screens + playtest flows done; nights 2–12 not yet browser-playtested) ·
+M3-1 (title diorama + palette), M3-2 partially (browser audio wired; native shim not).
+**In progress:** M4-1 … M4-5 on the `coop` branch (Netcode seat).
+**Pending:** M3-4/M3-6 (campaign bot browser run + bug bash round 2), M5-1 … M5-3 (full matrix,
+final docs, tag `v0.1.0`).
+**Not started (gated):** Android/iOS (post-v1), native audio shim (miniaudio), WebGPU triangle port.
+
+Test counts: 196 workspace tests green on `main` (core 130, render 40, audio 14 + bake 7, client 6,
+webprobe 2, misc). Browser flows green: `smoke`, `title`, `night1`, `save`, `codex`, `fail`.
