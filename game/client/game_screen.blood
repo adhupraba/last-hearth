@@ -8,6 +8,11 @@ fn now_ns() -> u64 needs { std.sys.Clock } {
     v.to_u64()
 }
 
+fn game_now(s: App) -> u64 needs { std.sys.Clock } {
+    if s.now_hint != 0u64 { return s.now_hint }
+    now_ns()
+}
+
 fn hex_col(c: u32) -> ui.Color {
     let r = ((c >> 24) & 255u32).to_u8()
     let g = ((c >> 16) & 255u32).to_u8()
@@ -79,15 +84,19 @@ pub fn start_night(mut s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
     s.cursor_wz = sim.hearth_z
     s.screen = SCREEN_GAME
     s.acc_ns = 0u64
-    s.last_now_ns = now_ns()
-    cmds.after(std.time.millis(16), Msg.Tick(0u64))
+    s.last_now_ns = game_now(s)
+    if !s.tick_running {
+        s.tick_running = true
+        cmds.after(std.time.millis(16), Msg.Tick(0u64))
+    }
 }
 
 pub fn game_tick(mut s: App, now_hint: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
     if s.screen != SCREEN_GAME || !s.has_sim { return }
-    let now = now_ns()
+    let now = game_now(s)
     if s.last_now_ns == 0u64 || now <= s.last_now_ns {
         s.last_now_ns = now
+        s.tick_running = true
         cmds.after(std.time.millis(15), Msg.Tick(0u64))
         return
     }
@@ -116,6 +125,7 @@ pub fn game_tick(mut s: App, now_hint: u64, mut cmds: ui.Cmds<Msg>) needs { std.
         }
     }
     if s.screen == SCREEN_GAME {
+        s.tick_running = true
         cmds.after(std.time.millis(15), Msg.Tick(0u64))
     }
 }
@@ -145,7 +155,7 @@ fn update_camera(mut s: App, dt_s: f32) {
         tx = sx / cnt.to_f32()
         tz = sz / cnt.to_f32()
     }
-    let k = clampf(dt_s * 4.5, 0.0, 1.0)
+    let k = lh.core.clampf(dt_s * 4.5, 0.0, 1.0)
     let nx = s.cam.cx + (tx - s.cam.cx) * k
     let nz = s.cam.cz + (tz - s.cam.cz) * k
     let zoom = lh.render.default_zoom(s.view_w, s.view_h)

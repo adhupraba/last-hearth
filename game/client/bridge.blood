@@ -1,0 +1,83 @@
+namespace lh.client
+
+// Framed host-bridge queue (same wire format as game/webprobe/bridge.blood):
+// frame = [kind: u8][len: u32 LE][payload: len bytes].
+
+pub struct BridgeQueue {
+    pub bytes: Vec<u8> = []
+    pub pos: u64 = 0u64
+}
+
+pub fn BridgeQueue.push_frame(mut q: BridgeQueue, kind: u8, payload: [u8]) -> bool {
+    let n = payload.len()
+    if n > 4294967295u64 { return false }
+    q.bytes.push_byte(kind)
+    q.bytes.push_u32_le(n.to_u32())
+    for i in 0..n { q.bytes.push_byte(payload[i]) }
+    true
+}
+
+pub fn BridgeQueue.next_frame_len(q: BridgeQueue) -> u64 {
+    let total = q.bytes.len()
+    let pos = q.pos
+    if pos >= total || total - pos < 5u64 { return 0u64 }
+    let len = q.bytes[pos + 1u64].to_u64()
+        | (q.bytes[pos + 2u64].to_u64() << 8u64)
+        | (q.bytes[pos + 3u64].to_u64() << 16u64)
+        | (q.bytes[pos + 4u64].to_u64() << 24u64)
+    let frame_len = 5u64 + len
+    if pos + frame_len > total { return 0u64 }
+    frame_len
+}
+
+pub fn BridgeQueue.take_frame(mut q: BridgeQueue, mut dst: [u8]) -> u32 {
+    let total = q.bytes.len()
+    if q.pos >= total {
+        q.bytes.clear()
+        q.pos = 0u64
+        return 0u32
+    }
+    let frame_len = q.next_frame_len()
+    if frame_len == 0u64 || dst.len() < frame_len { return 0u32 }
+    let pos = q.pos
+    for i in 0..frame_len { dst[i] = q.bytes[pos + i] }
+    q.pos = pos + frame_len
+    if q.pos >= q.bytes.len() {
+        q.bytes.clear()
+        q.pos = 0u64
+    }
+    frame_len.to_u32()
+}
+
+pub fn BridgeQueue.skip_frame(mut q: BridgeQueue) -> bool {
+    let frame_len = q.next_frame_len()
+    if frame_len == 0u64 { return false }
+    q.pos += frame_len
+    if q.pos >= q.bytes.len() {
+        q.bytes.clear()
+        q.pos = 0u64
+    }
+    true
+}
+
+pub fn BridgeQueue.peek_kind(q: BridgeQueue) -> u8 {
+    if q.next_frame_len() == 0u64 { 0u8 } else { q.bytes[q.pos] }
+}
+
+pub fn BridgeQueue.is_empty(q: BridgeQueue) -> bool {
+    q.pos >= q.bytes.len()
+}
+
+test "client bridge frames round-trip" {
+    let q = BridgeQueue {}
+    assert q.push_frame(2u8, std.bytes.of_str("{\"key\":\"a\"}"))
+    assert q.push_frame(3u8, std.bytes.of_str("{}"))
+    assert !q.is_empty()
+    let buf: [u8; 64] = [0u8; 64]
+    let n = q.take_frame(mut buf)
+    assert n == 5u32 + 13u32
+    assert buf[0u64] == 2u8
+    assert q.take_frame(mut buf) == 7u32
+    assert q.take_frame(mut buf) == 0u32
+    assert q.is_empty()
+}

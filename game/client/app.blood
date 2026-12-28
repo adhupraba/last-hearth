@@ -58,6 +58,7 @@ pub enum Msg {
     ToggleCards
     PickCard(u8)
     // game
+    Boot
     Tick(u64)
     PointerMove(f32, f32, f32, f32)
     PointerDown(f32, f32, f32, f32)
@@ -138,6 +139,12 @@ pub struct App {
     pub night_start_scrap: u32 = 0,
     pub pre_night_save: str = "",
     pub fps_value: f32 = 0.0,
+    // web host bridge + tick ownership
+    pub web_mode: bool = false,
+    pub outbox: BridgeQueue = BridgeQueue {},
+    pub inbox: BridgeQueue = BridgeQueue {},
+    pub now_hint: u64 = 0,
+    pub tick_running: bool = false,
 }
 
 fn decode_save_or(text: str) -> (lh.core.RunSave, bool) {
@@ -219,6 +226,7 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
 
 /// Global window shortcuts. Handlers check the current screen before acting.
 fn bind_hotkeys(s: App, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Char { ch: 126u32 }, ui.Mods {}, Msg.Boot)
     v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Hotkey(HK_PAUSE))
     if s.screen == SCREEN_GAME {
         v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods {}, Msg.Hotkey(HK_ABILITY))
@@ -352,7 +360,26 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> ne
             s.screen = SCREEN_BRIEFING
         }
         Msg.StartNight => { start_night(mut s, mut cmds) }
-        Msg.Tick(now_ns) => { game_tick(mut s, now_ns, mut cmds) }
+        Msg.Boot => {
+            if s.web_mode {
+                process_inbox(mut s)
+                if !s.tick_running {
+                    s.tick_running = true
+                    cmds.after(std.time.millis(60), Msg.Tick(0u64))
+                }
+            }
+        }
+        Msg.Tick(now_ns) => {
+            s.tick_running = false
+            if s.web_mode { process_inbox(mut s) }
+            if s.screen == SCREEN_GAME && s.has_sim {
+                game_tick(mut s, now_ns, mut cmds)
+            }
+            if !s.tick_running && s.web_mode {
+                s.tick_running = true
+                cmds.after(std.time.millis(200), Msg.Tick(0u64))
+            }
+        }
         Msg.PointerMove(x, y, w, h) => { game_pointer_move(mut s, x, y, w, h) }
         Msg.PointerDown(x, y, w, h) => { game_pointer_down(mut s, x, y, w, h) }
         Msg.PointerUp => { game_pointer_up(mut s) }
@@ -389,4 +416,75 @@ priv fn cycle_weapon(sv: lh.core.RunSave, cur: u64, dir: i32, want_melee: bool) 
         if is_melee == want_melee { return v.to_u64() }
     }
     cur
+}
+
+// ---------------------------------------------------------------- web bridge payload helpers
+
+fn push_bridge_json(mut app: App, kind: u8, json: str) {
+    let bytes = std.bytes.of_str(json)
+    let _ = app.outbox.push_frame(kind, bytes.view_of())
+}
+
+pub fn push_store_put(mut app: App, key: str, value: str) {
+    let json = std.json.encode(StorePutReq { key: key.clone(), value: value.clone() })
+    push_bridge_json(mut app, 2u8, json)
+}
+
+pub fn push_store_get(mut app: App, id: str, key: str) {
+    let json = std.json.encode(StoreGetReq { id: id.clone(), key: key.clone() })
+    push_bridge_json(mut app, 3u8, json)
+}
+
+@derive(std.Json)
+struct StorePutReq { pub key: str, pub value: str }
+
+@derive(std.Json)
+struct StoreGetReq { pub id: str, pub key: str }
+
+@derive(std.Json)
+struct StoreReply { pub id: str = "", pub key: str = "", pub value: str = "" }
+
+/// Drain inbound bridge frames: currently store replies (kind 2). Unknown kinds are skipped.
+pub fn process_inbox(mut app: App) {
+    if app.inbox.is_empty() { return }
+    let buf: [u8; 65536] = [0u8; 65536]
+    let guard = 0u32
+    while guard < 32u32 {
+        guard += 1u32
+        let frame_len = app.inbox.next_frame_len()
+        if frame_len == 0u64 { break }
+        if frame_len > 65536u64 {
+            let _ = app.inbox.skip_frame()
+            continue
+        }
+        let n = app.inbox.take_frame(mut buf).to_u64()
+        if n < 5u64 { break }
+        let kind = buf[0u64]
+        if kind == 2u8 {
+            let payload = buf[5u64..n]
+            let text = try { std.text.from_utf8_slice(payload)? } catch { _ => continue }
+            let msg = try { std.json.decode<StoreReply>(text)? } catch { _ => continue }
+            if msg.id == "save" && msg.value.len() > 0u64 {
+                let (sv, ok) = decode_save_or(msg.value)
+                if ok {
+                    app.save = sv
+                    app.has_save = true
+                    app.difficulty_pick = app.save.difficulty
+                    app.night_pick = if app.save.campaign_night > 12u8 { 12u8 } else { app.save.campaign_night }
+                }
+            } else if msg.id == "settings" && msg.value.len() > 0u64 {
+                app.settings = parse_settings(msg.value) ?? app.settings
+            }
+        }
+    }
+}
+
+test "store bridge frames encode and decode" {
+    let app = App { web_mode: true }
+    push_store_put(mut app, "k", "v")
+    assert app.outbox.peek_kind() == 2u8
+    let bytes = std.bytes.of_str("{\"id\":\"settings\",\"key\":\"k\",\"value\":\"{\\\"sfx\\\":33}\"}")
+    assert app.inbox.push_frame(2u8, bytes.view_of())
+    process_inbox(mut app)
+    assert app.settings.sfx == 33u8
 }

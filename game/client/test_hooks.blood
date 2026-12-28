@@ -1,0 +1,108 @@
+namespace lh.client
+
+// Read-only test/playtest hook: serializes a compact view of the client state for the automated
+// browser playtest (`window.__lh.gameState()`). Queries state only; never mutates game results.
+
+fn screen_name(sc: u8) -> str {
+    if sc == SCREEN_TITLE { return "title" }
+    if sc == SCREEN_CREATE { return "create" }
+    if sc == SCREEN_CAMPAIGN { return "campaign" }
+    if sc == SCREEN_BRIEFING { return "briefing" }
+    if sc == SCREEN_GAME { return "game" }
+    if sc == SCREEN_DAWN { return "dawn" }
+    if sc == SCREEN_DEFEAT { return "defeat" }
+    if sc == SCREEN_HOWTO { return "howto" }
+    if sc == SCREEN_SETTINGS { return "settings" }
+    "lobby"
+}
+
+fn phase_name(p: u8) -> str {
+    if p == lh.core.PHASE_DAY { return "day" }
+    if p == lh.core.PHASE_NIGHT { return "night" }
+    if p == lh.core.PHASE_DAWN { return "dawn" }
+    "defeat"
+}
+
+fn json_bool(b: bool) -> str {
+    if b { return "true" }
+    "false"
+}
+
+fn f2(x: f32) -> str {
+    let t = (x * 10.0 + 0.5).to_i32()
+    let w = t / 10
+    let d = t % 10
+    "$w.$d"
+}
+
+pub fn test_state_json(s: App) -> str {
+    let j = "{\"screen\":\"${screen_name(s.screen)}\",\"has_sim\":${json_bool(s.has_sim)},\"has_save\":${json_bool(s.has_save)}"
+    j.push(",\"view_w\":${s.view_w.to_u32()},\"view_h\":${s.view_h.to_u32()}")
+    if s.has_save {
+        let sv = s.save
+        j.push(",\"campaign_night\":${sv.campaign_night},\"scrap_bank\":${sv.scrap_bank},\"night_pick\":${s.night_pick},\"endless\":${json_bool(sv.endless_unlocked)},\"has_pending\":${json_bool(sv.members.len() > 0u64 && sv.members[0].pending_picks > 0u8)}")
+        if sv.members.len() > 0u64 {
+            j.push(",\"level\":${sv.members[0].level},\"pending_picks\":${sv.members[0].pending_picks},\"class_id\":${sv.members[0].class_id},\"cards\":${sv.members[0].cards.len()}")
+        }
+        j.push(",\"armory\":${sv.armory.len()}")
+    }
+    j.push(",\"offers\":[${s.offers[0]},${s.offers[1]},${s.offers[2]}]")
+    j.push(",\"dawn_night\":${s.dawn_night},\"dawn_kills\":${s.dawn_kills},\"defeat_reason\":${s.defeat_reason}")
+    j.push(",\"build_open\":${json_bool(s.build_open)},\"paused\":${json_bool(s.paused)},\"fps\":${s.fps_value.to_u32()}")
+    if s.has_sim {
+        let sim = s.sim
+        j.push(",\"phase\":\"${phase_name(sim.phase)}\",\"outcome\":${sim.outcome},\"night\":${sim.night},\"tick\":${sim.tick}")
+        j.push(",\"scrap\":${sim.scrap},\"hearth_hp\":${sim.hearth_hp},\"hearth_max\":${sim.hearth_max},\"kills\":${sim.kills}")
+        j.push(",\"wave\":${sim.wave.wave},\"wave_state\":${sim.wave.state},\"boss\":${json_bool(sim.boss_alive)},\"day_left\":${sim.day_ticks_left}")
+        let p = sim.players[0]
+        let pr = lh.render.project(s.cam, p.x, 0.8, p.z)
+        j.push(",\"player\":{\"x\":${f2(p.x)},\"y\":${f2(p.z)},\"hp\":${p.hp},\"max_hp\":${p.max_hp},\"ammo\":${p.ammo},\"downed\":${json_bool(p.downed)},\"alive\":${json_bool(p.alive)},\"ready\":${json_bool(p.ready)},\"medkits\":${p.medkits},\"sx\":${f2(pr.x)},\"sy\":${f2(pr.y)}}")
+        // zombies (with screen positions for the playtest cursor)
+        j.push(",\"zombies\":[")
+        let first = true
+        for i in 0..sim.zombies.len() {
+            let z = sim.zombies[i]
+            let sp = lh.render.project(s.cam, z.x, 0.7, z.z)
+            if !first { j.push(",") }
+            first = false
+            j.push("{\"id\":${z.id},\"kind\":${z.kind},\"x\":${f2(z.x)},\"y\":${f2(z.z)},\"hp\":${z.hp},\"boss\":${json_bool(z.boss)},\"straggler\":${json_bool(z.straggler)},\"sx\":${f2(sp.x)},\"sy\":${f2(sp.y)}}")
+        }
+        j.push("]")
+        // crates
+        j.push(",\"crates\":[")
+        for i in 0..sim.crates.len() {
+            let c = sim.crates[i]
+            let sp = lh.render.project(s.cam, c.x, 0.3, c.z)
+            if i > 0u64 { j.push(",") }
+            j.push("{\"id\":${c.id},\"x\":${f2(c.x)},\"y\":${f2(c.z)},\"opened\":${json_bool(c.opened)},\"sx\":${f2(sp.x)},\"sy\":${f2(sp.y)}}")
+        }
+        j.push("]")
+        // pads (occupied + structure kind)
+        j.push(",\"pads\":[")
+        for i in 0..14u64 {
+            let occupied = sim.pad_used[i] != 0u8
+            let px = sim.pad_x[i]
+            let pz = sim.pad_z[i]
+            let sp = lh.render.project(s.cam, px, 0.15, pz)
+            if i > 0u64 { j.push(",") }
+            j.push("{\"i\":$i,\"occupied\":${json_bool(occupied)},\"x\":${f2(px)},\"y\":${f2(pz)},\"sx\":${f2(sp.x)},\"sy\":${f2(sp.y)}}")
+        }
+        j.push("]")
+        j.push(",\"structures\":${sim.structures.len()},\"power_cap\":${sim.power_cap},\"power_used\":${sim.power_used}")
+    }
+    j.push("}")
+    j
+}
+
+@export("lh_test_state")
+pub fn lh_test_state(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let json = test_state_json(s.app)
+    let bytes = std.bytes.of_str(json)
+    let n = bytes.len()
+    if n > out.len() { return n.to_u32() }
+    let view = bytes.view_of()
+    for i in 0..n { out[i] = view[i] }
+    n.to_u32()
+}
