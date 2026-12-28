@@ -1,0 +1,70 @@
+namespace lh.core
+
+priv fn stress_bot(s: Sim) -> [Input; 4] {
+    let inp = tk_inputs()
+    for i in 0..4u64 {
+        let pi = s.players[i]
+        if !pi.active || !pi.alive || pi.downed { continue }
+        let best = -1i64
+        let bd = 1.0e18
+        for zi in 0..s.zombies.len() {
+            let z = s.zombies[zi]
+            if z.hp <= 0 { continue }
+            let dx = z.x - pi.x
+            let dz = z.z - pi.z
+            let d2 = dx * dx + dz * dz
+            if d2 < bd { bd = d2; best = zi.to_i64() }
+        }
+        if best >= 0 {
+            let z = s.zombies[best.to_u64()]
+            inp[i].aim_x = z.x
+            inp[i].aim_z = z.z
+            inp[i].fire = true
+            inp[i].fire_target = z.id
+            inp[i].ability = true
+        }
+    }
+    inp
+}
+
+test "stress night twelve with boss and specials for invariants" {
+    let p = tk_zero_crit(tk_setup(CLASS_RANGER, W_RIFLE, W_CROWBAR))
+    let s = new_night(2u8, 12u8, DIFF_WARDEN, M_NONE, 5150u64, [p, p, p, p], 4u8, 0u32)
+    let ready = tk_inputs()
+    for i in 0..4u64 { ready[i].ready = true }
+    step(mut s, ready)
+    let ticks = 0u32
+    while s.phase == PHASE_NIGHT && ticks < 8000u32 {
+        step(mut s, stress_bot(s))
+        ticks += 1u32
+    }
+    assert s.phase == PHASE_DAWN || s.phase == PHASE_DEFEAT
+    for i in 0..s.zombies.len() {
+        let z = s.zombies[i]
+        assert std.f32.is_finite(z.x) && std.f32.is_finite(z.z)
+        assert z.hp > 0 && z.hp <= z.max_hp
+    }
+    assert s.scrap >= 0u32
+    let _ = ticks
+}
+
+test "stress night nine blood moon fog with all classes" {
+    let p0 = tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)
+    let p1 = tk_setup(CLASS_RANGER, W_RIFLE, W_CROWBAR)
+    let p2 = tk_setup(CLASS_ENGINEER, W_SMG, W_WRENCH)
+    let p3 = tk_setup(CLASS_MEDIC, W_SMG, W_CROWBAR)
+    let s = new_night(2u8, 9u8, DIFF_NIGHTMARE, M_BLOOD_MOON, 6161u64, [p0, p1, p2, p3], 4u8, 80u32)
+    let ready = tk_inputs()
+    for i in 0..4u64 { ready[i].ready = true }
+    step(mut s, ready)
+    let ticks = 0u32
+    while s.phase == PHASE_NIGHT && ticks < 8000u32 {
+        step(mut s, stress_bot(s))
+        ticks += 1u32
+    }
+    assert s.phase == PHASE_DAWN || s.phase == PHASE_DEFEAT
+    assert s.hearth_hp >= 0 && s.hearth_hp <= s.hearth_max
+    for i in 0..s.structures.len() {
+        assert s.structures[i].hp > 0 && s.structures[i].hp <= s.structures[i].max_hp
+    }
+}
