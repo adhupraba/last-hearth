@@ -52,6 +52,10 @@ pub fn start_night(mut s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
     let setup = lh.core.make_setup(s.save, 0u64)
     let party: [lh.core.PlayerSetup; 4] = [setup, lh.core.PlayerSetup {}, lh.core.PlayerSetup {}, lh.core.PlayerSetup {}]
     let sim = lh.core.new_night(map_id, night, s.save.difficulty, modifier, seed, party, 1u8, s.save.scrap_bank)
+    let bases = lh.core.available_bases(s.save)
+    lh.core.set_available_bases(mut sim, bases.view_of())
+    let hx = sim.hearth_x
+    let hz = sim.hearth_z
     s.sim = sim
     s.has_sim = true
     s.night_xp = 0u32
@@ -62,7 +66,7 @@ pub fn start_night(mut s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
         s.terrain_map = map_id
     }
     s.fx = lh.render.FxState {}
-    s.cam = lh.render.Camera { cx: sim.hearth_x, cz: sim.hearth_z, zoom: lh.render.default_zoom(s.view_w, s.view_h), vw: s.view_w, vh: s.view_h }
+    s.cam = lh.render.Camera { cx: hx, cz: hz, zoom: lh.render.default_zoom(s.view_w, s.view_h), vw: s.view_w, vh: s.view_h }
     s.pointer_down = false
     s.fire_hold = false
     s.walk_hold = false
@@ -80,8 +84,8 @@ pub fn start_night(mut s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
     s.e_build_pad = lh.core.NO_PAD
     s.cursor_sx = s.view_w * 0.5
     s.cursor_sy = s.view_h * 0.5
-    s.cursor_wx = sim.hearth_x
-    s.cursor_wz = sim.hearth_z
+    s.cursor_wx = hx
+    s.cursor_wz = hz
     s.screen = SCREEN_GAME
     s.acc_ns = 0u64
     s.last_now_ns = game_now(s)
@@ -91,7 +95,7 @@ pub fn start_night(mut s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
     }
 }
 
-pub fn game_tick(mut s: App, now_hint: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
+pub fn game_tick(mut s: App, now_hint: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, std.sys.Env } {
     if s.screen != SCREEN_GAME || !s.has_sim { return }
     let now = game_now(s)
     if s.last_now_ns == 0u64 || now <= s.last_now_ns {
@@ -167,7 +171,7 @@ fn update_camera(mut s: App, dt_s: f32) {
     s.cam.vh = s.view_h
 }
 
-fn sim_step(mut s: App) {
+fn sim_step(mut s: App) needs { std.sys.Fs, std.sys.Env } {
     if !s.has_sim { return }
     if s.sim.phase == lh.core.PHASE_DAWN || s.sim.phase == lh.core.PHASE_DEFEAT { return }
     s.cam.vw = s.view_w
@@ -473,7 +477,7 @@ pub fn draw_game_screen(s: App, mut v: ui.View<Msg>) {
             draw_pause_overlay(s, mut v)
         }
     }
-    v.on_input(|move e| world_input_reply(move e))
+    v.on_input(|move e| world_input_reply(e))
 }
 
 fn fmt_clock(total_s: u32) -> str {
@@ -683,7 +687,7 @@ fn draw_player_card(s: App, mut v: ui.View<Msg>) {
             if wd.kind == lh.core.WKIND_MELEE {
                 v.text("pc_w_ammo", "melee", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_MONO))
             } else if p.reload_t > 0.0 {
-                v.text("pc_w_ammo", "RELOADING ${p.reload_t.to_f32()}", st_text(mut v, C_CRIMSON, 12.0, ui.FACE_MONO))
+                v.text("pc_w_ammo", "RELOADING ${p.reload_t}", st_text(mut v, C_CRIMSON, 12.0, ui.FACE_MONO))
             } else {
                 v.text("pc_w_ammo", "${p.ammo}/${p.gun_st.mag}", st_text(mut v, C_BONE, 13.0, ui.FACE_MONO))
             }
@@ -699,7 +703,7 @@ fn draw_pause_overlay(s: App, mut v: ui.View<Msg>) {
         v.col("pause_panel", ui.Box { w: .Fixed(420.0), style: st_panel(mut v), gap: 12.0, pad: ui.Insets.all(24.0) }) { mut v =>
             v.text("pause_title", "PAUSED", st_text(mut v, C_BONE, 28.0, ui.FACE_BOLD))
             v.text("pause_note", "The dead will wait. They are patient.", st_text(mut v, C_BONE_DIM, 13.0, ui.FACE_REGULAR))
-            v.hline("pause_line", C_LINE)
+            hline(mut v, "pause_line", C_LINE)
             v.button_styled("pause_resume", "Resume", st_btn_primary(mut v), Msg.Resume)
             v.button_styled("pause_settings", "Settings", st_btn_secondary(mut v), Msg.GoSettings)
             v.button_styled("pause_abandon", "Abandon Night", st_btn_danger(mut v), Msg.AbandonNight)
