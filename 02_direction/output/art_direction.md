@@ -1,5 +1,19 @@
 # Art Direction — "Ember Diorama"
 
+> **v1.2 renderer pivot (browser build) — pre-rendered 3D sprites (Diablo pipeline).**
+> The browser client renders the world with a **software 3D model baker** (`web/models.js`):
+> every object is a real 3D mesh built from primitives (ellipsoids, tapered limbs, subdivided
+> boxes, gabled roof prisms) and rasterised with key + fill + bounce lighting and 2x
+> supersampling into anti-aliased sprite sheets (8 compass directions for units; 2-frame lunge
+> cycle for zombies/bosses; single lit bake for static props/structures). `web/world.js`
+> composites the 3D-lit sprites over procedural ground textures with soft shadows, rotated
+> autogun barrel, animated Hearth fire, additive lights, moonlit night grade, fog and vignette.
+> The sprite list covers 4 Warden classes (gun / melee / downed), 4 zombie kinds + 3 bosses,
+> 6 structures + the Hearth, crates, 3 houses, 2 trees, 2 cars, 3 containers, 2 tents, lamp pole
+> and wall, plus rotated car/container footprints. Blood's `ui` triangle layer stays on top for
+> HUD/menus and vector FX (tracers, particles, slashes, rings, HP bars). The flat-triangle
+> `build_frame` renderer remains only as the native-window fallback.
+
 A paper-cut diorama of the end of the world, lit by one warm fire. Low-poly, flat-shaded,
 high-contrast silhouettes. Everything in the world is drawn as vector triangles by Blood; the
 UI is dark glass with amber edges.

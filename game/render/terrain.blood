@@ -35,6 +35,8 @@ pub struct PropInst {
     pub blocking: bool = false
     /// Trees and poles sort by centre depth; boxes sort by their nearest footprint corner.
     pub round: bool = false
+    pub h: f32 = 0.0
+    pub variant: u8 = 0
 }
 
 @derive(Copy)
@@ -349,6 +351,8 @@ pub fn build_terrain(map: lh.core.MapDef) -> TerrainCache {
             kind: p.kind,
             blocking: lh.core.prop_blocks(p.kind),
             round,
+            h: p.h,
+            variant: p.variant,
         })
     }
     mut_t

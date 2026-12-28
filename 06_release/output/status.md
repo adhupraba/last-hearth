@@ -71,9 +71,13 @@ _Last updated: 2026-12-28 · solo game playable in the browser; co-op in final i
 - **Native audio** is silent; browser audio is live.
 - **Native window** not verifiable here (missing wgpu-native/XKB dev packages; no sudo). The
   binary builds; macOS/Windows are source-compatible only (untested).
-- **Renderer**: browser runs the Canvas 2D fallback (headless Chrome has no WebGPU adapter);
-  WebGPU path is unpatched upstream for triangles. Canvas 2D handles the tested scenes;
-  peak-frame (≈6k tris) performance in the browser has not been measured yet.
+- **Renderer**: the browser now uses a **pre-rendered 3D sprite pipeline** (`web/models.js` +
+  `web/world.js` + `lh.render.build_world_ops`): software-baked 3D meshes (8-direction lit
+  sprites for units, 3D structures/props) composited over procedural ground textures, with soft
+  shadows, rotated autogun barrel, animated Hearth fire, dynamic lights, moonlit night grade,
+  fog and vignette; Blood's `ui` layer draws HUD/menus + vector FX via `build_overlay`. Native
+  window builds keep the vector-triangle renderer (`build_frame`). Headless Chrome (software
+  canvas) measured ~53–60 fps in night 1; WebGPU remains unproven (upstream lacks a triangle pass).
 - **Audio payload** is 9.52 MB (vs 3.5 MB target): 123 s of music at 32 kHz mono 16-bit is
   7.87 MB; acceptable for local/browser, consider trimming loop lengths or compressing later.
 - **Android/iOS** are designed for (`ui.android` / `ui.ios`, touch controls) but not built —

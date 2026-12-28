@@ -166,6 +166,21 @@ pub fn lh_outbox_take(handle: u64, mut out: [u8]) -> u32 {
     s.app.outbox.take_frame(mut out)
 }
 
+/// Painted-world ops JSON for the JS world renderer: returns the byte length written, 0 when
+/// empty, or a length greater than `out.len()` when the caller must retry with a bigger buffer.
+@export("lh_world_ops")
+pub fn lh_world_ops(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let bytes = std.bytes.of_str(s.app.world_ops)
+    let n = bytes.len()
+    if n == 0u64 { return 0u32 }
+    if n > out.len() { return n.to_u32() }
+    let view = bytes.view_of()
+    for i in 0..n { out[i] = view[i] }
+    n.to_u32()
+}
+
 @export("lh_inbox_push")
 pub fn lh_inbox_push(handle: u64, kind: u32, data: [u8]) -> u32 {
     let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }

@@ -28,11 +28,11 @@ fn title_input_reply(e: ui.InputEvent) -> ui.Reply<Msg> {
 }
 
 pub fn draw_title(s: App, mut v: ui.View<Msg>) {
-    let bg = st_root(mut v)
-    let scrim = v.style(ui.Style { bg: .Some(cola(C_INK, 0.50)) })
+    let bg = if s.web_mode { v.style(ui.Style {}) } else { st_root(mut v) }
+    let scrim = v.style(ui.Style { bg: .Some(cola(C_INK, 0.40)) })
     v.stack("title_stack", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
         v.col("title_world", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            if s.title_ready {
+            if s.title_ready && !s.web_mode {
                 let t = s.title_t
                 let w = s.view_w
                 let h = s.view_h

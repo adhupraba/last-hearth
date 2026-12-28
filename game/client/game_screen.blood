@@ -130,6 +130,7 @@ pub fn start_night(mut s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
     s.cursor_wz = hz
     sfx_play(mut s, lh.audio.SFX_UI_CONFIRM, 0.7)
     s.title_ready = false
+    s.world_ops = ""
     s.screen = SCREEN_GAME
     s.acc_ns = 0u64
     s.last_now_ns = game_now(s)
@@ -173,6 +174,9 @@ pub fn game_tick(mut s: App, now_hint: u64, mut cmds: ui.Cmds<Msg>) needs { std.
         }
     }
     audio_music_tick(mut s, dt_s)
+    if s.web_mode && s.screen == SCREEN_GAME && s.has_sim {
+        s.world_ops = lh.render.build_world_ops(s.sim, cam_visual(s), s.fx, s.terrain, 0u8)
+    }
     if s.screen == SCREEN_GAME {
         s.tick_running = true
         cmds.after(std.time.millis(15), Msg.Tick(0u64))
@@ -324,6 +328,7 @@ fn finish_dawn(mut s: App) needs { std.sys.Fs, std.sys.Env } {
     }
     s.offer_member = 0u64
     refresh_offers(mut s)
+    s.world_ops = ""
     s.screen = SCREEN_DAWN
     audio_play_dawn(mut s)
     persist_save_native(mut s)
@@ -340,6 +345,7 @@ fn finish_defeat(mut s: App) {
     s.defeat_night = s.night_pick
     let (sv, ok) = decode_save_or(s.pre_night_save)
     if ok { s.save = sv }
+    s.world_ops = ""
     s.screen = SCREEN_DEFEAT
     audio_play_defeat(mut s)
 }
@@ -494,22 +500,32 @@ pub fn game_abandon(mut s: App) {
 
 // ---------------------------------------------------------------- drawing
 
+fn cam_visual(s: App) -> lh.render.Camera {
+    let cam = s.cam
+    cam.vw = s.view_w
+    cam.vh = s.view_h
+    if cam.zoom <= 0.0 { cam.zoom = lh.render.default_zoom(s.view_w, s.view_h) }
+    if s.settings.shake && !s.paused {
+        let sh = lh.render.fx_shake_at(s.fx, cam.zoom)
+        cam.cx += sh.x / cam.zoom
+        cam.cz += sh.y / cam.zoom
+    }
+    cam
+}
+
 pub fn draw_game_screen(s: App, mut v: ui.View<Msg>) {
-    let bg = v.style(ui.Style { bg: .Some(col(0x05070A)) })
+    let bg = if s.web_mode { v.style(ui.Style {}) } else { v.style(ui.Style { bg: .Some(col(0x05070A)) }) }
     v.stack("game_root", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
         v.col("world", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if s.has_sim {
-                let cam = s.cam
-                cam.vw = s.view_w
-                cam.vh = s.view_h
-                if cam.zoom <= 0.0 { cam.zoom = lh.render.default_zoom(s.view_w, s.view_h) }
-                if s.settings.shake && !s.paused {
-                    let sh = lh.render.fx_shake(s.fx)
-                    cam.cx += sh.x / cam.zoom
-                    cam.cz += sh.y / cam.zoom
-                }
+                let cam = cam_visual(s)
                 let frame = lh.render.Frame {}
-                lh.render.build_frame(mut frame, s.sim, cam, s.fx, s.terrain, 0u8)
+                if s.web_mode {
+                    // Painted world lives on the JS canvas below; the UI triangle layer keeps FX.
+                    lh.render.build_overlay(mut frame, s.sim, cam, s.fx, s.terrain, 0u8)
+                } else {
+                    lh.render.build_frame(mut frame, s.sim, cam, s.fx, s.terrain, 0u8)
+                }
                 let insts = mesh_insts(frame)
                 v.tris(insts.view_of())
             }

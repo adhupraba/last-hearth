@@ -157,3 +157,40 @@ pub fn mesh_to_ui(frame: Frame) -> Vec<ui.engine.TriInst>
 - Frame loop: self-scheduled `Tick` message every 16 ms (`cmds.after(std.time.millis(16), .Tick)`)
   drives fixed-step sim + fx + redraw. On wasm the `ui.web` host sleeps until the `after`
   deadline (`wakeup.at`), so idle menu screens cost nothing.
+
+## 9. Pre-rendered 3D sprite renderer (browser, v1.2)
+
+The flat-triangle world (`build_frame`) is kept for native builds and tests. The browser client
+uses a Diablo-style pre-rendered 3D pipeline instead:
+
+- **`game/render/world_ops.blood`** — `build_world_ops(sim, cam, fx, terrain, local_player) -> str`
+  emits one compact JSON op list per tick: camera (`zoom/cx/cz/vw/vh` in hundredths), darkness,
+  fog flag, ground rects (`base`/`lot`/`road`/`dash`), empty pads (with `near` flag), lights
+  (hearth + poles + flame vent/shock coil/generator/med bay + crate beacons), and depth-sorted
+  sprite anchors: props by kind/variant (rotated `car?r`/`cont?r` keys when `hw < hd`),
+  structures (`ax/az` aim, overclock, flash, hp), crates (`kd/op/ot`), zombies (`zk/bk/var`,
+  facing vector `fx/fz`, elite/enraged/flash/attack), players (`cls`, facing `fx/fz`, flash,
+  ability, alpha), and the Hearth on top. Positions/sizes in cm; alphas in per-mille.
+- **`build_overlay`** builds the smaller `Frame` that stays on the `ui` triangle layer:
+  acid pools, blood/scorch decals, player pulse rings, hearth-hit ring, vector FX and HP bars.
+- **`web/models.js`** — a small software 3D pipeline. `Mesh` (boxes with subdivided faces,
+  ellipsoids, tapered limbs, gabled roof prisms) → `bake()` projects triangles with the same
+  camera constants as `camera.blood` (`YAW 0.4695/0.8829`, `PITCH 0.8192/0.5736`), shades with
+  key/fill/bounce directional lights, painter-sorts by depth and rasterises at 2x supersampling,
+  downsampled to 24 px/m. `bakeUnit()` builds shared-anchor 8-direction frames (plus white/red
+  silhouettes for hit flash and elite/enraged halos). Atlas: 4 Warden classes × (gun, melee,
+  downed), 4 zombie kinds × 2 frames, 3 bosses × 2 frames, barricade, autogun base/barrel,
+  flame vent, shock coil, generator, med bay, Hearth, crate/open, 3 houses, 2 trees, 2 cars,
+  3 containers (+ rotated), 2 tents, lamp pole, wall. Boot bake ≈ 0.7 s in headless Chrome.
+- **`web/world.js`** (`WorldView`) composites each frame: cached per-map ground texture
+  (24 px/m, 16 m margin, affine-mapped), dashed pad rings, soft shadows, painter-sorted sprites
+  (8-dir units with facing `atan2(fz, fx)`, attack frame, red elite halo, white flash, night
+  self-illumination lift; 2D-rotated 3D-baked autogun barrel around the baked pivot; crate
+  markers; animated gradient Hearth fire/sparks), night multiply grade + cool moonlit lift,
+  radial fog, additive flickering lights, vignette.
+- **Transport:** the client builds `App.world_ops` inside `game_tick` / the title tick; JS calls
+  `lh_world_ops(handle, ptr, cap)` on rAF and paints `<canvas id="world">` under the transparent
+  `ui` surface (`web/index.html`). Title and Game screens render a transparent UI root so the
+  world shows through; other menus paint opaque backgrounds.
+- Costs: atlas ~0.7 s once at boot; `world_ops` JSON ≈ 5 KB title / 20–30 KB peak horde parsed
+  per rAF. Headless Chrome (software canvas) measured ~53–60 fps during night 1.

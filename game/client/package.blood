@@ -12,5 +12,5 @@ Package {
         Dep { name: "motion", source: .Blood },
         Dep { name: "ui.web", source: .Blood },
     ]
-    ffi: Ffi { symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*", "lh_outbox_take", "lh_inbox_push", "lh_test_state"] }
+    ffi: Ffi { symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*", "lh_outbox_take", "lh_inbox_push", "lh_test_state", "lh_world_ops"] }
 }

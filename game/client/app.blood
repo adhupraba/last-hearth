@@ -155,6 +155,8 @@ pub struct App {
     // title diorama
     pub title_t: f32 = 0.0,
     pub title_ready: bool = false,
+    // painted-world ops (browser renderer, JSON built by lh.render.build_world_ops)
+    pub world_ops: str = "",
 }
 
 fn decode_save_or(text: str) -> (lh.core.RunSave, bool) {
@@ -227,7 +229,10 @@ pub fn next_member_with_picks(sv: lh.core.RunSave) -> u64 {
 }
 
 pub fn draw(s: App, mut v: ui.View<Msg>) {
-    let root = st_root(mut v)
+    // In the browser the painted world canvas sits below the UI: keep the root transparent on
+    // the Title and Game screens so the world shows through (menus paint their own opaque bg).
+    let see_world = s.web_mode && (s.screen == SCREEN_TITLE || s.screen == SCREEN_GAME)
+    let root = if see_world { v.style(ui.Style {}) } else { st_root(mut v) }
     v.col("root", ui.Box { w: .Fill, h: .Fill, style: root, align: .Center, justify: .Center }) { mut v =>
         bind_hotkeys(s, mut v)
         if s.screen == SCREEN_TITLE { draw_title(s, mut v) }
@@ -419,6 +424,21 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> ne
                     s.title_t += dt_s
                     s.sim.tick += 1u32
                     lh.render.fx_step(mut s.fx, dt_s, s.sim)
+                    if s.web_mode {
+                        let t = s.title_t
+                        let w = s.view_w
+                        let h = s.view_h
+                        let cam = lh.render.Camera {
+                            cx: 28.0 + std.f32.sin(t * 0.06) * 5.5,
+                            cz: 21.0 + std.f32.cos(t * 0.045) * 2.4,
+                            zoom: lh.render.default_zoom(w, h) * 1.12,
+                            vw: w,
+                            vh: h,
+                        }
+                        s.world_ops = lh.render.build_world_ops(s.sim, cam, s.fx, s.terrain, 0u8)
+                    }
+                } else if s.web_mode {
+                    s.world_ops = ""
                 }
                 audio_menu_tick(mut s)
                 if s.screen == SCREEN_TITLE && !s.tick_running {

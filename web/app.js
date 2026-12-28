@@ -2,6 +2,7 @@
 // Boots the patched stock ui.web host against last-hearth.wasm, then runs the
 // polling bridge described in 03_engineering/output/netcode.md §5.
 import { start } from './vendor/blood-ui/host.js'
+import { buildWorld } from './world.js'
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8')
@@ -29,6 +30,11 @@ const state = {
   storeLog: [],
   audioLog: [],
   lastInbox: null,
+  world: null,
+  wPtr: 0,
+  wCap: 0,
+  worldFrames: 0,
+  worldErrors: 0,
 }
 
 const logCap = (arr, item, cap = 200) => {
@@ -335,10 +341,48 @@ function drainOutbox() {
   return taken
 }
 
+// ---------------------------------------------------------------- painted world (world.js)
+function worldOpsText() {
+  const e = state.exports
+  if (!e || !state.handle || typeof e.lh_world_ops !== 'function') return ''
+  if (!state.wPtr || state.wCap < 65536) {
+    if (state.wPtr) e.blood_free(state.wPtr, state.wCap)
+    state.wCap = 131072
+    state.wPtr = e.blood_alloc(state.wCap, 16) >>> 0
+    if (!state.wPtr) { state.wCap = 0; return '' }
+  }
+  let n = e.lh_world_ops(state.handle, state.wPtr, state.wCap) >>> 0
+  if (n > state.wCap) {
+    e.blood_free(state.wPtr, state.wCap)
+    state.wCap = Math.max(n + 4096, state.wCap * 2)
+    state.wPtr = e.blood_alloc(state.wCap, 16) >>> 0
+    if (!state.wPtr) { state.wCap = 0; return '' }
+    n = e.lh_world_ops(state.handle, state.wPtr, state.wCap) >>> 0
+  }
+  if (!n || n > state.wCap) return ''
+  return decoder.decode(new Uint8Array(e.memory.buffer, state.wPtr, n).slice())
+}
+
+function paintWorld() {
+  if (!state.world) return
+  try {
+    const text = worldOpsText()
+    if (text) {
+      state.world.draw(JSON.parse(text))
+      state.worldFrames++
+    }
+  } catch (err) {
+    state.worldErrors++
+    if (state.worldErrors <= 3) logCap(state.errors, `world: ${err}`)
+  }
+}
+
 // ---------------------------------------------------------------- boot
 async function boot() {
   const surface = document.getElementById('surface')
   if (!surface) throw Error('missing #surface')
+  const worldCanvas = document.getElementById('world')
+  if (worldCanvas) state.world = buildWorld(worldCanvas)
   state.teardown = await start({
     wasmUrl: WASM_URL,
     imports: {},
@@ -365,6 +409,7 @@ async function boot() {
     state.raf = requestAnimationFrame(raf)
     state.frames++
     drainOutbox()
+    paintWorld()
   }
   state.raf = requestAnimationFrame(raf)
 }
@@ -385,6 +430,8 @@ window.__lh = {
   get audioLog() { return state.audioLog },
   get errors() { return state.errors },
   get frames() { return state.frames },
+  get world() { return state.world },
+  get worldStats() { return state.world ? { ...state.world.stats, drawn: state.worldFrames, errors: state.worldErrors } : null },
   gameState() {
     const e = state.exports
     if (!e || !state.handle || typeof e.lh_test_state !== 'function') return null
