@@ -28,15 +28,19 @@ step() {
 step "docs links" python3 -I _tools/links.py
 step "blood check" bash -c 'cd game && blood check'
 step "blood test" bash -c 'cd game && blood test'
-if [ -f _tools/build_web.sh ]; then
-  step "build web wasm" bash _tools/build_web.sh
-fi
+step "build web wasm" bash _tools/build_web.sh
 step "build native client" bash -c 'cd game && blood build lh.client.main -o ../build/last-hearth'
 if [ -f game/server/main.blood ] && ! grep -q "placeholder" game/server/main.blood; then
   step "build server" bash -c 'cd game && blood build lh.server.main -o ../build/last-hearth-server'
 fi
-if [ "$QUICK" -eq 0 ] && [ -f _tools/playtest_web.mjs ]; then
-  step "browser smoke" node _tools/playtest_web.mjs --smoke
+step "browser smoke" node _tools/playtest_web.mjs --flow smoke --shots /tmp/lh-ci/smoke
+if [ "$QUICK" -eq 0 ]; then
+  for flow in title save codex fail night1; do
+    step "browser flow $flow" node _tools/playtest_web.mjs --flow "$flow" --shots "/tmp/lh-ci/$flow"
+  done
+  if [ -f _tools/playtest_coop.mjs ] && [ -x build/last-hearth-server ]; then
+    step "browser flow coop" node _tools/playtest_coop.mjs --shots /tmp/lh-ci/coop
+  fi
 fi
 
 echo ""
