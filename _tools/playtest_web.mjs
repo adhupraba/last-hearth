@@ -441,7 +441,46 @@ async function flowSave() {
   check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors`)
 }
 
-const flows = { smoke: flowSmoke, title: flowTitle, night1: flowNight1, save: flowSave }
+
+async function flowCodex() {
+  await boot()
+  await clickMatch('How to Play'); await sleep(250)
+  await shot('01-howto-controls')
+  await clickMatch('Enemies', { exact: true }); await sleep(250); await shot('02-howto-enemies')
+  await clickMatch('Structures', { exact: true }); await sleep(250); await shot('03-howto-structures')
+  await clickMatch('Surviving', { exact: true }); await sleep(250); await shot('04-howto-surviving')
+  await clickMatch('Controls', { exact: true }); await sleep(200)
+  await clickMatch('Back'); await sleep(200)
+  await clickMatch('Settings'); await sleep(250)
+  await clickMatch('Toggle'); await sleep(120)          // fullscreen is a no-op headless
+  await shot('05-settings')
+  await clickMatch('Back'); await sleep(200)
+  const st = await state()
+  check(st && st.screen === 'title', `back on title (screen=${st && st.screen})`)
+  check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors (${JSON.stringify(consoleErrors.concat(pageErrors)).slice(0, 300)})`)
+}
+
+async function flowFail() {
+  await boot()
+  await clickMatch('Story'); await sleep(220)
+  await clickMatch('Begin the Watch'); await sleep(320)
+  await clickMatch('Enter Night'); await sleep(260)
+  await clickMatch('Start Night'); await sleep(900)
+  let st = await waitState(s => s.screen === 'game' && s.phase === 'day', 5000, 'day begin')
+  // skip the day and stand still: the night takes the Hearth / the Warden
+  await press('r')
+  st = await waitState(s => s.screen === 'defeat', 180000, 'defeat')
+  await shot('01-defeat')
+  check(st.defeat_reason === 0 || st.defeat_reason === 1, `defeat reported a cause (${st.defeat_reason})`)
+  const saved0 = await saveJson()
+  check(saved0 && saved0.campaign_night === 1, 'campaign did not advance on defeat')
+  await clickMatch('Retry Night'); await sleep(350)
+  st = await state()
+  check(st.screen === 'briefing' && st.has_save && st.campaign_night === 1 && st.scrap_bank === 80, `retry returns to briefing with the pre-night save (screen=${st.screen}, scrap=${st.scrap_bank})`)
+  await shot('02-retry-briefing')
+  check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors (${JSON.stringify(consoleErrors.concat(pageErrors)).slice(0, 300)})`)
+}
+const flows = { smoke: flowSmoke, title: flowTitle, night1: flowNight1, save: flowSave, codex: flowCodex, fail: flowFail }
 
 let ok = false
 let failure = null
