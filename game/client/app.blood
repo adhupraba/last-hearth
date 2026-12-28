@@ -177,7 +177,6 @@ pub struct App {
     pub net_seq: u32 = 0u32,
     pub pending_action_kind: u8 = 0u8,
     pub pending_action_id: str = "",
-    pub pending_lobby_id: str = "",
     pub pending_body: str = "",
     pub coop_busy: bool = false,
     pub lobby_inflight: bool = false,

@@ -168,10 +168,6 @@ pub fn clean_name(raw: str) -> str {
     out
 }
 
-pub fn hex_token(token: u64) -> str {
-    hex_u64(token)
-}
-
 fn crew_resp_json(code: str, member: u8, token: u64, crew: lh.core.RunSave) -> str {
     "{\"ok\":true,\"code\":\"$code\",\"member\":$member,\"token\":\"${hex_u64(token)}\",\"crew\":${lh.core.save_encode(crew)}}"
 }

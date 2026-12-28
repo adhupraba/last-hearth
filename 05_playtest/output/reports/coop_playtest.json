@@ -1,0 +1,195 @@
+{
+  "flow": "coop",
+  "started": "2026-12-28T18:23:21.956Z",
+  "url": "http://127.0.0.1:32961",
+  "port": 32961,
+  "dataDir": "/tmp/lh-coop-data-XHXOxJ",
+  "shots": [
+    "/home/adhupraba/projects/blood-game/.worktrees/coop/05_playtest/output/screenshots/coop/01-title-a.png",
+    "/home/adhupraba/projects/blood-game/.worktrees/coop/05_playtest/output/screenshots/coop/02-join-form.png",
+    "/home/adhupraba/projects/blood-game/.worktrees/coop/05_playtest/output/screenshots/coop/03-crew-lobby-host.png",
+    "/home/adhupraba/projects/blood-game/.worktrees/coop/05_playtest/output/screenshots/coop/04-join-code-entered.png",
+    "/home/adhupraba/projects/blood-game/.worktrees/coop/05_playtest/output/screenshots/coop/05-crew-lobby-guest.png",
+    "/home/adhupraba/projects/blood-game/.worktrees/coop/05_playtest/output/screenshots/coop/06-crew-lobby-2.png",
+    "/home/adhupraba/projects/blood-game/.worktrees/coop/05_playtest/output/screenshots/coop/07-crew-classes-set.png",
+    "/home/adhupraba/projects/blood-game/.worktrees/coop/05_playtest/output/screenshots/coop/08-crew-ready.png",
+    "/home/adhupraba/projects/blood-game/.worktrees/coop/05_playtest/output/screenshots/coop/09-day-a.png",
+    "/home/adhupraba/projects/blood-game/.worktrees/coop/05_playtest/output/screenshots/coop/10-day-b.png",
+    "/home/adhupraba/projects/blood-game/.worktrees/coop/05_playtest/output/screenshots/coop/11-build-panel.png",
+    "/home/adhupraba/projects/blood-game/.worktrees/coop/05_playtest/output/screenshots/coop/12-night-start-a.png",
+    "/home/adhupraba/projects/blood-game/.worktrees/coop/05_playtest/output/screenshots/coop/13-end-a.png",
+    "/home/adhupraba/projects/blood-game/.worktrees/coop/05_playtest/output/screenshots/coop/14-end-b.png",
+    "/home/adhupraba/projects/blood-game/.worktrees/coop/05_playtest/output/screenshots/coop/15-dawn-offers-a.png",
+    "/home/adhupraba/projects/blood-game/.worktrees/coop/05_playtest/output/screenshots/coop/16-dawn-offers-b.png",
+    "/home/adhupraba/projects/blood-game/.worktrees/coop/05_playtest/output/screenshots/coop/17-dawn-picked-a.png",
+    "/home/adhupraba/projects/blood-game/.worktrees/coop/05_playtest/output/screenshots/coop/18-lobby-night2.png",
+    "/home/adhupraba/projects/blood-game/.worktrees/coop/05_playtest/output/screenshots/coop/19-rejoined.png"
+  ],
+  "steps": [
+    {
+      "t": "2026-12-28T18:21:14.609Z",
+      "msg": "game day reached; A tick 1, B tick 6"
+    }
+  ],
+  "checks": [
+    {
+      "ok": true,
+      "msg": "crew code has 4 valid chars (M9E4)"
+    },
+    {
+      "ok": true,
+      "msg": "host is member 0 of a 1-member crew (member=0, members=1)"
+    },
+    {
+      "ok": true,
+      "msg": "crew JSON persisted on create (/tmp/lh-coop-data-XHXOxJ/crews/M9E4.json)"
+    },
+    {
+      "ok": true,
+      "msg": "B entered the crew code via slot buttons (M9E4 == M9E4)"
+    },
+    {
+      "ok": true,
+      "msg": "B joined as member 1 of the same crew (member=1)"
+    },
+    {
+      "ok": true,
+      "msg": "host switched class to Ranger via loadout action"
+    },
+    {
+      "ok": true,
+      "msg": "guest switched class to Engineer via loadout action"
+    },
+    {
+      "ok": true,
+      "msg": "both clients are in co-op game mode"
+    },
+    {
+      "ok": true,
+      "msg": "each client renders its own member (0 and 1)"
+    },
+    {
+      "ok": true,
+      "msg": "both snapshots show a full Hearth (1000/1000)"
+    },
+    {
+      "ok": true,
+      "msg": "both snapshots have the day stragglers (3/3)"
+    },
+    {
+      "ok": true,
+      "msg": "players spawn in different map slots (A=26.5,24 B=29.5,24)"
+    },
+    {
+      "ok": true,
+      "msg": "co-op world renders on A canvas"
+    },
+    {
+      "ok": true,
+      "msg": "host built a structure in co-op (structures=1, scrap 80 -> 40)"
+    },
+    {
+      "ok": true,
+      "msg": "host reached a pad and built an Autogun via E then 2"
+    },
+    {
+      "ok": true,
+      "msg": "both clients see night begin (A wave 0, B wave 0)"
+    },
+    {
+      "ok": true,
+      "msg": "both clients reached the Dawn screen"
+    },
+    {
+      "ok": true,
+      "msg": "crew save advanced to night 2 (A=2, B=2)"
+    },
+    {
+      "ok": true,
+      "msg": "both clients show the same kills (43)"
+    },
+    {
+      "ok": true,
+      "msg": "Dawn reports night 1 (1)"
+    },
+    {
+      "ok": true,
+      "msg": "both members earned a card pick (A=2, B=2)"
+    },
+    {
+      "ok": true,
+      "msg": "both clients got their own 3 offers (A=[16,15,5], B=[16,15,5])"
+    },
+    {
+      "ok": true,
+      "msg": "card picks resolved on both clients (A picked 2, B picked 2)"
+    },
+    {
+      "ok": true,
+      "msg": "offers clear after picks"
+    },
+    {
+      "ok": true,
+      "msg": "picked cards recorded on both members (A=1, B=1)"
+    },
+    {
+      "ok": true,
+      "msg": "crew JSON persisted campaign_night=2 (2)"
+    },
+    {
+      "ok": true,
+      "msg": "crew JSON has bank + 2 members (50, 2)"
+    },
+    {
+      "ok": true,
+      "msg": "crew members keep distinct names (Warden, Tess)"
+    },
+    {
+      "ok": true,
+      "msg": "crew JSON persisted classes (1, 2)"
+    },
+    {
+      "ok": true,
+      "msg": "crew JSON persisted picked cards (1/1)"
+    },
+    {
+      "ok": true,
+      "msg": "crew JSON carries the shared armory"
+    },
+    {
+      "ok": true,
+      "msg": "Next Night returned both clients to the lobby"
+    },
+    {
+      "ok": true,
+      "msg": "lobby shows night 2"
+    },
+    {
+      "ok": true,
+      "msg": "B left the crew and returned to the join form"
+    },
+    {
+      "ok": true,
+      "msg": "host lobby shows B offline (roster slot kept, 1 connected)"
+    },
+    {
+      "ok": true,
+      "msg": "B reclaimed the same slot with saved class (member=1, class=2)"
+    },
+    {
+      "ok": true,
+      "msg": "no console errors ([])"
+    },
+    {
+      "ok": true,
+      "msg": "no page errors ([])"
+    }
+  ],
+  "consoleErrors": [],
+  "pageErrors": [],
+  "failedRequests": [],
+  "serverLog": "lh.server listening on http://0.0.0.0:32961  web=/home/adhupraba/projects/blood-game/.worktrees/coop/web assets=/home/adhupraba/projects/blood-game/.worktrees/coop/game/assets data=/tmp/lh-coop-data-XHXOxJ\n",
+  "crewFile": "/tmp/lh-coop-data-XHXOxJ/crews/M9E4.json",
+  "ok": true,
+  "failure": null
+}

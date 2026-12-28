@@ -320,9 +320,9 @@ fn push_http_json(mut s: App, id: str, path: str, body: str) {
     let req = HttpReq {
         id: id.clone(),
         url: http_url(s, path),
-        method: "POST".clone(),
+        method: "POST",
         body_text: body.clone(),
-        content_type: "application/json".clone(),
+        content_type: "application/json",
     }
     let enc = std.json.encode(req)
     push_bridge_json(mut s, 1u8, enc)
@@ -333,7 +333,7 @@ fn push_http_bin(mut s: App, id: str, path: str, bytes: [u8], ct: str) {
     let req = HttpReq {
         id: id.clone(),
         url: http_url(s, path),
-        method: "POST".clone(),
+        method: "POST",
         body_b64: b64_encode(bytes),
         content_type: ct.clone(),
     }
