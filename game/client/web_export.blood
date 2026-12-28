@@ -24,6 +24,7 @@ pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
     app.cam.zoom = lh.render.default_zoom(w, h)
     app.cursor_sx = w * 0.5
     app.cursor_sy = h * 0.5
+    ensure_title_scene(mut app)
     push_store_get(mut app, "settings", SETTINGS_KEY)
     push_store_get(mut app, "save", SAVE_KEY)
     std.hot.box_new<WebState>(WebState {

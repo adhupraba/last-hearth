@@ -208,6 +208,13 @@ async function flowSmoke() {
   await shot('03-settings')
   await clickMatch('Back')
   await sleep(200)
+  const audioInfo = await page.evaluate(() => ({
+    log: (window.__lh.audioLog || []).slice(-10),
+    music: (window.__lh.audioLog || []).filter(a => a.cmd === 'music').map(a => a.id),
+    errors: (window.__lh.audioLog || []).filter(a => a.error),
+  }))
+  check(audioInfo.music.includes('mus_title'), `title music requested over the bridge (${JSON.stringify(audioInfo.music)})`)
+  check(audioInfo.errors.length === 0, `no audio errors (${JSON.stringify(audioInfo.errors)})`)
   check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors (${JSON.stringify(consoleErrors.concat(pageErrors)).slice(0, 300)})`)
 }
 
