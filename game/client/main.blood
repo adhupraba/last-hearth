@@ -1,0 +1,6 @@
+namespace lh.client
+
+pub fn main() -> u8 {
+    dbg("lh.client: placeholder")
+    0
+}

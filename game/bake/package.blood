@@ -1,0 +1,6 @@
+/// lh.bake: renders all music stems and SFX with pkg/audio into game/assets/audio.
+Package {
+    name: "lh.bake"
+    entry: "lh.bake.main"
+    caps: [.Fs]
+}

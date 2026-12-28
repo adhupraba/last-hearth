@@ -1,0 +1,5 @@
+namespace lh.core
+
+/// LAST HEARTH core package placeholder. Real modules land here:
+/// math, rng, content, maps, state, save, progress, sim, ai, combat, protocol.
+pub const VERSION: u16 = 1

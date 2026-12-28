@@ -1,0 +1,6 @@
+namespace lh.bake
+
+pub fn main() -> u8 {
+    dbg("lh.bake: placeholder")
+    0
+}

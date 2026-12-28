@@ -1,0 +1,6 @@
+namespace lh.server
+
+pub fn main() -> u8 {
+    dbg("lh.server: placeholder")
+    0
+}

@@ -1,0 +1,6 @@
+/// lh.render: 2.5D camera, terrain cache, triangle mesh builder. Pure Blood.
+Package {
+    name: "lh.render"
+    caps: []
+    deps: [Dep { name: "lh.core" }]
+}

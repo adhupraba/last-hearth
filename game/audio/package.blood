@@ -1,0 +1,5 @@
+/// lh.audio: SFX/music ids, filenames and adaptive-music logic. Pure Blood.
+Package {
+    name: "lh.audio"
+    caps: []
+}

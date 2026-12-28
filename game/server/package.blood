@@ -1,0 +1,7 @@
+/// lh.server: co-op room server, crew saves, static web serving (native only).
+Package {
+    name: "lh.server"
+    entry: "lh.server.main"
+    caps: [.Fs, .Env, .Net, .Clock, .Random]
+    deps: [Dep { name: "lh.core" }]
+}

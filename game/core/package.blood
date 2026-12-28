@@ -1,0 +1,5 @@
+/// lh.core: deterministic simulation, content tables, maps, saves, protocol. Pure Blood.
+Package {
+    name: "lh.core"
+    caps: []
+}

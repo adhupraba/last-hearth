@@ -1,0 +1,14 @@
+/// lh.client: screens, HUD, input, world view, host bridges. Native + wasm.
+Package {
+    name: "lh.client"
+    entry: "lh.client.main"
+    caps: [.Fs, .Env, .Net, .Clock, .Random, .Process, .Stdio]
+    deps: [
+        Dep { name: "lh.core" },
+        Dep { name: "lh.render" },
+        Dep { name: "lh.audio" },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.tokens", source: .Blood },
+        Dep { name: "motion", source: .Blood },
+    ]
+}
