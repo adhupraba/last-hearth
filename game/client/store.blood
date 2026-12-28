@@ -1,0 +1,70 @@
+namespace lh.client
+
+// Settings + native save storage. The browser build overrides these through its host bridge
+// (a later file in the same namespace provides the web implementation); the native build uses
+// the local data directory via std.sys.Fs.
+
+@derive(Copy)
+pub struct Settings {
+    pub sfx: u8 = 80
+    pub music: u8 = 70
+    pub shake: bool = true
+    pub fps: bool = false
+}
+
+pub const SAVE_KEY: str = "last-hearth/save/v1"
+pub const SETTINGS_KEY: str = "last-hearth/settings/v1"
+
+pub fn data_dir() -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    if base.len() > 0u64 { return "$base/last-hearth" }
+    let home = std.sys.Env.var("HOME") ?? "."
+    "$home/.local/share/last-hearth"
+}
+
+pub fn load_save_text_native() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let path = "${data_dir()}/save.json"
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return Option.None }
+    Option.Some(text)
+}
+
+pub fn store_save_text_native(text: str) -> () needs { std.sys.Fs, std.sys.Env } {
+    let dir = data_dir()
+    std.sys.Fs.make_dir_all(dir) ?? ()
+    std.sys.write_text("$dir/save.json", text) ?? ()
+}
+
+pub fn load_settings_native(s: Settings) -> Settings needs { std.sys.Fs, std.sys.Env } {
+    let path = "${data_dir()}/settings.json"
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return s }
+    parse_settings(text) ?? s
+}
+
+pub fn store_settings_native(s: Settings) -> () needs { std.sys.Fs, std.sys.Env } {
+    let dir = data_dir()
+    std.sys.Fs.make_dir_all(dir) ?? ()
+    std.sys.write_text("$dir/settings.json", encode_settings(s)) ?? ()
+}
+
+@derive(std.Json)
+pub struct SettingsJson {
+    pub sfx: u8 = 80
+    pub music: u8 = 70
+    pub shake: bool = true
+    pub fps: bool = false
+}
+
+pub fn encode_settings(s: Settings) -> str {
+    std.json.encode(SettingsJson { sfx: s.sfx, music: s.music, shake: s.shake, fps: s.fps })
+}
+
+pub fn parse_settings(text: str) -> Option<Settings> {
+    let j = try { std.json.decode<SettingsJson>(text)? } catch { _ => return Option.None }
+    Option.Some(Settings { sfx: j.sfx, music: j.music, shake: j.shake, fps: j.fps })
+}
+
+test "settings json round-trips" {
+    let s = Settings { sfx: 55, music: 40, shake: false, fps: true }
+    let back = parse_settings(encode_settings(s)) ?? Settings {}
+    assert back.sfx == 55 && back.music == 40 && !back.shake && back.fps
+}

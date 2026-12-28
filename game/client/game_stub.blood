@@ -1,0 +1,46 @@
+namespace lh.client
+
+// Temporary glue until the core simulation and renderer branches are merged into client.
+
+pub fn start_night(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    toast(mut s, "The simulation is still being forged.")
+}
+
+pub fn game_tick(mut s: App, now_ns: u64, mut cmds: ui.Cmds<Msg>) {
+}
+
+pub fn game_pointer_move(mut s: App, x: f32, y: f32) {
+}
+
+pub fn game_pointer_down(mut s: App, x: f32, y: f32) {
+}
+
+pub fn game_pointer_up(mut s: App) {
+}
+
+pub fn game_pointer_cancel(mut s: App) {
+}
+
+pub fn game_hotkey(mut s: App, hk: u8, mut cmds: ui.Cmds<Msg>) {
+    if hk == HK_PAUSE && s.screen == SCREEN_GAME { s.screen = SCREEN_CAMPAIGN }
+}
+
+pub fn game_build_pick(mut s: App, n: u8) {
+}
+
+pub fn game_close_build(mut s: App) {
+}
+
+pub fn game_toggle_pause(mut s: App) {
+}
+
+pub fn game_resume(mut s: App) {
+}
+
+pub fn game_abandon(mut s: App) {
+    s.screen = SCREEN_CAMPAIGN
+}
+
+pub fn draw_game_screen(s: App, mut v: ui.View<Msg>) {
+    v.text("game_placeholder", "Preparing the night…", st_text(mut v, C_BONE, 24.0, ui.FACE_BOLD))
+}

@@ -1,0 +1,176 @@
+namespace lh.client
+
+// Palette tokens (02_direction/output/art_direction.md §2). Every UI colour comes from here.
+pub const C_INK: u32 = 0x0B0E13
+pub const C_PANEL: u32 = 0x131922
+pub const C_PANEL_HI: u32 = 0x1B2431
+pub const C_LINE: u32 = 0x2A3546
+pub const C_BONE: u32 = 0xEFE8D8
+pub const C_BONE_DIM: u32 = 0xA7A79B
+pub const C_AMBER: u32 = 0xFFB454
+pub const C_EMBER: u32 = 0xFF7A2F
+pub const C_CRIMSON: u32 = 0xE5484D
+pub const C_HEAL: u32 = 0x7BD88F
+pub const C_SHIELD: u32 = 0x6CB6FF
+pub const C_VIOLET: u32 = 0x9B7BFF
+pub const C_GOLD: u32 = 0xE8C15A
+
+pub fn col(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+pub fn cola(hex: u32, a: f32) -> ui.Color { ui.Color.from_rgb(hex, a) }
+
+pub fn st_root<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(col(C_INK)) })
+}
+
+pub fn st_panel<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(col(C_PANEL)), border: .Some(col(C_LINE)), border_w: 1.0, radius: 12.0, pad: ui.Insets.all(16.0) })
+}
+
+pub fn st_panel_plain<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(col(C_PANEL)), border: .Some(col(C_LINE)), border_w: 1.0, radius: 12.0 })
+}
+
+pub fn st_panel_hi<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(col(C_PANEL_HI)), border: .Some(col(C_LINE)), border_w: 1.0, radius: 12.0, pad: ui.Insets.all(14.0) })
+}
+
+pub fn st_text<Msg>(mut v: ui.View<Msg>, hex: u32, size: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(col(hex)), font: ui.Font.sized(size, face) })
+}
+
+pub fn st_text_a<Msg>(mut v: ui.View<Msg>, hex: u32, a: f32, size: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(cola(hex, a)), font: ui.Font.sized(size, face) })
+}
+
+pub fn st_btn_primary<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(col(C_AMBER)),
+        hover_bg: .Some(col(0xFFC97D)),
+        pressed_bg: .Some(col(C_EMBER)),
+        color: .Some(col(C_INK)),
+        radius: 8.0,
+        pad: ui.Insets.xy(18.0, 10.0),
+        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD),
+    })
+}
+
+pub fn st_btn_secondary<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(col(C_PANEL_HI)),
+        hover_bg: .Some(col(0x253145)),
+        pressed_bg: .Some(col(0x2E3C53)),
+        border: .Some(col(C_LINE)),
+        border_w: 1.0,
+        color: .Some(col(C_BONE)),
+        radius: 8.0,
+        pad: ui.Insets.xy(16.0, 9.0),
+        font: ui.Font.sized(14.0, ui.FACE_MEDIUM),
+    })
+}
+
+pub fn st_btn_danger<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(col(0x3A171B)),
+        hover_bg: .Some(col(0x52202A)),
+        pressed_bg: .Some(col(C_CRIMSON)),
+        border: .Some(col(C_CRIMSON)),
+        border_w: 1.0,
+        color: .Some(col(C_BONE)),
+        radius: 8.0,
+        pad: ui.Insets.xy(16.0, 9.0),
+        font: ui.Font.sized(14.0, ui.FACE_MEDIUM),
+    })
+}
+
+pub fn st_btn_ghost<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(cola(C_PANEL_HI, 0.7)),
+        hover_bg: .Some(cola(C_PANEL_HI, 1.0)),
+        pressed_bg: .Some(cola(C_AMBER, 0.25)),
+        border: .Some(cola(C_LINE, 0.9)),
+        border_w: 1.0,
+        color: .Some(col(C_BONE)),
+        radius: 10.0,
+        pad: ui.Insets.xy(18.0, 11.0),
+        font: ui.Font.sized(15.0, ui.FACE_MEDIUM),
+    })
+}
+
+pub fn st_chip<Msg>(mut v: ui.View<Msg>, hex: u32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(cola(hex, 0.12)),
+        border: .Some(cola(hex, 0.55)),
+        border_w: 1.0,
+        color: .Some(col(hex)),
+        radius: 999.0,
+        pad: ui.Insets.xy(10.0, 4.0),
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+    })
+}
+
+pub fn st_bar_back<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(col(0x0A0D12)), radius: 6.0 })
+}
+
+pub fn st_bar_fill<Msg>(mut v: ui.View<Msg>, hex: u32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(col(hex)), radius: 6.0 })
+}
+
+pub fn st_scrim<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(cola(C_INK, 0.78)) })
+}
+
+pub fn st_card<Msg>(mut v: ui.View<Msg>, hex: u32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(col(C_PANEL)),
+        hover_bg: .Some(col(C_PANEL_HI)),
+        pressed_bg: .Some(cola(hex, 0.2)),
+        border: .Some(cola(hex, 0.6)),
+        border_w: 1.0,
+        color: .Some(col(C_BONE)),
+        radius: 12.0,
+        pad: ui.Insets.all(14.0),
+    })
+}
+
+// ---------------------------------------------------------------- small drawing helpers
+
+/// Horizontal bar: background + fill row. `frac` in [0, 1].
+pub fn bar<Msg>(mut v: ui.View<Msg>, key: str, frac: f32, w: f32, h: f32, hex: u32) {
+    let f = if frac < 0.0 { 0.0 } else if frac > 1.0 { 1.0 } else { frac }
+    v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: st_bar_back(mut v) }) { mut v =>
+        if f > 0.001 {
+            v.rect("fill", ui.Box { w: .Fixed(w * f), h: .Fill, style: st_bar_fill(mut v, hex) })
+        }
+    }
+}
+
+pub fn keycap<Msg>(mut v: ui.View<Msg>, key: str, label: str) {
+    let s = v.style(ui.Style {
+        bg: .Some(col(C_PANEL_HI)),
+        border: .Some(col(C_LINE)),
+        border_w: 1.0,
+        color: .Some(col(C_BONE)),
+        radius: 5.0,
+        pad: ui.Insets.xy(7.0, 2.0),
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+    })
+    v.text(key, label, s)
+}
+
+pub fn hline<Msg>(mut v: ui.View<Msg>, key: str, hex: u32) {
+    v.rect(key, ui.Box { h: .Fixed(1.0), w: .Fill, style: v.style(ui.Style { bg: .Some(cola(hex, 0.55)) }) })
+}
+
+pub fn night_mod_color(modifier: u8) -> u32 {
+    if modifier == lh.core.M_BLOOD_MOON { return C_CRIMSON }
+    if modifier == lh.core.M_FOG { return C_VIOLET }
+    if modifier == lh.core.M_STAMPEDE { return C_EMBER }
+    if modifier == lh.core.M_BLACKOUT { return C_SHIELD }
+    if modifier == lh.core.M_TOXIC_RAIN { return 0xB6F06A }
+    C_BONE_DIM
+}
+
+pub fn class_color(class_id: u8) -> u32 { lh.core.class_def(class_id).color }
+
+pub fn tier_color(tier: u8) -> u32 { lh.core.tier_def(tier).color }

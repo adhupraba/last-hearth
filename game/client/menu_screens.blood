@@ -1,0 +1,551 @@
+namespace lh.client
+
+// Menu screens: Title, Create, Campaign, Briefing, Dawn, Defeat, How to Play, Settings, Lobby.
+
+fn stack_pips(cur: u8, max: u8) -> str {
+    let s = ""
+    for i in 0..max.to_u64() {
+        if i < cur.to_u64() { s.push("●") } else { s.push("○") }
+    }
+    s
+}
+
+pub fn draw_wordmark(mut v: ui.View<Msg>) {
+    v.row("mark", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+        v.text("flame", "▲", st_text(mut v, C_AMBER, 44.0, ui.FACE_BOLD))
+        v.col("words", ui.Box { gap: 0.0 }) { mut v =>
+            v.text("title", "LAST HEARTH", st_text(mut v, C_BONE, 52.0, ui.FACE_BOLD))
+            v.text("tag", "Hold the last light.", st_text(mut v, C_AMBER, 17.0, ui.FACE_MEDIUM))
+        }
+    }
+}
+
+pub fn draw_title(s: App, mut v: ui.View<Msg>) {
+    let bg = st_root(mut v)
+    v.col("title_root", ui.Box { w: .Fill, h: .Fill, style: bg, pad: ui.Insets.all(56.0), justify: .SpaceBetween }) { mut v =>
+        v.col("top", ui.Box { gap: 0.0, w: .Fill }) { mut v =>
+            draw_wordmark(mut v)
+            v.spacer("gap0", ui.Sizing.Hug, ui.Sizing.Fixed { pt: 34.0 })
+            v.col("menu", ui.Box { gap: 10.0, w: .Fixed(280.0) }) { mut v =>
+                v.button_styled("menu_story", "Story", st_btn_ghost(mut v), Msg.GoCreateOrCampaign)
+                v.button_styled("menu_coop", "Co-op", st_btn_ghost(mut v), Msg.GoLobby)
+                v.button_styled("menu_long", "Long Night", st_btn_ghost(mut v), Msg.LongNight)
+                v.button_styled("menu_howto", "How to Play", st_btn_ghost(mut v), Msg.GoHowTo)
+                v.button_styled("menu_settings", "Settings", st_btn_ghost(mut v), Msg.GoSettings)
+                v.button_styled("menu_quit", "Quit", st_btn_ghost(mut v), Msg.Quit)
+            }
+            v.spacer("gap1", ui.Sizing.Hug, ui.Sizing.Fixed { pt: 18.0 })
+            if s.toast_frames > 0u32 {
+                v.text("title_toast", s.toast, st_text(mut v, C_AMBER, 14.0, ui.FACE_MEDIUM))
+            }
+        }
+        v.row("foot", ui.Box { w: .Fill, justify: .SpaceBetween, align: .End }) { mut v =>
+            v.text("ver", "v0.1.0 · Last Hearth · Blood 0.0.25", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_REGULAR))
+            v.text("stat", "A co-op zombie survival RPG", st_text_a(mut v, C_BONE_DIM, 0.7, 12.0, ui.FACE_REGULAR))
+        }
+    }
+}
+
+pub fn draw_create(s: App, mut v: ui.View<Msg>) {
+    v.col("create_wrap", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(40.0), justify: .Center, align: .Center }) { mut v =>
+        v.col("create_panel", ui.Box { w: .Fixed(620.0), style: st_panel(mut v), gap: 14.0, pad: ui.Insets.all(28.0) }) { mut v =>
+            v.text("create_title", "CREATE WARDEN", st_text(mut v, C_BONE, 28.0, ui.FACE_BOLD))
+            v.text_box("create_sub", "You are the last crew of Wardens. Pick how hard the night bites. You can change this later.", ui.Sizing.Fill, ui.Sizing.Hug, st_text_a(mut v, C_BONE_DIM, 0.95, 14.0, ui.FACE_REGULAR))
+            v.spacer("create_gap", ui.Sizing.Hug, ui.Sizing.Fixed { pt: 2.0 })
+            for i in 0..3u64 {
+                let d = i.to_u8()
+                let info = difficulty_info(d)
+                let selected = s.difficulty_pick == d
+                let style = if selected { st_card(mut v, C_AMBER) } else { st_btn_secondary(mut v) }
+                v.col("diff${i}", ui.Box { w: .Fill, style, gap: 3.0 }) { mut v =>
+                    v.text("diff_name_${i}", info.name, st_text(mut v, if selected { C_AMBER } else { C_BONE }, 16.0, ui.FACE_SEMIBOLD))
+                    v.text("diff_desc_${i}", info.desc, st_text(mut v, C_BONE_DIM, 13.0, ui.FACE_REGULAR))
+                }
+                v.on_click(Msg.PickDifficulty(d))
+            }
+            hline(mut v, "create_line", C_LINE)
+            v.row("create_actions", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.button_styled("create_back", "Back", st_btn_secondary(mut v), Msg.Back)
+                v.button_styled("create_go", "Begin the Watch", st_btn_primary(mut v), Msg.CreateSave)
+            }
+        }
+    }
+}
+
+pub struct DiffInfo { pub name: str, pub desc: str }
+
+fn difficulty_info(d: u8) -> DiffInfo {
+    if d == lh.core.DIFF_RECRUIT { return DiffInfo { name: "Recruit", desc: "The dead are slower to bite. Zombie health and damage x0.8." } }
+    if d == lh.core.DIFF_NIGHTMARE { return DiffInfo { name: "Nightmare", desc: "More of them, harder hitting. Health x1.3, damage x1.25, count x1.15. Start with 40 scrap." } }
+    DiffInfo { name: "Warden", desc: "The intended night. Zombie health and damage x1.0." }
+}
+
+fn district_unlocked(sv: lh.core.RunSave, district: u8) -> bool {
+    if district == 0u8 { return true }
+    if district == 1u8 { return sv.campaign_night >= 5u8 || sv.campaign_night > 12u8 }
+    sv.campaign_night >= 9u8 || sv.campaign_night > 12u8
+}
+
+pub fn draw_campaign(s: App, mut v: ui.View<Msg>) {
+    let sv = s.save
+    let lvl = member_level(sv)
+    let xp_have = member_xp(sv)
+    let xp_need = lh.core.xp_to_next(lvl)
+    v.col("camp_wrap", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(32.0), gap: 16.0 }) { mut v =>
+        // top bar
+        v.row("camp_top", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.row("camp_top_l", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+                v.button_styled("camp_title_btn", "Title", st_btn_secondary(mut v), Msg.GoTitle)
+                v.text("camp_head", "THE WARDEN", st_text(mut v, C_BONE, 24.0, ui.FACE_BOLD))
+            }
+            v.row("camp_top_r", ui.Box { gap: 18.0, align: .Center }) { mut v =>
+                v.text("camp_lvl", "Lv $lvl  ·  XP $xp_have/$xp_need", st_text(mut v, C_BONE_DIM, 14.0, ui.FACE_MEDIUM))
+                v.text("camp_scrap", "◆ ${sv.scrap_bank} scrap", st_text(mut v, C_GOLD, 16.0, ui.FACE_SEMIBOLD))
+            }
+        }
+        // district cards
+        v.row("camp_districts", ui.Box { w: .Fill, gap: 16.0, align: .Start }) { mut v =>
+            for d in 0..3u64 {
+                draw_district_card(sv, mut v, d.to_u8())
+            }
+        }
+        // next night CTA
+        if sv.campaign_night <= 12u8 {
+            let n = sv.campaign_night
+            let mod = lh.core.modifier_for_night(n)
+            let boss = lh.core.campaign_boss(n)
+            v.col("camp_next", ui.Box { w: .Fill, style: st_panel_hi(mut v), gap: 8.0 }) { mut v =>
+                v.row("camp_next_row", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.col("camp_next_txt", ui.Box { gap: 4.0 }) { mut v =>
+                        v.text("camp_next_title", "NEXT  ·  NIGHT $n  —  ${next_night_title(n, boss)}", st_text(mut v, C_BONE, 20.0, ui.FACE_SEMIBOLD))
+                        v.text("camp_next_sub", "${lh.core.modifier_def(mod).name}  ·  ${lh.core.modifier_def(mod).desc}", st_text(mut v, night_mod_color(mod), 13.0, ui.FACE_MEDIUM))
+                    }
+                    v.button_styled("camp_enter", "Enter Night", st_btn_primary(mut v), Msg.EnterBriefing(n))
+                }
+            }
+        } else {
+            v.col("camp_done", ui.Box { w: .Fill, style: st_panel_hi(mut v), gap: 6.0 }) { mut v =>
+                v.text("camp_done_t", "THE HEARTH HOLDS", st_text(mut v, C_AMBER, 22.0, ui.FACE_BOLD))
+                v.text("camp_done_d", "Campaign cleared. Long Night is unlocked — how long can you keep it lit?", st_text(mut v, C_BONE_DIM, 14.0, ui.FACE_REGULAR))
+                v.row("camp_done_b", ui.Box { gap: 10.0 }) { mut v =>
+                    v.button_styled("camp_endless", "Long Night", st_btn_primary(mut v), Msg.LongNight)
+                }
+            }
+        }
+        // loadout + cards
+        let m = sv.members[0]
+        let cls = lh.core.class_def(m.class_id)
+        let gun = armory_at(sv, m.equipped_gun)
+        let mel = armory_at(sv, m.equipped_melee)
+        v.col("camp_load", ui.Box { w: .Fill, style: st_panel(mut v), gap: 10.0 }) { mut v =>
+            v.text("camp_load_h", "LOADOUT", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_SEMIBOLD))
+            v.row("camp_load_row", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                v.button_styled("camp_cls", "Class: ${cls.name}  ⇄", st_btn_secondary(mut v), Msg.CycleClass)
+                v.button_styled("camp_gun", "Gun: ${lh.core.weapon_instance_name(gun)}  ‹ ›", st_btn_secondary(mut v), Msg.CycleGun(1))
+                v.button_styled("camp_mel", "Melee: ${lh.core.weapon_instance_name(mel)}  ‹ ›", st_btn_secondary(mut v), Msg.CycleMelee(1))
+                v.button_styled("camp_cards_btn", "Cards (${card_count(m.cards)})", st_btn_secondary(mut v), Msg.ToggleCards)
+            }
+            v.text("camp_passive", "${cls.name} · ${cls.role} — ${cls.passive_desc}", st_text(mut v, C_BONE_DIM, 13.0, ui.FACE_REGULAR))
+        }
+        if s.show_cards {
+            draw_cards_panel(sv, mut v)
+        }
+        if s.toast_frames > 0u32 {
+            v.text("camp_toast", s.toast, st_text(mut v, C_AMBER, 14.0, ui.FACE_MEDIUM))
+        }
+    }
+}
+
+fn member_level(sv: lh.core.RunSave) -> u8 {
+    if sv.members.len() == 0u64 { return 1u8 }
+    sv.members[0].level
+}
+fn member_xp(sv: lh.core.RunSave) -> u32 {
+    if sv.members.len() == 0u64 { return 0u32 }
+    sv.members[0].xp
+}
+fn armory_at(sv: lh.core.RunSave, ix: u16) -> lh.core.WeaponInst {
+    if sv.armory.len() == 0u64 { return lh.core.WeaponInst { base: lh.core.W_PISTOL } }
+    let i = ix.to_u64()
+    if i >= sv.armory.len() { return sv.armory[0u64] }
+    sv.armory[i]
+}
+fn card_count(cards: Vec<lh.core.CardStack>) -> u64 {
+    let n = 0u64
+    for i in 0..cards.len() { n += cards[i].stacks.to_u64() }
+    n
+}
+
+fn next_night_title(n: u8, boss: u8) -> str {
+    if boss != lh.core.BOSS_NONE { return lh.core.boss_def(boss).name }
+    let d = lh.core.campaign_map(n)
+    if d == 0u8 { return "Ashgrove" }
+    if d == 1u8 { return "Old Rail" }
+    "Quarantine Ring"
+}
+
+fn draw_district_card(sv: lh.core.RunSave, mut v: ui.View<Msg>, d: u8) {
+    let unlocked = district_unlocked(sv, d)
+    let name = if d == 0u8 { "ASHGROVE" } else if d == 1u8 { "OLD RAIL" } else { "QUARANTINE RING" }
+    let sub = if d == 0u8 { "The Hearth Firehouse" } else if d == 1u8 { "Signal Depot" } else { "Checkpoint Zero" }
+    let first = 1u8 + d * 4u8
+    let style = if unlocked { st_panel(mut v) } else { st_panel_plain(mut v) }
+    v.col("dist_${d}", ui.Box { w: .Fill, style, gap: 8.0 }) { mut v =>
+        v.text("dist_name_${d}", name, st_text(mut v, if unlocked { C_BONE } else { C_BONE_DIM }, 18.0, ui.FACE_SEMIBOLD))
+        v.text("dist_sub_${d}", sub, st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_REGULAR))
+        v.row("dist_nights_${d}", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            for k in 0..4u64 {
+                let n = first + k.to_u8()
+                let cleared = sv.campaign_night > n || (n == 12u8 && sv.campaign_night > 12u8)
+                let current = sv.campaign_night == n
+                let is_boss = lh.core.campaign_boss(n) != lh.core.BOSS_NONE
+                let label = if !unlocked { "🔒" } else if cleared { "●" } else if current { "◉" } else { "○" }
+                let hex = if !unlocked { C_LINE } else if cleared { C_AMBER } else if current { C_EMBER } else { C_BONE_DIM }
+                let tag = if is_boss { "B" } else { "${n}" }
+                v.text("dist_node_${n}", label, st_text(mut v, hex, 16.0, ui.FACE_BOLD))
+                v.text("dist_lbl_${n}", tag, st_text(mut v, if is_boss { C_CRIMSON } else { C_BONE_DIM }, 12.0, ui.FACE_MONO))
+            }
+        }
+        let status = if !unlocked { "Locked" } else if sv.campaign_night > first + 3u8 || (d == 2u8 && sv.campaign_night > 12u8) { "Cleared" } else { "Night ${max_u8(first, sv.campaign_night)}" }
+        v.text("dist_status_${d}", status, st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_REGULAR))
+    }
+}
+
+fn max_u8(a: u8, b: u8) -> u8 { if a > b { a } else { b } }
+
+fn draw_cards_panel(sv: lh.core.RunSave, mut v: ui.View<Msg>) {
+    v.col("cards_panel", ui.Box { w: .Fill, style: st_panel(mut v), gap: 8.0 }) { mut v =>
+        v.text("cards_h", "UPGRADE CARDS", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_SEMIBOLD))
+        if sv.members.len() == 0u64 || sv.members[0].cards.len() == 0u64 {
+            v.text("cards_none", "No cards yet. Level up in a night to choose one.", st_text(mut v, C_BONE_DIM, 13.0, ui.FACE_REGULAR))
+        } else {
+            v.row("cards_row", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                let cards = sv.members[0].cards
+                for i in 0..cards.len() {
+                    let c = cards[i]
+                    let def = lh.core.card_def(c.card)
+                    v.col("card_p_${i}", ui.Box { w: .Fixed(190.0), style: st_panel_hi(mut v), gap: 3.0 }) { mut v =>
+                        v.text("cp_name_${i}", def.name, st_text(mut v, C_AMBER, 14.0, ui.FACE_SEMIBOLD))
+                        v.text("cp_desc_${i}", def.desc, st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_REGULAR))
+                        v.text("cp_pips_${i}", stack_pips(c.stacks, def.max_stacks), st_text(mut v, C_BONE, 12.0, ui.FACE_MONO))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw_offer_cards(s: App, mut v: ui.View<Msg>) {
+    v.row("offers", ui.Box { gap: 14.0, align: .Start, justify: .Center, w: .Fill }) { mut v =>
+        for i in 0..3u64 {
+            let card = s.offers[i]
+            if card != 255u8 {
+                let def = lh.core.card_def(card)
+                let m = s.save.members[s.offer_member]
+                let cur = lh.core.member_card_stacks(m, card)
+                v.col("offer_${i}", ui.Box { w: .Fixed(210.0), style: st_card(mut v, C_AMBER), gap: 8.0 }) { mut v =>
+                    v.row("offer_top_${i}", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.text("offer_key_${i}", "${i + 1u64}", st_text(mut v, C_AMBER, 13.0, ui.FACE_BOLD))
+                        v.text("offer_class_${i}", class_tag(def.class_mask), st_text(mut v, C_BONE_DIM, 11.0, ui.FACE_MEDIUM))
+                    }
+                    v.text("offer_name_${i}", def.name, st_text(mut v, C_BONE, 19.0, ui.FACE_SEMIBOLD))
+                    v.text_box("offer_desc_${i}", def.desc, ui.Sizing.Fill, ui.Sizing.Hug, st_text(mut v, C_BONE_DIM, 14.0, ui.FACE_REGULAR))
+                    v.spacer("offer_sp_${i}", ui.Sizing.Hug, ui.Sizing.Fixed { pt: 4.0 })
+                    v.text("offer_pips_${i}", stack_pips(cur, def.max_stacks), st_text(mut v, C_AMBER, 14.0, ui.FACE_MONO))
+                }
+                v.on_click(Msg.PickCard(i.to_u8()))
+            } else {
+                v.spacer("offer_empty_${i}", ui.Sizing.Fixed { pt: 210.0 }, ui.Sizing.Fixed { pt: 1.0 })
+            }
+        }
+    }
+}
+
+fn class_tag(mask: u8) -> str {
+    if mask == 1u8 { return "VANGUARD ONLY" }
+    if mask == 2u8 { return "RANGER ONLY" }
+    if mask == 4u8 { return "ENGINEER ONLY" }
+    if mask == 8u8 { return "MEDIC ONLY" }
+    "ANY CLASS"
+}
+
+pub fn draw_briefing(s: App, mut v: ui.View<Msg>) {
+    let sv = s.save
+    let n = s.night_pick
+    let map_id = lh.core.map_for_night(n)
+    let map_name = lh.core.map_def(map_id).name
+    let mod = lh.core.modifier_for_night(n)
+    let boss = lh.core.boss_for_night(n)
+    let m = sv.members[0]
+    let cls = lh.core.class_def(m.class_id)
+    let gun = armory_at(sv, m.equipped_gun)
+    let mel = armory_at(sv, m.equipped_melee)
+    v.col("brief_wrap", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(32.0), justify: .Center, align: .Center }) { mut v =>
+        v.col("brief_panel", ui.Box { w: .Fixed(760.0), style: st_panel(mut v), gap: 14.0, pad: ui.Insets.all(26.0) }) { mut v =>
+            v.row("brief_top", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.col("brief_title_col", ui.Box { gap: 2.0 }) { mut v =>
+                    v.text("brief_title", "NIGHT $n  —  ${map_name}", st_text(mut v, C_BONE, 28.0, ui.FACE_BOLD))
+                    v.text("brief_sub", lh.core.map_def(map_id).subtitle, st_text(mut v, C_BONE_DIM, 13.0, ui.FACE_REGULAR))
+                }
+                v.text("brief_scrap", "◆ ${sv.scrap_bank} scrap", st_text(mut v, C_GOLD, 17.0, ui.FACE_SEMIBOLD))
+            }
+            // modifier
+            v.row("brief_mod_row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.text("brief_mod_name", lh.core.modifier_def(mod).name, st_chip(mut v, night_mod_color(mod)))
+                v.text("brief_mod_desc", lh.core.modifier_def(mod).desc, st_text(mut v, C_BONE_DIM, 13.0, ui.FACE_REGULAR))
+            }
+            // wave preview
+            v.col("brief_waves", ui.Box { w: .Fill, style: st_panel_hi(mut v), gap: 6.0 }) { mut v =>
+                v.text("brief_waves_h", "WHAT WALKS TONIGHT", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_SEMIBOLD))
+                v.text("brief_waves_line", wave_preview(n, sv.difficulty, mod), st_text(mut v, C_BONE, 15.0, ui.FACE_REGULAR))
+                if boss != lh.core.BOSS_NONE {
+                    let bd = lh.core.boss_def(boss)
+                    v.text("brief_boss", "BOSS · ${bd.name}  (${bd.hp} HP) — ${boss_desc(boss)}", st_text(mut v, C_CRIMSON, 14.0, ui.FACE_SEMIBOLD))
+                }
+            }
+            // loadout
+            v.col("brief_load", ui.Box { w: .Fill, style: st_panel_hi(mut v), gap: 6.0 }) { mut v =>
+                v.text("brief_load_h", "YOUR WARDEN", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_SEMIBOLD))
+                v.text("brief_load_line", "${cls.name} (${cls.role}) · Lv ${m.level} · ${lh.core.weapon_instance_name(gun)} · ${lh.core.weapon_instance_name(mel)}", st_text(mut v, C_BONE, 15.0, ui.FACE_MEDIUM))
+                v.text("brief_load_ab", "${cls.ability_name}: ${cls.ability_desc}  ·  ${cls.passive_desc}", st_text(mut v, C_BONE_DIM, 13.0, ui.FACE_REGULAR))
+            }
+            if s.offers[0] != 255u8 {
+                hline(mut v, "brief_line", C_LINE)
+                v.text("brief_lvlup", "LEVEL UP — choose an upgrade", st_text(mut v, C_AMBER, 15.0, ui.FACE_SEMIBOLD))
+                draw_offer_cards(s, mut v)
+            } else {
+                v.row("brief_actions", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.button_styled("brief_back", "Back", st_btn_secondary(mut v), Msg.ReturnToCampaign)
+                    v.row("brief_go_row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                        v.text("brief_spend_hint", "Build, repair and open crates with E in the field.", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_REGULAR))
+                        v.button_styled("brief_go", "Start Night", st_btn_primary(mut v), Msg.StartNight)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn boss_desc(kind: u8) -> str {
+    if kind == lh.core.BOSS_BUTCHER { return "Slam tears structures apart. Summons Walkers." }
+    if kind == lh.core.BOSS_BREAKER { return "Slam, and summons Runners. Bring burst damage." }
+    "Slam, summons Walkers, and spits acid volleys. The source."
+}
+
+fn wave_preview(n: u8, difficulty: u8, mod: u8) -> str {
+    let w = 0u32
+    let r = 0u32
+    let sp = 0u32
+    let b = 0u32
+    for wv in 0..3u8 {
+        let c = lh.core.wave_comp(n, difficulty, mod, wv)
+        w += c.walkers.to_u32()
+        r += c.runners.to_u32()
+        sp += c.spitters.to_u32()
+        b += c.brutes.to_u32()
+    }
+    let s = "3 waves  ·  $w Walkers"
+    if r > 0u32 { s.push(" · $r Runners") }
+    if sp > 0u32 { s.push(" · $sp Spitters") }
+    if b > 0u32 { s.push(" · $b Brutes") }
+    if lh.core.boss_for_night(n) != lh.core.BOSS_NONE { s.push(" · 1 BOSS") }
+    s
+}
+
+pub fn draw_dawn(s: App, mut v: ui.View<Msg>) {
+    v.col("dawn_wrap", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(32.0), justify: .Center, align: .Center }) { mut v =>
+        v.col("dawn_panel", ui.Box { w: .Fixed(800.0), style: st_panel(mut v), gap: 12.0, pad: ui.Insets.all(28.0) }) { mut v =>
+            v.text("dawn_kicker", "DAWN", st_text(mut v, C_AMBER, 40.0, ui.FACE_BOLD))
+            v.text("dawn_head", "The Hearth holds.", st_text(mut v, C_BONE, 22.0, ui.FACE_SEMIBOLD))
+            v.text("dawn_sub", "Night ${s.dawn_night} cleared  ·  Kills ${s.dawn_kills}  ·  Time ${fmt_time(s.dawn_time_s)}  ·  Scrap +${s.dawn_scrap}  ·  XP +${s.dawn_xp}", st_text(mut v, C_BONE_DIM, 14.0, ui.FACE_REGULAR))
+            if s.dawn_unlock != 255u8 {
+                let wd = lh.core.weapon_def(s.dawn_unlock)
+                v.text("dawn_unlock", "NEW ARMORY PIECE  ·  ${wd.name} — ${wd.blurb}", st_text(mut v, C_GOLD, 15.0, ui.FACE_SEMIBOLD))
+            }
+            if s.dawn_cleared_campaign {
+                v.text("dawn_campaign", "Campaign cleared. The Long Night is open.", st_text(mut v, C_EMBER, 15.0, ui.FACE_SEMIBOLD))
+            }
+            if s.offers[0] != 255u8 {
+                hline(mut v, "dawn_line", C_LINE)
+                v.text("dawn_lvlup", "LEVEL UP — choose an upgrade", st_text(mut v, C_AMBER, 16.0, ui.FACE_SEMIBOLD))
+                draw_offer_cards(s, mut v)
+                v.text("dawn_pick_hint", "Click a card or press 1 – 3.", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_REGULAR))
+            } else {
+                hline(mut v, "dawn_line2", C_LINE)
+                v.row("dawn_actions", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.button_styled("dawn_camp", "Return to Camp", st_btn_secondary(mut v), Msg.ReturnToCampaign)
+                    if !s.dawn_cleared_campaign {
+                        v.button_styled("dawn_next", "Next Night", st_btn_primary(mut v), Msg.NextNight)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn fmt_time(total_s: u32) -> str {
+    let m = total_s / 60u32
+    let r = total_s % 60u32
+    let rr = if r < 10u32 { "0$r" } else { "$r" }
+    "$m:$rr"
+}
+
+pub fn draw_defeat(s: App, mut v: ui.View<Msg>) {
+    let cause = if s.defeat_reason == lh.core.DEFEAT_CREW { "The crew fell." } else { "The Hearth fell." }
+    v.col("defeat_wrap", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(32.0), justify: .Center, align: .Center }) { mut v =>
+        v.col("defeat_panel", ui.Box { w: .Fixed(660.0), style: st_panel(mut v), gap: 12.0, pad: ui.Insets.all(28.0) }) { mut v =>
+            v.text("defeat_kicker", "THE LIGHT GOES OUT", st_text(mut v, C_CRIMSON, 36.0, ui.FACE_BOLD))
+            v.text("defeat_cause", cause, st_text(mut v, C_BONE, 20.0, ui.FACE_SEMIBOLD))
+            v.text("defeat_stats", "Night ${s.defeat_night}  ·  Wave ${s.defeat_wave}/3  ·  Kills ${s.defeat_kills}", st_text(mut v, C_BONE_DIM, 14.0, ui.FACE_REGULAR))
+            v.text("defeat_note", "The bank and your Warden are restored to where the night began.", st_text(mut v, C_BONE_DIM, 13.0, ui.FACE_REGULAR))
+            hline(mut v, "defeat_line", C_LINE)
+            v.row("defeat_actions", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.button_styled("defeat_title", "Return to Title", st_btn_secondary(mut v), Msg.GoTitle)
+                v.button_styled("defeat_retry", "Retry Night", st_btn_primary(mut v), Msg.RetryNight)
+            }
+        }
+    }
+}
+
+pub fn draw_howto(s: App, mut v: ui.View<Msg>) {
+    v.col("howto_wrap", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(32.0), justify: .Center, align: .Center }) { mut v =>
+        v.col("howto_panel", ui.Box { w: .Fixed(900.0), style: st_panel(mut v), gap: 12.0, pad: ui.Insets.all(26.0) }) { mut v =>
+            v.row("howto_top", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("howto_title", "HOW TO PLAY", st_text(mut v, C_BONE, 26.0, ui.FACE_BOLD))
+                v.row("howto_tabs", ui.Box { gap: 8.0 }) { mut v =>
+                    v.button_styled("tab_controls", "Controls", if s.info_tab == 0u8 { st_btn_primary(mut v) } else { st_btn_secondary(mut v) }, Msg.InfoTab(0u8))
+                    v.button_styled("tab_enemies", "Enemies", if s.info_tab == 1u8 { st_btn_primary(mut v) } else { st_btn_secondary(mut v) }, Msg.InfoTab(1u8))
+                    v.button_styled("tab_structures", "Structures", if s.info_tab == 2u8 { st_btn_primary(mut v) } else { st_btn_secondary(mut v) }, Msg.InfoTab(2u8))
+                    v.button_styled("tab_tips", "Surviving", if s.info_tab == 3u8 { st_btn_primary(mut v) } else { st_btn_secondary(mut v) }, Msg.InfoTab(3u8))
+                }
+            }
+            hline(mut v, "howto_line", C_LINE)
+            if s.info_tab == 0u8 { howto_controls(mut v) }
+            else if s.info_tab == 1u8 { howto_enemies(mut v) }
+            else if s.info_tab == 2u8 { howto_structures(mut v) }
+            else { howto_tips(mut v) }
+            hline(mut v, "howto_line2", C_LINE)
+            v.button_styled("howto_back", "Back", st_btn_secondary(mut v), Msg.Back)
+        }
+    }
+}
+
+fn howto_row(mut v: ui.View<Msg>, key: str, k: str, txt: str) {
+    v.row(key, ui.Box { gap: 12.0, align: .Center, w: .Fill }) { mut v =>
+        v.text("${key}_k", k, st_chip(mut v, C_AMBER))
+        v.text("${key}_t", txt, st_text(mut v, C_BONE, 14.0, ui.FACE_REGULAR))
+    }
+}
+
+fn howto_controls(mut v: ui.View<Msg>) {
+    v.col("howto_controls", ui.Box { gap: 8.0, w: .Fill }) { mut v =>
+        howto_row(mut v, "hc1", "LMB (ground)", "Hold to walk toward the cursor. Enemies under the cursor are attacked instead.")
+        howto_row(mut v, "hc2", "Q", "Class ability — Bulwark, Deadeye, Overclock or Field Kit.")
+        howto_row(mut v, "hc3", "E", "Context action: open crates, build on pads, repair (toggle), revive allies.")
+        howto_row(mut v, "hc4", "Space", "Dodge step toward the cursor. Brief invulnerability.")
+        howto_row(mut v, "hc5", "H", "Use a medkit (heals 35 over a short channel).")
+        howto_row(mut v, "hc6", "F", "Swap between gun and melee.")
+        howto_row(mut v, "hc7", "R", "Ready up / end the day early.")
+        howto_row(mut v, "hc8", "1 — 6", "Pick a structure while the build panel is open.")
+        howto_row(mut v, "hc9", "Esc", "Pause and settings.")
+    }
+}
+
+fn howto_enemies(mut v: ui.View<Msg>) {
+    v.col("howto_enemies", ui.Box { gap: 8.0, w: .Fill }) { mut v =>
+        for i in 0..5u64 {
+            let d = lh.core.zombie_def(i.to_u8())
+            let extra = if d.kind == lh.core.Z_SPITTER { "Lobs acid at structures. Kill it first." } else if d.kind == lh.core.Z_BRUTE { "Smashes barricades. Kite it or focus it." } else if d.kind == lh.core.Z_BOSS { "Slam, summons, acid. Stand clear of the red ring." } else if d.kind == lh.core.Z_RUNNER { "Fast. Often goes for you instead of the Hearth." } else { "The horde. Comes in numbers." }
+            howto_row(mut v, "he${i}", "${d.name}  ${d.hp} HP", extra)
+        }
+        howto_row(mut v, "he_boss", "Bosses", "Butcher (night 4) · Breaker (night 8) · Patient Zero (night 12). Each announced before it lands.")
+    }
+}
+
+fn howto_structures(mut v: ui.View<Msg>) {
+    v.col("howto_structures", ui.Box { gap: 8.0, w: .Fill }) { mut v =>
+        for i in 0..6u64 {
+            let d = lh.core.structure_def(i.to_u8())
+            let pwr = if d.power_use > 0u8 { "power ${d.power_use}" } else if d.power_give > 0u8 { "power +${d.power_give}" } else { "no power" }
+            howto_row(mut v, "hs${i}", "${d.name}  ${d.cost} scrap", "${d.desc}  ${d.hp} HP · $pwr")
+        }
+    }
+}
+
+fn howto_tips(mut v: ui.View<Msg>) {
+    v.col("howto_tips", ui.Box { gap: 8.0, w: .Fill }) { mut v =>
+        howto_row(mut v, "ht1", "Day", "Scavenge crates for scrap, medkits and weapons. Build with E on a pad. Press R when ready for dusk.")
+        howto_row(mut v, "ht2", "Night", "Three waves come down the lanes. Barricades slow them; turrets thin them; you kill what's left.")
+        howto_row(mut v, "ht3", "Scrap", "Shared bank. Repair costs 1 scrap per 6 HP — hold E near a damaged structure.")
+        howto_row(mut v, "ht4", "Dawn", "The Hearth heals 250, structures 25%, you wake up whole. Level up and pick a card.")
+        howto_row(mut v, "ht5", "Downed", "At 0 HP you have 20 seconds. An ally holds E next to you (or the Medic's Field Kit) brings you back.")
+        howto_row(mut v, "ht6", "Power", "Base capacity is 1. Generators add +2 (+3 for an Engineer). Turrets draw it.")
+    }
+}
+
+pub fn draw_settings(s: App, mut v: ui.View<Msg>) {
+    v.col("set_wrap", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(32.0), justify: .Center, align: .Center }) { mut v =>
+        v.col("set_panel", ui.Box { w: .Fixed(660.0), style: st_panel(mut v), gap: 12.0, pad: ui.Insets.all(26.0) }) { mut v =>
+            v.text("set_title", "SETTINGS", st_text(mut v, C_BONE, 26.0, ui.FACE_BOLD))
+            hline(mut v, "set_line", C_LINE)
+            v.row("set_sfx", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("set_sfx_l", "SFX volume", st_text(mut v, C_BONE, 15.0, ui.FACE_REGULAR))
+                v.row("set_sfx_c", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.button_styled("sfx_dn", "−", st_btn_secondary(mut v), Msg.SfxDelta(-10))
+                    v.text("sfx_v", "${s.settings.sfx}", st_text(mut v, C_AMBER, 17.0, ui.FACE_MONO))
+                    v.button_styled("sfx_up", "+", st_btn_secondary(mut v), Msg.SfxDelta(10))
+                }
+            }
+            v.row("set_mus", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("set_mus_l", "Music volume", st_text(mut v, C_BONE, 15.0, ui.FACE_REGULAR))
+                v.row("set_mus_c", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.button_styled("mus_dn", "−", st_btn_secondary(mut v), Msg.MusicDelta(-10))
+                    v.text("mus_v", "${s.settings.music}", st_text(mut v, C_AMBER, 17.0, ui.FACE_MONO))
+                    v.button_styled("mus_up", "+", st_btn_secondary(mut v), Msg.MusicDelta(10))
+                }
+            }
+            v.row("set_shake", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("set_shake_l", "Screen shake", st_text(mut v, C_BONE, 15.0, ui.FACE_REGULAR))
+                v.button_styled("shake_t", if s.settings.shake { "On" } else { "Off" }, st_btn_secondary(mut v), Msg.ToggleShake)
+            }
+            v.row("set_fps", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("set_fps_l", "Show FPS", st_text(mut v, C_BONE, 15.0, ui.FACE_REGULAR))
+                v.button_styled("fps_t", if s.settings.fps { "On" } else { "Off" }, st_btn_secondary(mut v), Msg.ToggleFps)
+            }
+            v.row("set_fs", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("set_fs_l", "Fullscreen", st_text(mut v, C_BONE, 15.0, ui.FACE_REGULAR))
+                v.button_styled("fs_t", "Toggle", st_btn_secondary(mut v), Msg.ToggleFullscreen)
+            }
+            hline(mut v, "set_line2", C_LINE)
+            v.row("set_reset", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                if s.reset_confirm {
+                    v.text("set_reset_q", "Erase the Warden, campaign progress and armory?", st_text(mut v, C_CRIMSON, 14.0, ui.FACE_SEMIBOLD))
+                    v.row("set_reset_b", ui.Box { gap: 8.0 }) { mut v =>
+                        v.button_styled("reset_no", "Keep it", st_btn_secondary(mut v), Msg.ToggleResetConfirm)
+                        v.button_styled("reset_yes", "Erase", st_btn_danger(mut v), Msg.ResetSave)
+                    }
+                } else {
+                    v.text("set_reset_l", "Reset save", st_text(mut v, C_BONE, 15.0, ui.FACE_REGULAR))
+                    v.button_styled("reset_btn", "Reset…", st_btn_danger(mut v), Msg.ToggleResetConfirm)
+                }
+            }
+            hline(mut v, "set_line3", C_LINE)
+            v.button_styled("set_back", "Back", st_btn_secondary(mut v), Msg.Back)
+        }
+    }
+}
+
+pub fn draw_lobby(s: App, mut v: ui.View<Msg>) {
+    v.col("lobby_wrap", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(32.0), justify: .Center, align: .Center }) { mut v =>
+        v.col("lobby_panel", ui.Box { w: .Fixed(680.0), style: st_panel(mut v), gap: 12.0, pad: ui.Insets.all(26.0) }) { mut v =>
+            v.text("lobby_title", "CO-OP  ·  CREW", st_text(mut v, C_BONE, 26.0, ui.FACE_BOLD))
+            v.text_box("lobby_msg", if s.status_line.len() > 0u64 { s.status_line } else { "Co-op crews arrive with the crew server: share a 4-letter code, play the same campaign, drop in and out." }, ui.Sizing.Fill, ui.Sizing.Hug, st_text(mut v, C_BONE_DIM, 14.0, ui.FACE_REGULAR))
+            hline(mut v, "lobby_line", C_LINE)
+            v.text("lobby_solo_h", "PLAY SOLO NOW", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_SEMIBOLD))
+            v.row("lobby_solo_btns", ui.Box { gap: 10.0 }) { mut v =>
+                v.button_styled("lobby_story", "Story", st_btn_primary(mut v), Msg.GoCreateOrCampaign)
+                v.button_styled("lobby_back", "Back", st_btn_secondary(mut v), Msg.Back)
+            }
+        }
+    }
+}
