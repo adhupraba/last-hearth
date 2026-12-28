@@ -1,0 +1,475 @@
+namespace lh.core
+
+// Crates, player actions, downed/revive, prompts, snapshot edge cases and modifiers.
+
+priv fn sys_day(setup: PlayerSetup, seed: u64) -> Sim {
+    let s = new_night(0u8, 1u8, DIFF_WARDEN, M_NONE, seed, [setup, PlayerSetup {}, PlayerSetup {}, PlayerSetup {}], 1u8, 200u32)
+    tk_strip_day(mut s)
+    tk_place(mut s, 0u64, 20.0, 22.0)
+    s
+}
+
+priv fn sys_place_crate(mut s: Sim, kind: u8, x: f32, z: f32) -> u32 {
+    s.crates.clear()
+    s.crates.push(Crate { id: 900u32, x, z, kind })
+    s.crates_total = 1u8
+    900u32
+}
+
+test "crate opens after a short channel and cannot be reopened" {
+    let s = sys_day(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR), 200u64)
+    let _ = sys_place_crate(mut s, CRATE_SCRAP, 20.0, 22.0)
+    let press = tk_inputs()
+    press[0].interact_pressed = true
+    step(mut s, press)
+    assert !s.crates[0].opened
+    assert s.crates[0].open_t > 0.0
+    tk_idle(mut s, 5u32)
+    assert s.crates[0].opened
+    assert s.crates_opened == 1u8
+    assert tk_count_events(s, 10u8) == 1u32   // CrateOpened
+    let gained = s.scrap - 200u32
+    assert gained >= 18u32 && gained <= 32u32   // 18..30 + 2*(night-1)
+    let scrap_after = s.scrap
+    step(mut s, press)
+    tk_idle(mut s, 5u32)
+    assert s.scrap == scrap_after
+    assert s.crates_opened == 1u8
+}
+
+test "crate kinds yield scrap in bounds and med crates give medkits" {
+    let s = sys_day(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR), 201u64)
+    let _ = sys_place_crate(mut s, CRATE_SCRAP, 20.0, 22.0)
+    for _i in 0..20u32 {
+        s.crates[0].opened = false
+        s.crates[0].kind = CRATE_SCRAP
+        let before = s.scrap
+        open_crate(mut s, 0u64, 0u8)
+        let d = s.scrap - before
+        assert d >= 18u32 && d <= 30u32
+    }
+    for _i in 0..20u32 {
+        s.crates[0].opened = false
+        s.crates[0].kind = CRATE_TECH
+        let before = s.scrap
+        open_crate(mut s, 0u64, 0u8)
+        let d = s.scrap - before
+        assert d >= 24u32 && d <= 36u32
+    }
+    for _i in 0..20u32 {
+        s.crates[0].opened = false
+        s.crates[0].kind = CRATE_MED
+        s.players[0].medkits = 0u8
+        let before = s.scrap
+        open_crate(mut s, 0u64, 0u8)
+        let d = s.scrap - before
+        assert d >= 12u32 && d <= 18u32
+        assert s.players[0].medkits == 1u8
+    }
+    // medkit flag is false when already at max
+    s.players[0].medkits = s.players[0].medkit_max
+    s.crates[0].opened = false
+    s.crates[0].kind = CRATE_MED
+    let ev_before = s.events.len()
+    open_crate(mut s, 0u64, 0u8)
+    let found_flag = false
+    for i in ev_before..s.events.len() {
+        match s.events[i] {
+            Event.CrateOpened { medkit, .. } => { assert !medkit },
+            _ => (),
+        }
+    }
+    let _ = found_flag
+}
+
+test "tech crates roll weapons from the unlocked pool with tier affix rules" {
+    let s = sys_day(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR), 202u64)
+    set_available_bases(mut s, [W_FLAMER, W_RIFLE])
+    let _ = sys_place_crate(mut s, CRATE_TECH, 20.0, 22.0)
+    for _i in 0..120u32 {
+        s.crates[0].opened = false
+        open_crate(mut s, 0u64, 0u8)
+    }
+    let drops = 0u32
+    for i in 0..s.events.len() {
+        match s.events[i] {
+            Event.WeaponDropped { weapon, tier, affix_a, affix_b } => {
+                drops += 1u32
+                assert weapon == W_FLAMER || weapon == W_RIFLE
+                assert tier <= 3u8
+                if tier == 0u8 { assert affix_a == AFFIX_NONE && affix_b == AFFIX_NONE }
+                if tier == 1u8 || tier == 2u8 { assert affix_a != AFFIX_NONE && affix_b == AFFIX_NONE }
+                if tier == 3u8 { assert affix_a != AFFIX_NONE && affix_b != AFFIX_NONE && affix_a != affix_b }
+            },
+            _ => (),
+        }
+    }
+    assert drops > 0u32
+    // melee pool: 0/0/1/1 affixes and never two
+    set_available_bases(mut s, [W_CROWBAR])
+    s.events.clear()
+    for _i in 0..120u32 {
+        s.crates[0].opened = false
+        open_crate(mut s, 0u64, 0u8)
+    }
+    let drops2 = 0u32
+    for i in 0..s.events.len() {
+        match s.events[i] {
+            Event.WeaponDropped { weapon, tier, affix_a, affix_b } => {
+                drops2 += 1u32
+                assert weapon == W_CROWBAR
+                if tier <= 1u8 { assert affix_a == AFFIX_NONE && affix_b == AFFIX_NONE }
+                if tier >= 2u8 { assert affix_a != AFFIX_NONE && affix_b == AFFIX_NONE }
+            },
+            _ => (),
+        }
+    }
+    assert drops2 > 0u32
+}
+
+test "scrapper card boosts crate scrap by twenty percent" {
+    let a = sys_day(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR), 203u64)
+    let b = sys_day(tk_setup_cards(CLASS_VANGUARD, W_PISTOL, W_CROWBAR, CARD_SCRAPPER, 1u8), 203u64)
+    let _ = sys_place_crate(mut a, CRATE_SCRAP, 20.0, 22.0)
+    let _ = sys_place_crate(mut b, CRATE_SCRAP, 20.0, 22.0)
+    open_crate(mut a, 0u64, 0u8)
+    open_crate(mut b, 0u64, 0u8)
+    let ga = a.scrap - 200u32
+    let gb = b.scrap - 200u32
+    assert ga >= 18u32
+    assert gb == fx_round(ga.to_f32() * 1.2).to_u32()
+}
+
+test "medkit channel roots heals and consumes a medkit" {
+    let s = sys_day(tk_setup(CLASS_RANGER, W_RIFLE, W_CROWBAR), 204u64)
+    s.players[0].hp = 50
+    s.players[0].medkits = 2u8
+    let start = tk_inputs()
+    start[0].medkit = true
+    start[0].walk = true
+    start[0].aim_x = 40.0
+    start[0].aim_z = 22.0
+    step(mut s, start)
+    assert s.players[0].medkit_t > 0.0
+    assert s.players[0].hp == 50
+    assert s.players[0].x == 20.0 && s.players[0].z == 22.0
+    for _i in 0..45u32 {
+        step(mut s, start)
+    }
+    assert s.players[0].x == 20.0 && s.players[0].z == 22.0
+    assert s.players[0].hp == 85
+    assert s.players[0].medkits == 1u8
+    assert tk_count_events(s, 12u8) == 1u32   // Healed
+}
+
+test "dodge dashes 3.5 metres with invulnerability and a cooldown" {
+    let s = sys_day(tk_setup(CLASS_RANGER, W_RIFLE, W_CROWBAR), 205u64)
+    let inp = tk_inputs()
+    inp[0].dodge = true
+    inp[0].aim_x = 30.0
+    inp[0].aim_z = 22.0
+    step(mut s, inp)
+    assert s.players[0].dodge_t > 0.0
+    assert s.players[0].dodge_cd > 2.0
+    // invulnerable while dashing
+    damage_player(mut s, 0u64, 100.0, Z_WALKER, 0.0, 0.0)
+    assert s.players[0].hp == 100
+    tk_idle(mut s, 10u32)
+    assert s.players[0].dodge_t == 0.0
+    assert std.f32.abs(s.players[0].x - 23.5) < 0.05
+    // now vulnerable
+    damage_player(mut s, 0u64, 20.0, Z_WALKER, 0.0, 0.0)
+    assert s.players[0].hp == 80
+    // cooldown blocks another immediate dash
+    let x_before = s.players[0].x
+    let again = tk_inputs()
+    again[0].dodge = true
+    again[0].aim_x = 40.0
+    again[0].aim_z = 22.0
+    step(mut s, again)
+    assert s.players[0].dodge_t == 0.0 && s.players[0].x == x_before
+}
+
+test "knockback velocity decays to rest" {
+    let s = sys_day(tk_setup(CLASS_RANGER, W_RIFLE, W_CROWBAR), 206u64)
+    s.players[0].kx = 10.0
+    tk_idle(mut s, 60u32)
+    assert s.players[0].x > 20.5
+    assert s.players[0].kx == 0.0
+    let x_stop = s.players[0].x
+    tk_idle(mut s, 10u32)
+    assert s.players[0].x == x_stop
+}
+
+test "downed player bleeds out after twenty seconds" {
+    let p0 = tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)
+    let p1 = tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)
+    let s = new_night(0u8, 1u8, DIFF_WARDEN, M_NONE, 207u64, [p0, p1, PlayerSetup {}, PlayerSetup {}], 2u8, 0u32)
+    tk_strip_day(mut s)
+    tk_place(mut s, 0u64, 50.0, 5.0)
+    tk_place(mut s, 1u64, 20.0, 22.0)
+    damage_player(mut s, 1u64, 9999.0, Z_WALKER, 0.0, 0.0)
+    assert s.players[1].downed && s.players[1].alive
+    assert tk_count_events(s, 14u8) == 1u32   // PlayerDowned
+    tk_idle(mut s, 590u32)
+    assert s.players[1].downed
+    tk_idle(mut s, 15u32)
+    assert !s.players[1].downed && !s.players[1].alive && !s.players[1].active
+    assert s.players[1].hp == 0
+    assert tk_count_events(s, 16u8) == 1u32   // PlayerDied
+    assert s.phase == PHASE_DAY
+}
+
+test "revive channel takes 1.6 seconds and resets when released" {
+    let p0 = tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)
+    let p1 = tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)
+    let s = new_night(0u8, 1u8, DIFF_WARDEN, M_NONE, 208u64, [p0, p1, PlayerSetup {}, PlayerSetup {}], 2u8, 0u32)
+    tk_strip_day(mut s)
+    tk_place(mut s, 0u64, 20.0, 22.0)
+    tk_place(mut s, 1u64, 21.0, 22.0)
+    damage_player(mut s, 1u64, 9999.0, Z_WALKER, 0.0, 0.0)
+    let hold = tk_inputs()
+    hold[0].interact_held = true
+    for _i in 0..20u32 { step(mut s, hold) }
+    assert s.players[1].revive_prog > 0.3 && s.players[1].revive_prog < 1.0
+    step(mut s, tk_inputs())
+    assert s.players[1].revive_prog == 0.0
+    for _i in 0..47u32 { step(mut s, hold) }
+    assert s.players[1].downed
+    step(mut s, hold)
+    assert !s.players[1].downed && s.players[1].alive
+    assert s.players[1].hp == 68   // round(150 * 0.45)
+    assert tk_count_events(s, 15u8) == 1u32   // PlayerRevived
+}
+
+test "medic revives twice as fast and caregiver stacks speed it up" {
+    let pm = tk_setup(CLASS_MEDIC, W_SMG, W_CROWBAR)
+    let pv = tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)
+    let a = new_night(0u8, 1u8, DIFF_WARDEN, M_NONE, 209u64, [pm, pv, PlayerSetup {}, PlayerSetup {}], 2u8, 0u32)
+    tk_strip_day(mut a)
+    tk_place(mut a, 0u64, 20.0, 22.0)
+    tk_place(mut a, 1u64, 21.0, 22.0)
+    damage_player(mut a, 1u64, 9999.0, Z_WALKER, 0.0, 0.0)
+    let hold = tk_inputs()
+    hold[0].interact_held = true
+    for _i in 0..23u32 { step(mut a, hold) }
+    assert a.players[1].downed
+    step(mut a, hold)
+    assert !a.players[1].downed
+
+    let pc = tk_setup_cards(CLASS_VANGUARD, W_PISTOL, W_CROWBAR, CARD_CAREGIVER, 1u8)
+    let b = new_night(0u8, 1u8, DIFF_WARDEN, M_NONE, 210u64, [pc, pv, PlayerSetup {}, PlayerSetup {}], 2u8, 0u32)
+    tk_strip_day(mut b)
+    tk_place(mut b, 0u64, 20.0, 22.0)
+    tk_place(mut b, 1u64, 21.0, 22.0)
+    damage_player(mut b, 1u64, 9999.0, Z_WALKER, 0.0, 0.0)
+    for _i in 0..31u32 { step(mut b, hold) }
+    assert b.players[1].downed
+    step(mut b, hold)
+    assert !b.players[1].downed
+}
+
+test "prompt priority revive over crate over build over repair" {
+    let p0 = tk_setup(CLASS_MEDIC, W_SMG, W_CROWBAR)
+    let p1 = tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)
+    let s = new_night(0u8, 1u8, DIFF_WARDEN, M_NONE, 211u64, [p0, p1, PlayerSetup {}, PlayerSetup {}], 2u8, 500u32)
+    tk_strip_day(mut s)
+    tk_place(mut s, 0u64, 20.0, 22.0)
+    tk_place(mut s, 1u64, 21.0, 22.0)
+    let _ = sys_place_crate(mut s, CRATE_SCRAP, 20.5, 22.0)
+    // crate alone
+    assert prompt_for(s, 0u8).kind == PROMPT_CRATE
+    // downed ally beats crate
+    damage_player(mut s, 1u64, 9999.0, Z_WALKER, 0.0, 0.0)
+    let pr = prompt_for(s, 0u8)
+    assert pr.kind == PROMPT_REVIVE && pr.target == 1u32
+    // revive the ally (and clear crate) then build pad prompt
+    s.players[1].downed = false
+    s.players[1].alive = true
+    s.players[1].hp = 100
+    s.crates.clear()
+    // fresh day at the hearth: ready prompt
+    let s2 = tk_solo(1u8, 212u64)
+    assert prompt_for(s2, 0u8).kind == PROMPT_READY
+    // near empty pad 0: build prompt
+    s.players[0].x = s.pad_x[0]; s.players[0].z = s.pad_z[0]
+    let pb = prompt_for(s, 0u8)
+    assert pb.kind == PROMPT_BUILD && pb.pad == 0u8
+    // occupy pad 0 and damage it: repair prompt
+    let b = tk_inputs()
+    b[0].build_choice = S_BARRICADE + 1u8
+    b[0].build_pad = 0u8
+    step(mut s, b)
+    assert s.structures.len() == 1u64
+    s.structures[0].hp = 50
+    let prep = prompt_for(s, 0u8)
+    assert prep.kind == PROMPT_REPAIR && prep.target == s.structures[0].id
+    // midpoint between pad 0 (occupied damaged) and pad 9 (empty): build wins
+    s.players[0].x = 26.0; s.players[0].z = 15.0
+    let pbuilt = prompt_for(s, 0u8)
+    assert pbuilt.kind == PROMPT_BUILD
+    assert pbuilt.pad == 9u8
+    // occupy pad 9 too: only repair remains
+    s.players[0].x = s.pad_x[9]; s.players[0].z = s.pad_z[9]
+    let b2 = tk_inputs()
+    b2[0].build_choice = S_BARRICADE + 1u8
+    b2[0].build_pad = 9u8
+    step(mut s, b2)
+    assert s.structures.len() == 2u64
+    s.players[0].x = 26.0; s.players[0].z = 15.0
+    let prep2 = prompt_for(s, 0u8)
+    assert prep2.kind == PROMPT_REPAIR
+    assert s.crates_total == 1u8
+}
+
+test "night prompt is none and downed player has no prompt" {
+    let s = tk_solo(1u8, 213u64)
+    tk_strip_day(mut s)
+    assert prompt_for(s, 0u8).kind == PROMPT_READY
+    tk_start_night(mut s)
+    assert prompt_for(s, 0u8).kind == PROMPT_NONE
+    damage_player(mut s, 0u64, 9999.0, Z_WALKER, 0.0, 0.0)
+    assert prompt_for(s, 0u8).kind == PROMPT_NONE
+}
+
+test "pad near returns nearest pad in reach or minus one" {
+    let s = sys_day(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR), 214u64)
+    tk_place(mut s, 0u64, s.pad_x[0], s.pad_z[0])
+    assert pad_near(s, 0u8) == 0
+    tk_place(mut s, 0u64, 28.0, 10.0)
+    assert pad_near(s, 0u8) == -1
+    tk_place(mut s, 0u64, 26.0, 15.0)
+    assert pad_near(s, 0u8) == 0
+    assert pad_near(s, 9u8) == -1
+}
+
+test "snapshot round trips busy state and rejects truncations safely" {
+    let s = sys_day(tk_setup(CLASS_ENGINEER, W_SMG, W_WRENCH), 215u64)
+    // build a structure and damage it
+    s.players[0].x = s.pad_x[0]; s.players[0].z = s.pad_z[0]
+    let b = tk_inputs()
+    b[0].build_choice = S_AUTOGUN + 1u8
+    b[0].build_pad = 0u8
+    step(mut s, b)
+    // add zombies, boss, projectile, pool, crate
+    let _ = tk_add_zombie(mut s, Z_WALKER, 25.0, 22.0)
+    let _ = tk_add_boss(mut s, BOSS_ZERO, 18.0, 18.0)
+    spawn_acid_glob(mut s, 30.0, 30.0, 28.0, 24.0, 10.0, 20.0, true)
+    s.pools.push(Pool { x: 20.0, z: 20.0, r: 1.6, t: 1.0, dur: 2.5, dps: 7.0, tick_t: 0.2, by_zombie: true })
+    sys_place_crate(mut s, CRATE_MED, 20.0, 22.0)
+    tk_place(mut s, 0u64, 20.0, 22.0)
+    let press = tk_inputs()
+    press[0].interact_pressed = true
+    step(mut s, press)
+    for _i in 0..4u32 { step(mut s, tk_inputs()) }
+    let bytes = encode_snapshot(s)
+    let back = decode_snapshot(bytes) ?? Sim {}
+    assert encode_snapshot(back) == bytes
+    assert back.structures.len() == s.structures.len()
+    assert back.zombies.len() == s.zombies.len()
+    assert back.projectiles.len() == s.projectiles.len()
+    assert back.events.len() == s.events.len()
+    // truncations fail cleanly via fallback sentinel
+    let cuts: [u64; 7] = [0u64, 1u64, 4u64, 17u64, bytes.len() / 2u64, bytes.len() - 1u64, bytes.len() - 8u64]
+    for i in 0..cuts.len() {
+        let cut = cuts[i]
+        if cut < bytes.len() {
+            let part = bytes.slice(0u64, cut)
+            let x = decode_snapshot(part) ?? Sim { night: 0u8 }
+            assert x.night == 0u8
+        }
+    }
+    // flipping bytes never traps; decode either fails or returns a bounded sim
+    for k in 0..12u64 {
+        let flipped = bytes.clone()
+        let at = (k * 97u64) % flipped.len()
+        flipped[at] = flipped[at] ^ 0x5Au8
+        let y = decode_snapshot(flipped) ?? Sim { night: 0u8 }
+        if y.night != 0u8 {
+            assert y.flow.len() == GRID_CELLS
+            assert y.players.len() == 4u64
+        }
+    }
+}
+
+test "fog modifier leaves simulation state identical" {
+    let p = tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)
+    let a = new_night(0u8, 2u8, DIFF_WARDEN, M_NONE, 216u64, [p, PlayerSetup {}, PlayerSetup {}, PlayerSetup {}], 1u8, 100u32)
+    let b = new_night(0u8, 2u8, DIFF_WARDEN, M_FOG, 216u64, [p, PlayerSetup {}, PlayerSetup {}, PlayerSetup {}], 1u8, 100u32)
+    assert a.crates.len() == b.crates.len()
+    for i in 0..a.crates.len() {
+        assert a.crates[i].x == b.crates[i].x && a.crates[i].z == b.crates[i].z && a.crates[i].kind == b.crates[i].kind
+    }
+    assert a.zombies.len() == b.zombies.len()
+    for i in 0..a.zombies.len() {
+        assert a.zombies[i].x == b.zombies[i].x && a.zombies[i].z == b.zombies[i].z && a.zombies[i].kind == b.zombies[i].kind
+    }
+    assert a.power_cap == b.power_cap
+}
+
+test "nightmare difficulty scales zombie stats and wave count" {
+    let p = tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)
+    let a = new_night(0u8, 5u8, DIFF_WARDEN, M_NONE, 217u64, [p, PlayerSetup {}, PlayerSetup {}, PlayerSetup {}], 1u8, 0u32)
+    let b = new_night(0u8, 5u8, DIFF_NIGHTMARE, M_NONE, 217u64, [p, PlayerSetup {}, PlayerSetup {}, PlayerSetup {}], 1u8, 0u32)
+    tk_strip_day(mut a)
+    tk_strip_day(mut b)
+    let ida = spawn_zombie(mut a, Z_WALKER, 20.0, 22.0, false, BOSS_NONE, false)
+    let idb = spawn_zombie(mut b, Z_WALKER, 20.0, 22.0, false, BOSS_NONE, false)
+    let za = tk_zmob(a, ida)
+    let zb = tk_zmob(b, idb)
+    assert za.hp == fx_round(30.0 * hp_scale(5u8) * diff_hp(DIFF_WARDEN))
+    assert zb.hp == fx_round(30.0 * hp_scale(5u8) * diff_hp(DIFF_NIGHTMARE))
+    assert std.f32.abs(zb.dmg_player / za.dmg_player - 1.25) < 0.001
+    assert wave_comp(5u8, DIFF_NIGHTMARE, M_NONE, 0u8).total > wave_comp(5u8, DIFF_WARDEN, M_NONE, 0u8).total
+}
+
+test "dead players are skipped by input" {
+    let p0 = tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)
+    let p1 = tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)
+    let s = new_night(0u8, 1u8, DIFF_WARDEN, M_NONE, 218u64, [p0, p1, PlayerSetup {}, PlayerSetup {}], 2u8, 0u32)
+    tk_strip_day(mut s)
+    tk_place(mut s, 0u64, 20.0, 22.0)
+    s.players[0].alive = false
+    s.players[0].downed = false
+    s.players[0].hp = 0
+    let _ = tk_add_zombie(mut s, Z_WALKER, 21.0, 22.0)
+    let inp = tk_inputs()
+    inp[0] = tk_fire(30.0, 22.0, 0u32)
+    step(mut s, inp)
+    assert tk_count_events(s, 0u8) == 0u32
+    assert s.players[0].ammo == s.players[0].gun_st.mag
+}
+
+test "long chaos scenario keeps positions finite and bounds intact" {
+    let p = tk_setup(CLASS_RANGER, W_SMG, W_CROWBAR)
+    let s = new_night(0u8, 3u8, DIFF_WARDEN, M_NONE, 219u64, [p, PlayerSetup {}, PlayerSetup {}, PlayerSetup {}], 1u8, 50u32)
+    tk_strip_day(mut s)
+    for i in 0..12u32 {
+        let ang = i.to_f32() * 0.55
+        let _ = tk_add_zombie(mut s, if i % 3u32 == 0u32 { Z_RUNNER } else { Z_WALKER }, 28.0 + std.f32.cos(ang) * 12.0, 24.0 + std.f32.sin(ang) * 9.0)
+    }
+    for t in 0..240u32 {
+        let inp = tk_inputs()
+        inp[0].walk = true
+        inp[0].aim_x = 28.0 + std.f32.cos(t.to_f32() * 0.07) * 8.0
+        inp[0].aim_z = 24.0 + std.f32.sin(t.to_f32() * 0.07) * 8.0
+        inp[0].fire = (t % 9u32) < 5u32
+        step(mut s, inp)
+        if s.phase == PHASE_DEFEAT || s.phase == PHASE_DAWN { break }
+    }
+    assert s.scrap >= 0u32
+    for i in 0..s.zombies.len() {
+        let z = s.zombies[i]
+        assert std.f32.is_finite(z.x) && std.f32.is_finite(z.z)
+        assert z.hp > 0 && z.hp <= z.max_hp
+        assert z.x >= 0.0 && z.x <= MAP_W && z.z >= 0.0 && z.z <= MAP_H
+    }
+    for i in 0..4u64 {
+        let pl = s.players[i]
+        assert std.f32.is_finite(pl.x) && std.f32.is_finite(pl.z)
+        assert pl.hp >= 0 && pl.hp <= pl.max_hp
+    }
+    if s.phase != PHASE_DEFEAT {
+        assert s.hearth_hp > 0 && s.hearth_hp <= s.hearth_max
+    }
+}

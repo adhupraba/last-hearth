@@ -1,0 +1,202 @@
+namespace lh.core
+
+// Test-only helpers for building deterministic sim scenarios without IO.
+
+pub fn tk_inputs() -> [Input; 4] {
+    [Input {}, Input {}, Input {}, Input {}]
+}
+
+pub fn tk_place(mut s: Sim, pi: u64, x: f32, z: f32) -> () {
+    s.players[pi].x = x
+    s.players[pi].z = z
+}
+
+pub fn tk_freeze_zombie(mut s: Sim, id: u32) -> () {
+    let ix = find_zombie_ix(s, id)
+    if ix >= 0 {
+        let u = ix.to_u64()
+        s.zombies[u].stagger_t = 999.0
+    }
+}
+
+pub fn tk_fire(aim_x: f32, aim_z: f32, target: u32) -> Input {
+    let inp = Input {}
+    inp.aim_x = aim_x
+    inp.aim_z = aim_z
+    inp.fire = true
+    inp.fire_target = target
+    inp
+}
+
+pub fn tk_count_events(s: Sim, tag: u8) -> u32 {
+    let c = 0u32
+    for i in 0..s.events.len() {
+        if event_tag(s.events[i]) == tag { c += 1u32 }
+    }
+    c
+}
+
+pub fn tk_setup(cls: u8, gun_base: u8, melee_base: u8) -> PlayerSetup {
+    let save = new_save("Test", DIFF_WARDEN, 1u64)
+    save.members[0].class_id = cls
+    let gi = armory_add(mut save, WeaponInst { base: gun_base, tier: 0u8, affix_a: AFFIX_NONE, affix_b: AFFIX_NONE })
+    let mi = armory_add(mut save, WeaponInst { base: melee_base, tier: 0u8, affix_a: AFFIX_NONE, affix_b: AFFIX_NONE })
+    save.members[0].equipped_gun = gi
+    save.members[0].equipped_melee = mi
+    make_setup(save, 0u64)
+}
+
+pub fn tk_setup_cards(cls: u8, gun_base: u8, melee_base: u8, card: u8, stacks: u8) -> PlayerSetup {
+    let save = new_save("Test", DIFF_WARDEN, 1u64)
+    save.members[0].class_id = cls
+    let gi = armory_add(mut save, WeaponInst { base: gun_base, tier: 0u8, affix_a: AFFIX_NONE, affix_b: AFFIX_NONE })
+    let mi = armory_add(mut save, WeaponInst { base: melee_base, tier: 0u8, affix_a: AFFIX_NONE, affix_b: AFFIX_NONE })
+    save.members[0].equipped_gun = gi
+    save.members[0].equipped_melee = mi
+    save.members[0].cards.push(CardStack { card, stacks })
+    make_setup(save, 0u64)
+}
+
+/// Zeroes crit chance on both weapons so deterministic damage assertions are exact.
+pub fn tk_zero_crit(setup: PlayerSetup) -> PlayerSetup {
+    let p = setup
+    p.gun_st.crit = 0.0
+    p.melee_st.crit = 0.0
+    p
+}
+
+/// Same but only the gun crit is zeroed.
+pub fn tk_no_gun_crit(setup: PlayerSetup) -> PlayerSetup {
+    let p = setup
+    p.gun_st.crit = 0.0
+    p
+}
+
+pub fn tk_party(setup: PlayerSetup) -> [PlayerSetup; 4] {
+    [setup, PlayerSetup {}, PlayerSetup {}, PlayerSetup {}]
+}
+
+pub fn tk_night(map_id: u8, night: u8, modifier: u8, seed: u64, party: [PlayerSetup; 4], count: u8, scrap: u32) -> Sim {
+    new_night(map_id, night, DIFF_WARDEN, modifier, seed, party, count, scrap)
+}
+
+pub fn tk_solo(night: u8, seed: u64) -> Sim {
+    let p = tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)
+    new_night(0u8, night, DIFF_WARDEN, M_NONE, seed, tk_party(p), 1u8, 200u32)
+}
+
+/// Clears crates and day stragglers for focused scenario tests.
+pub fn tk_strip_day(mut s: Sim) -> () {
+    s.zombies.clear()
+    s.crates.clear()
+    s.crates_total = 0u8
+}
+
+/// Jumps to the first night tick (day ends immediately with empty inputs).
+pub fn tk_start_night(mut s: Sim) -> () {
+    if s.phase == PHASE_DAY {
+        s.day_ticks_left = 1u32
+        step(mut s, tk_inputs())
+    }
+}
+
+/// Steps `n` ticks with empty inputs.
+pub fn tk_idle(mut s: Sim, n: u32) -> () {
+    for _i in 0..n { step(mut s, tk_inputs()) }
+}
+
+/// Adds a zombie with raw (unscaled) night-1 stats and zero scrap chance.
+pub fn tk_add_zombie(mut s: Sim, kind: u8, x: f32, z: f32) -> u32 {
+    let def = zombie_def(kind)
+    let id = s.next_id
+    s.next_id += 1u32
+    let zb = Zombie {
+        id,
+        kind,
+        x, z,
+        hp: def.hp,
+        max_hp: def.hp,
+        speed: def.spd_min,
+        dmg_player: def.dmg_player,
+        dmg_struct: def.dmg_struct,
+        radius: def.radius,
+        attack_period: def.cd,
+        xp: def.xp,
+        scrap_chance: 0.0,
+        target_kind: TK_HEARTH,
+    }
+    s.zombies.push(zb)
+    id
+}
+
+/// Adds a boss with the boss definition's base stats (unscaled), zero scrap chance.
+pub fn tk_add_boss(mut s: Sim, boss_kind: u8, x: f32, z: f32) -> u32 {
+    let bd = boss_def(boss_kind)
+    let id = s.next_id
+    s.next_id += 1u32
+    let zb = Zombie {
+        id,
+        kind: Z_BOSS,
+        x, z,
+        hp: bd.hp,
+        max_hp: bd.hp,
+        speed: 0.75,
+        dmg_player: 28.0,
+        dmg_struct: 80.0 * bd.struct_mult,
+        radius: 1.10,
+        attack_period: bd.slam_cd,
+        xp: 60u32,
+        scrap_chance: 0.0,
+        boss: true,
+        boss_kind,
+        summon_t: bd.summon_every,
+        spit_t: bd.spit_every,
+    }
+    s.zombies.push(zb)
+    id
+}
+
+pub fn tk_zmob(s: Sim, id: u32) -> Zombie {
+    let ix = find_zombie_ix(s, id)
+    if ix >= 0 { return s.zombies[ix.to_u64()] }
+    Zombie {}
+}
+
+pub fn tk_find_event(s: Sim, kind_tag: u8) -> i64 {
+    for i in 0..s.events.len() {
+        if event_tag(s.events[i]) == kind_tag { return i.to_i64() }
+    }
+    -1i64
+}
+
+pub fn event_tag(ev: Event) -> u8 {
+    match ev {
+        Event.Shot { .. } => 0u8
+        Event.Melee { .. } => 1u8
+        Event.Hit { .. } => 2u8
+        Event.ZombieDied { .. } => 3u8
+        Event.Explosion { .. } => 4u8
+        Event.AcidSplat { .. } => 5u8
+        Event.ShockZap { .. } => 6u8
+        Event.StructureBuilt { .. } => 7u8
+        Event.StructureBroken { .. } => 8u8
+        Event.Repaired { .. } => 9u8
+        Event.CrateOpened { .. } => 10u8
+        Event.WeaponDropped { .. } => 11u8
+        Event.Healed { .. } => 12u8
+        Event.Ability { .. } => 13u8
+        Event.PlayerDowned { .. } => 14u8
+        Event.PlayerRevived { .. } => 15u8
+        Event.PlayerDied { .. } => 16u8
+        Event.WaveStarted { .. } => 17u8
+        Event.BossSpawned { .. } => 18u8
+        Event.BossEnraged { .. } => 19u8
+        Event.HearthHit { .. } => 20u8
+        Event.Dawn => 21u8
+        Event.Defeat { .. } => 22u8
+        Event.PhaseChanged { .. } => 23u8
+        Event.ScrapGained { .. } => 24u8
+        Event.Overclock { .. } => 25u8
+        Event.Summon { .. } => 26u8
+    }
+}

@@ -1,0 +1,164 @@
+namespace lh.core
+
+// Extra behaviour tests: movement, collision, aggro radii, taunt expiry, cards, loot determinism.
+
+priv fn ex_day(setup: PlayerSetup, seed: u64) -> Sim {
+    let s = new_night(0u8, 1u8, DIFF_WARDEN, M_NONE, seed, [setup, PlayerSetup {}, PlayerSetup {}, PlayerSetup {}], 1u8, 200u32)
+    tk_strip_day(mut s)
+    tk_place(mut s, 0u64, 20.0, 22.0)
+    s
+}
+
+test "walk moves toward cursor and stops at the cursor point" {
+    let s = ex_day(tk_setup(CLASS_RANGER, W_RIFLE, W_CROWBAR), 300u64)
+    let inp = tk_inputs()
+    inp[0].walk = true
+    inp[0].aim_x = 22.0
+    inp[0].aim_z = 22.0
+    step(mut s, inp)
+    assert s.players[0].x > 20.05 && s.players[0].x < 20.3
+    for _i in 0..20u32 { step(mut s, inp) }
+    assert std.f32.abs(s.players[0].x - 22.0) < 0.02
+    assert std.f32.abs(s.players[0].z - 22.0) < 0.02
+}
+
+test "player is blocked by static props" {
+    let s = ex_day(tk_setup(CLASS_RANGER, W_RIFLE, W_CROWBAR), 301u64)
+    // house at (10, 6) spans x 7.5..12.5, z 4..8
+    tk_place(mut s, 0u64, 6.5, 6.0)
+    let inp = tk_inputs()
+    inp[0].walk = true
+    inp[0].aim_x = 16.0
+    inp[0].aim_z = 6.0
+    for _i in 0..80u32 { step(mut s, inp) }
+    assert s.players[0].x < 7.5
+    assert s.players[0].x > 6.9
+}
+
+test "players softly separate when overlapping" {
+    let p0 = tk_setup(CLASS_RANGER, W_RIFLE, W_CROWBAR)
+    let p1 = tk_setup(CLASS_RANGER, W_RIFLE, W_CROWBAR)
+    let s = new_night(0u8, 1u8, DIFF_WARDEN, M_NONE, 302u64, [p0, p1, PlayerSetup {}, PlayerSetup {}], 2u8, 0u32)
+    tk_strip_day(mut s)
+    tk_place(mut s, 0u64, 20.0, 22.0)
+    tk_place(mut s, 1u64, 20.2, 22.0)
+    step(mut s, tk_inputs())
+    let dx = s.players[0].x - s.players[1].x
+    let dz = s.players[0].z - s.players[1].z
+    let d = std.f32.sqrt(dx * dx + dz * dz)
+    assert d >= 0.75
+}
+
+test "runners aggro at six metres while walkers need five" {
+    let s = new_night(0u8, 1u8, DIFF_WARDEN, M_NONE, 303u64, tk_party(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 1u8, 0u32)
+    tk_strip_day(mut s)
+    tk_place(mut s, 0u64, 20.0, 20.0)
+    for i in 0..8u32 {
+        let ang = i.to_f32() * 0.785398
+        let x = 20.0 + std.f32.cos(ang) * 5.5
+        let z = 20.0 + std.f32.sin(ang) * 5.5
+        let _ = tk_add_zombie(mut s, Z_RUNNER, x, z)
+        let _ = tk_add_zombie(mut s, Z_WALKER, x, z)
+    }
+    step(mut s, tk_inputs())
+    let runner_aggro = 0u32
+    let walker_aggro = 0u32
+    for i in 0..s.zombies.len() {
+        if s.zombies[i].target_kind == TK_PLAYER {
+            if s.zombies[i].kind == Z_RUNNER { runner_aggro += 1u32 }
+            if s.zombies[i].kind == Z_WALKER { walker_aggro += 1u32 }
+        }
+    }
+    assert runner_aggro > 0u32
+    assert walker_aggro == 0u32
+}
+
+test "taunt holds zombies then expires back to the hearth" {
+    let s = new_night(0u8, 1u8, DIFF_WARDEN, M_NONE, 304u64, tk_party(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 1u8, 0u32)
+    tk_strip_day(mut s)
+    tk_place(mut s, 0u64, 20.0, 22.0)
+    let zid = tk_add_zombie(mut s, Z_WALKER, 26.0, 22.0)   // within 7, outside 5m aggro
+    let cast = tk_inputs()
+    cast[0].ability = true
+    step(mut s, cast)
+    let ix = find_zombie_ix(s, zid).to_u64()
+    assert s.zombies[ix].target_kind == TK_PLAYER
+    assert s.zombies[ix].taunt_t > 3.9
+    // move the vanguard far away so only the taunt timer keeps the target
+    tk_place(mut s, 0u64, 50.0, 5.0)
+    tk_idle(mut s, 30u32)
+    let ix2 = find_zombie_ix(s, zid).to_u64()
+    assert s.zombies[ix2].target_kind == TK_PLAYER
+    tk_idle(mut s, 100u32)
+    let ix3 = find_zombie_ix(s, zid).to_u64()
+    assert s.zombies[ix3].target_kind == TK_HEARTH
+    assert s.zombies[ix3].taunt_t == 0.0
+}
+
+test "plating card adds damage reduction" {
+    let p = tk_setup_cards(CLASS_RANGER, W_RIFLE, W_CROWBAR, CARD_PLATING, 1u8)
+    let s = ex_day(p, 305u64)
+    assert std.f32.abs(s.players[0].armor - 0.08) < 0.001
+    damage_player(mut s, 0u64, 50.0, Z_WALKER, 0.0, 0.0)
+    // 50 * 0.92 = 46
+    assert s.players[0].hp == 100 - 46
+}
+
+test "turret damage card raises autogun shot damage" {
+    let p = tk_zero_crit(tk_setup_cards(CLASS_VANGUARD, W_PISTOL, W_CROWBAR, CARD_TURRET_DMG, 1u8))
+    let s = ex_day(p, 306u64)
+    s.players[0].x = s.pad_x[0]; s.players[0].z = s.pad_z[0]
+    let b = tk_inputs()
+    b[0].build_choice = S_AUTOGUN + 1u8
+    b[0].build_pad = 0u8
+    step(mut s, b)
+    let st = s.structures[0]
+    let z = tk_add_zombie(mut s, Z_BRUTE, st.x + 5.0, st.z)
+    tk_freeze_zombie(mut s, z)
+    step(mut s, tk_inputs())
+    let zhp = tk_zmob(s, z).hp
+    // 12 * 1.2 = 14.4 -> 14 (or a 1.5% crit for 23)
+    assert zhp == 320 - 14 || zhp == 320 - 23
+}
+
+test "day straggler bites a nearby player" {
+    let s = ex_day(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR), 307u64)
+    let z = tk_add_zombie(mut s, Z_WALKER, 21.0, 22.0)
+    let ix = find_zombie_ix(s, z).to_u64()
+    s.zombies[ix].straggler = true
+    s.zombies[ix].xp = 0u32
+    step(mut s, tk_inputs())
+    // 6 damage * 0.88 armor = 5.28 -> 5
+    assert s.players[0].hp == 150 - 5
+}
+
+test "crate loot sequence is deterministic for the same seed" {
+    let p = tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)
+    let a = new_night(0u8, 4u8, DIFF_WARDEN, M_NONE, 308u64, [p, PlayerSetup {}, PlayerSetup {}, PlayerSetup {}], 1u8, 100u32)
+    let b = new_night(0u8, 4u8, DIFF_WARDEN, M_NONE, 308u64, [p, PlayerSetup {}, PlayerSetup {}, PlayerSetup {}], 1u8, 100u32)
+    tk_strip_day(mut a)
+    tk_strip_day(mut b)
+    a.crates.push(Crate { id: 950u32, x: 20.0, z: 22.0, kind: CRATE_TECH })
+    b.crates.push(Crate { id: 950u32, x: 20.0, z: 22.0, kind: CRATE_TECH })
+    for _i in 0..25u32 {
+        a.crates[0].opened = false
+        b.crates[0].opened = false
+        open_crate(mut a, 0u64, 0u8)
+        open_crate(mut b, 0u64, 0u8)
+    }
+    assert a.scrap == b.scrap
+    assert a.events.len() == b.events.len()
+    assert encode_snapshot(a) == encode_snapshot(b)
+}
+
+test "medkit cannot be used at full health or with zero medkits" {
+    let s = ex_day(tk_setup(CLASS_RANGER, W_RIFLE, W_CROWBAR), 309u64)
+    let inp = tk_inputs()
+    inp[0].medkit = true
+    step(mut s, inp)
+    assert s.players[0].medkit_t == 0.0   // full hp
+    s.players[0].hp = 50
+    s.players[0].medkits = 0u8
+    step(mut s, inp)
+    assert s.players[0].medkit_t == 0.0   // no medkits
+}

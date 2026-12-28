@@ -1,0 +1,641 @@
+namespace lh.core
+
+// Binary codec helpers for snapshots: primitives, struct and event encoders/decoders.
+
+// Deterministic binary snapshot encode/decode with bounds validation.
+// Flow field and props are derived from map_id on decode.
+
+@derive(Copy, Eq)
+pub enum SnapError { Bad }
+
+// ---------------------------------------------------------------- encoding primitives
+
+priv fn enc_u8(mut out: Vec<u8>, v: u8) -> () { out.push(v) }
+priv fn enc_bool(mut out: Vec<u8>, v: bool) -> () { out.push(if v { 1u8 } else { 0u8 }) }
+
+priv fn enc_u16(mut out: Vec<u8>, v: u16) -> () {
+    out.push((v & 255u16).to_u8())
+    out.push(((v >> 8) & 255u16).to_u8())
+}
+
+priv fn enc_u32(mut out: Vec<u8>, v: u32) -> () {
+    out.push((v & 255u32).to_u8())
+    out.push(((v >> 8) & 255u32).to_u8())
+    out.push(((v >> 16) & 255u32).to_u8())
+    out.push(((v >> 24) & 255u32).to_u8())
+}
+
+priv fn enc_u64(mut out: Vec<u8>, v: u64) -> () {
+    enc_u32(mut out, (v & 0xFFFF_FFFFu64).to_u32())
+    enc_u32(mut out, (v >> 32).to_u32())
+}
+
+priv fn enc_i32(mut out: Vec<u8>, v: i32) -> () { enc_u32(mut out, v.to_u32()) }
+priv fn enc_i8(mut out: Vec<u8>, v: i8) -> () { enc_u8(mut out, v.to_u8()) }
+priv fn enc_f32(mut out: Vec<u8>, v: f32) -> () { enc_u32(mut out, std.f32.to_bits(v)) }
+
+// ---------------------------------------------------------------- decoding primitives
+
+priv fn dec_u8(b: [u8], mut i: u64) -> u8 fails { SnapError } {
+    if i >= b.len() { fail SnapError.Bad }
+    let v = b[i]
+    i += 1u64
+    v
+}
+
+priv fn dec_bool(b: [u8], mut i: u64) -> bool fails { SnapError } {
+    let v = dec_u8(b, mut i)?
+    if v == 0u8 { return false }
+    if v == 1u8 { return true }
+    fail SnapError.Bad
+}
+
+priv fn dec_u16(b: [u8], mut i: u64) -> u16 fails { SnapError } {
+    let a = dec_u8(b, mut i)?.to_u32()
+    let c = dec_u8(b, mut i)?.to_u32()
+    (a | (c << 8)).to_u16()
+}
+
+priv fn dec_u32(b: [u8], mut i: u64) -> u32 fails { SnapError } {
+    let a = dec_u8(b, mut i)?.to_u32()
+    let c = dec_u8(b, mut i)?.to_u32()
+    let d = dec_u8(b, mut i)?.to_u32()
+    let e = dec_u8(b, mut i)?.to_u32()
+    a | (c << 8) | (d << 16) | (e << 24)
+}
+
+priv fn dec_u64(b: [u8], mut i: u64) -> u64 fails { SnapError } {
+    let lo = dec_u32(b, mut i)?.to_u64()
+    let hi = dec_u32(b, mut i)?.to_u64()
+    lo | (hi << 32)
+}
+
+priv fn dec_i32(b: [u8], mut i: u64) -> i32 fails { SnapError } {
+    dec_u32(b, mut i)?.to_i32()
+}
+
+priv fn dec_i8(b: [u8], mut i: u64) -> i8 fails { SnapError } {
+    dec_u8(b, mut i)?.to_i8()
+}
+
+priv fn dec_f32(b: [u8], mut i: u64) -> f32 fails { SnapError } {
+    std.f32.from_bits(dec_u32(b, mut i)?)
+}
+
+priv fn chk_finite(v: f32) -> () fails { SnapError } {
+    if !std.f32.is_finite(v) { fail SnapError.Bad }
+}
+
+priv fn chk_pos(v: f32) -> () fails { SnapError } {
+    if !std.f32.is_finite(v) { fail SnapError.Bad }
+    if v < -64.0 || v > 256.0 { fail SnapError.Bad }
+}
+
+priv fn chk_count(n: u32, max: u32) -> () fails { SnapError } {
+    if n > max { fail SnapError.Bad }
+}
+
+// ---------------------------------------------------------------- struct encoders
+
+priv fn enc_weapon_inst(mut out: Vec<u8>, w: WeaponInst) -> () {
+    enc_u8(mut out, w.base)
+    enc_u8(mut out, w.tier)
+    enc_u8(mut out, w.affix_a)
+    enc_u8(mut out, w.affix_b)
+}
+
+priv fn dec_weapon_inst(b: [u8], mut i: u64) -> WeaponInst fails { SnapError } {
+    let base = dec_u8(b, mut i)?
+    let tier = dec_u8(b, mut i)?
+    let a = dec_u8(b, mut i)?
+    let c = dec_u8(b, mut i)?
+    if base >= NUM_WEAPONS || tier > 3u8 { fail SnapError.Bad }
+    if a != AFFIX_NONE && a >= NUM_AFFIXES { fail SnapError.Bad }
+    if c != AFFIX_NONE && c >= NUM_AFFIXES { fail SnapError.Bad }
+    WeaponInst { base, tier, affix_a: a, affix_b: c }
+}
+
+priv fn enc_wstats(mut out: Vec<u8>, w: WStats) -> () {
+    enc_u8(mut out, w.kind)
+    enc_f32(mut out, w.dmg)
+    enc_f32(mut out, w.rate)
+    enc_f32(mut out, w.reload)
+    enc_f32(mut out, w.range)
+    enc_u8(mut out, w.mag)
+    enc_u8(mut out, w.pellets)
+    enc_f32(mut out, w.spread)
+    enc_u8(mut out, w.pierce)
+    enc_f32(mut out, w.crit)
+    enc_f32(mut out, w.crit_mult)
+    enc_f32(mut out, w.knock)
+    enc_f32(mut out, w.arc)
+    enc_f32(mut out, w.falloff)
+    enc_f32(mut out, w.burn)
+    enc_f32(mut out, w.slow)
+    enc_f32(mut out, w.splash_frac)
+    enc_f32(mut out, w.hunter_mult)
+    enc_f32(mut out, w.splash)
+    enc_f32(mut out, w.splash_r)
+    enc_f32(mut out, w.flight)
+}
+
+priv fn dec_wstats(b: [u8], mut i: u64) -> WStats fails { SnapError } {
+    let w = WStats {}
+    w.kind = dec_u8(b, mut i)?
+    if w.kind > WKIND_MELEE { fail SnapError.Bad }
+    w.dmg = dec_f32(b, mut i)?
+    w.rate = dec_f32(b, mut i)?
+    w.reload = dec_f32(b, mut i)?
+    w.range = dec_f32(b, mut i)?
+    w.mag = dec_u8(b, mut i)?
+    w.pellets = dec_u8(b, mut i)?
+    w.spread = dec_f32(b, mut i)?
+    w.pierce = dec_u8(b, mut i)?
+    w.crit = dec_f32(b, mut i)?
+    w.crit_mult = dec_f32(b, mut i)?
+    w.knock = dec_f32(b, mut i)?
+    w.arc = dec_f32(b, mut i)?
+    w.falloff = dec_f32(b, mut i)?
+    w.burn = dec_f32(b, mut i)?
+    w.slow = dec_f32(b, mut i)?
+    w.splash_frac = dec_f32(b, mut i)?
+    w.hunter_mult = dec_f32(b, mut i)?
+    w.splash = dec_f32(b, mut i)?
+    w.splash_r = dec_f32(b, mut i)?
+    w.flight = dec_f32(b, mut i)?
+    // finiteness of the fields used in math each tick
+    chk_finite(w.dmg)?; chk_finite(w.rate)?; chk_finite(w.reload)?; chk_finite(w.range)?
+    chk_finite(w.spread)?; chk_finite(w.crit)?; chk_finite(w.crit_mult)?; chk_finite(w.knock)?
+    chk_finite(w.arc)?; chk_finite(w.falloff)?; chk_finite(w.burn)?; chk_finite(w.slow)?
+    chk_finite(w.splash_frac)?; chk_finite(w.hunter_mult)?; chk_finite(w.splash)?
+    chk_finite(w.splash_r)?; chk_finite(w.flight)?
+    w
+}
+
+priv fn enc_build_mods(mut out: Vec<u8>, m: BuildMods) -> () {
+    enc_f32(mut out, m.dmg_mult)
+    enc_f32(mut out, m.rof_mult)
+    enc_f32(mut out, m.reload_mult)
+    enc_f32(mut out, m.speed_mult)
+    enc_i32(mut out, m.max_hp_add)
+    enc_f32(mut out, m.armor_add)
+    enc_f32(mut out, m.crit_add)
+    enc_f32(mut out, m.crit_dmg_add)
+    enc_u8(mut out, m.pierce_add)
+    enc_f32(mut out, m.knock_mult)
+    enc_f32(mut out, m.scrap_mult)
+    enc_f32(mut out, m.ability_cd_mult)
+    enc_f32(mut out, m.revive_speed_mult)
+    enc_f32(mut out, m.on_hit_burn)
+    enc_f32(mut out, m.on_hit_chill)
+    enc_f32(mut out, m.on_hit_splash)
+    enc_i32(mut out, m.kill_heal)
+    enc_bool(mut out, m.adrenaline)
+    enc_f32(mut out, m.turret_dmg_mult)
+    enc_f32(mut out, m.turret_rof_mult)
+    enc_f32(mut out, m.struct_hp_mult)
+    enc_f32(mut out, m.repair_mult)
+    enc_f32(mut out, m.hearth_armor)
+    enc_u8(mut out, m.medkit_max_add)
+    enc_u8(mut out, m.bulwark_stacks)
+    enc_u8(mut out, m.deadeye_stacks)
+    enc_u8(mut out, m.overclock_stacks)
+    enc_u8(mut out, m.fieldkit_stacks)
+}
+
+priv fn dec_build_mods(b: [u8], mut i: u64) -> BuildMods fails { SnapError } {
+    let m = BuildMods {}
+    m.dmg_mult = dec_f32(b, mut i)?
+    m.rof_mult = dec_f32(b, mut i)?
+    m.reload_mult = dec_f32(b, mut i)?
+    m.speed_mult = dec_f32(b, mut i)?
+    m.max_hp_add = dec_i32(b, mut i)?
+    m.armor_add = dec_f32(b, mut i)?
+    m.crit_add = dec_f32(b, mut i)?
+    m.crit_dmg_add = dec_f32(b, mut i)?
+    m.pierce_add = dec_u8(b, mut i)?
+    m.knock_mult = dec_f32(b, mut i)?
+    m.scrap_mult = dec_f32(b, mut i)?
+    m.ability_cd_mult = dec_f32(b, mut i)?
+    m.revive_speed_mult = dec_f32(b, mut i)?
+    m.on_hit_burn = dec_f32(b, mut i)?
+    m.on_hit_chill = dec_f32(b, mut i)?
+    m.on_hit_splash = dec_f32(b, mut i)?
+    m.kill_heal = dec_i32(b, mut i)?
+    m.adrenaline = dec_bool(b, mut i)?
+    m.turret_dmg_mult = dec_f32(b, mut i)?
+    m.turret_rof_mult = dec_f32(b, mut i)?
+    m.struct_hp_mult = dec_f32(b, mut i)?
+    m.repair_mult = dec_f32(b, mut i)?
+    m.hearth_armor = dec_f32(b, mut i)?
+    m.medkit_max_add = dec_u8(b, mut i)?
+    m.bulwark_stacks = dec_u8(b, mut i)?
+    m.deadeye_stacks = dec_u8(b, mut i)?
+    m.overclock_stacks = dec_u8(b, mut i)?
+    m.fieldkit_stacks = dec_u8(b, mut i)?
+    chk_finite(m.dmg_mult)?; chk_finite(m.rof_mult)?; chk_finite(m.reload_mult)?
+    chk_finite(m.speed_mult)?; chk_finite(m.armor_add)?; chk_finite(m.crit_add)?
+    chk_finite(m.crit_dmg_add)?; chk_finite(m.knock_mult)?; chk_finite(m.scrap_mult)?
+    chk_finite(m.ability_cd_mult)?; chk_finite(m.revive_speed_mult)?; chk_finite(m.on_hit_burn)?
+    chk_finite(m.on_hit_chill)?; chk_finite(m.on_hit_splash)?; chk_finite(m.turret_dmg_mult)?
+    chk_finite(m.turret_rof_mult)?; chk_finite(m.struct_hp_mult)?; chk_finite(m.repair_mult)?
+    chk_finite(m.hearth_armor)?
+    if m.medkit_max_add > 10u8 || m.bulwark_stacks > 10u8 || m.deadeye_stacks > 10u8 { fail SnapError.Bad }
+    if m.overclock_stacks > 10u8 || m.fieldkit_stacks > 10u8 { fail SnapError.Bad }
+    if m.pierce_add > 20u8 { fail SnapError.Bad }
+    if m.kill_heal < 0 || m.kill_heal > 100 { fail SnapError.Bad }
+    m
+}
+
+priv fn enc_player(mut out: Vec<u8>, p: Player) -> () {
+    enc_bool(mut out, p.active)
+    enc_u8(mut out, p.class_id)
+    enc_f32(mut out, p.x)
+    enc_f32(mut out, p.z)
+    enc_f32(mut out, p.kx)
+    enc_f32(mut out, p.kz)
+    enc_f32(mut out, p.face_x)
+    enc_f32(mut out, p.face_z)
+    enc_i32(mut out, p.hp)
+    enc_i32(mut out, p.max_hp)
+    enc_f32(mut out, p.armor)
+    enc_f32(mut out, p.speed)
+    enc_bool(mut out, p.alive)
+    enc_bool(mut out, p.downed)
+    enc_f32(mut out, p.bleedout)
+    enc_f32(mut out, p.revive_prog)
+    enc_u8(mut out, p.medkits)
+    enc_u8(mut out, p.medkit_max)
+    enc_f32(mut out, p.medkit_t)
+    enc_f32(mut out, p.ability_cd)
+    enc_f32(mut out, p.ability_cd_max)
+    enc_f32(mut out, p.ability_t)
+    enc_f32(mut out, p.ability_dur)
+    enc_f32(mut out, p.dodge_t)
+    enc_f32(mut out, p.dodge_cd)
+    enc_f32(mut out, p.dodge_dx)
+    enc_f32(mut out, p.dodge_dz)
+    enc_weapon_inst(mut out, p.gun)
+    enc_weapon_inst(mut out, p.melee)
+    enc_wstats(mut out, p.gun_st)
+    enc_wstats(mut out, p.melee_st)
+    enc_build_mods(mut out, p.mods)
+    enc_bool(mut out, p.using_melee)
+    enc_u8(mut out, p.ammo)
+    enc_f32(mut out, p.reload_t)
+    enc_f32(mut out, p.fire_cd)
+    enc_bool(mut out, p.ready)
+    enc_u32(mut out, p.kills)
+    enc_f32(mut out, p.hurt_t)
+    enc_f32(mut out, p.ability_flash)
+    enc_f32(mut out, p.interact_t)
+    enc_f32(mut out, p.repair_credit)
+}
+
+priv fn dec_player(b: [u8], mut i: u64) -> Player fails { SnapError } {
+    let p = Player {}
+    p.active = dec_bool(b, mut i)?
+    p.class_id = dec_u8(b, mut i)?
+    if p.class_id >= NUM_CLASSES { fail SnapError.Bad }
+    p.x = dec_f32(b, mut i)?
+    p.z = dec_f32(b, mut i)?
+    p.kx = dec_f32(b, mut i)?
+    p.kz = dec_f32(b, mut i)?
+    p.face_x = dec_f32(b, mut i)?
+    p.face_z = dec_f32(b, mut i)?
+    p.hp = dec_i32(b, mut i)?
+    p.max_hp = dec_i32(b, mut i)?
+    p.armor = dec_f32(b, mut i)?
+    p.speed = dec_f32(b, mut i)?
+    p.alive = dec_bool(b, mut i)?
+    p.downed = dec_bool(b, mut i)?
+    p.bleedout = dec_f32(b, mut i)?
+    p.revive_prog = dec_f32(b, mut i)?
+    p.medkits = dec_u8(b, mut i)?
+    p.medkit_max = dec_u8(b, mut i)?
+    p.medkit_t = dec_f32(b, mut i)?
+    p.ability_cd = dec_f32(b, mut i)?
+    p.ability_cd_max = dec_f32(b, mut i)?
+    p.ability_t = dec_f32(b, mut i)?
+    p.ability_dur = dec_f32(b, mut i)?
+    p.dodge_t = dec_f32(b, mut i)?
+    p.dodge_cd = dec_f32(b, mut i)?
+    p.dodge_dx = dec_f32(b, mut i)?
+    p.dodge_dz = dec_f32(b, mut i)?
+    p.gun = dec_weapon_inst(b, mut i)?
+    p.melee = dec_weapon_inst(b, mut i)?
+    p.gun_st = dec_wstats(b, mut i)?
+    p.melee_st = dec_wstats(b, mut i)?
+    p.mods = dec_build_mods(b, mut i)?
+    p.using_melee = dec_bool(b, mut i)?
+    p.ammo = dec_u8(b, mut i)?
+    p.reload_t = dec_f32(b, mut i)?
+    p.fire_cd = dec_f32(b, mut i)?
+    p.ready = dec_bool(b, mut i)?
+    p.kills = dec_u32(b, mut i)?
+    p.hurt_t = dec_f32(b, mut i)?
+    p.ability_flash = dec_f32(b, mut i)?
+    p.interact_t = dec_f32(b, mut i)?
+    p.repair_credit = dec_f32(b, mut i)?
+    chk_pos(p.x)?; chk_pos(p.z)?
+    chk_finite(p.kx)?; chk_finite(p.kz)?; chk_finite(p.face_x)?; chk_finite(p.face_z)?
+    chk_finite(p.armor)?; chk_finite(p.speed)?; chk_finite(p.bleedout)?; chk_finite(p.revive_prog)?
+    chk_finite(p.medkit_t)?; chk_finite(p.ability_cd)?; chk_finite(p.ability_cd_max)?
+    chk_finite(p.ability_t)?; chk_finite(p.ability_dur)?; chk_finite(p.dodge_t)?; chk_finite(p.dodge_cd)?
+    chk_finite(p.dodge_dx)?; chk_finite(p.dodge_dz)?; chk_finite(p.reload_t)?; chk_finite(p.fire_cd)?
+    chk_finite(p.hurt_t)?; chk_finite(p.ability_flash)?; chk_finite(p.interact_t)?; chk_finite(p.repair_credit)?
+    if p.max_hp < 1 || p.max_hp > 200000 { fail SnapError.Bad }
+    if p.hp < 0 || p.hp > p.max_hp { fail SnapError.Bad }
+    if p.medkit_max > 20u8 || p.medkits > p.medkit_max { fail SnapError.Bad }
+    p
+}
+
+priv fn enc_zombie(mut out: Vec<u8>, z: Zombie) -> () {
+    enc_u32(mut out, z.id)
+    enc_u8(mut out, z.kind)
+    enc_f32(mut out, z.x)
+    enc_f32(mut out, z.z)
+    enc_i32(mut out, z.hp)
+    enc_i32(mut out, z.max_hp)
+    enc_f32(mut out, z.speed)
+    enc_f32(mut out, z.dmg_player)
+    enc_f32(mut out, z.dmg_struct)
+    enc_f32(mut out, z.radius)
+    enc_f32(mut out, z.attack_cd)
+    enc_f32(mut out, z.attack_period)
+    enc_u32(mut out, z.xp)
+    enc_f32(mut out, z.scrap_chance)
+    enc_u8(mut out, z.target_kind)
+    enc_u32(mut out, z.target_id)
+    enc_f32(mut out, z.aggro_t)
+    enc_f32(mut out, z.aggro_check)
+    enc_f32(mut out, z.burn_t)
+    enc_f32(mut out, z.burn_dps)
+    enc_f32(mut out, z.slow_t)
+    enc_f32(mut out, z.slow_pct)
+    enc_f32(mut out, z.stagger_t)
+    enc_f32(mut out, z.move_x)
+    enc_f32(mut out, z.move_z)
+    enc_f32(mut out, z.walk_phase)
+    enc_bool(mut out, z.elite)
+    enc_bool(mut out, z.boss)
+    enc_u8(mut out, z.boss_kind)
+    enc_bool(mut out, z.enraged)
+    enc_f32(mut out, z.summon_t)
+    enc_f32(mut out, z.spit_t)
+    enc_f32(mut out, z.hit_flash)
+    enc_f32(mut out, z.attack_anim)
+    enc_bool(mut out, z.straggler)
+    enc_f32(mut out, z.stuck_t)
+    enc_f32(mut out, z.kx)
+    enc_f32(mut out, z.kz)
+    enc_i8(mut out, z.killer)
+    enc_f32(mut out, z.dot_acc)
+    enc_f32(mut out, z.taunt_t)
+    enc_i8(mut out, z.taunt_by)
+}
+
+priv fn dec_zombie(b: [u8], mut i: u64) -> Zombie fails { SnapError } {
+    let z = Zombie {}
+    z.id = dec_u32(b, mut i)?
+    z.kind = dec_u8(b, mut i)?
+    if z.kind >= NUM_ZOMBIE_KINDS { fail SnapError.Bad }
+    z.x = dec_f32(b, mut i)?
+    z.z = dec_f32(b, mut i)?
+    z.hp = dec_i32(b, mut i)?
+    z.max_hp = dec_i32(b, mut i)?
+    z.speed = dec_f32(b, mut i)?
+    z.dmg_player = dec_f32(b, mut i)?
+    z.dmg_struct = dec_f32(b, mut i)?
+    z.radius = dec_f32(b, mut i)?
+    z.attack_cd = dec_f32(b, mut i)?
+    z.attack_period = dec_f32(b, mut i)?
+    z.xp = dec_u32(b, mut i)?
+    z.scrap_chance = dec_f32(b, mut i)?
+    z.target_kind = dec_u8(b, mut i)?
+    z.target_id = dec_u32(b, mut i)?
+    z.aggro_t = dec_f32(b, mut i)?
+    z.aggro_check = dec_f32(b, mut i)?
+    z.burn_t = dec_f32(b, mut i)?
+    z.burn_dps = dec_f32(b, mut i)?
+    z.slow_t = dec_f32(b, mut i)?
+    z.slow_pct = dec_f32(b, mut i)?
+    z.stagger_t = dec_f32(b, mut i)?
+    z.move_x = dec_f32(b, mut i)?
+    z.move_z = dec_f32(b, mut i)?
+    z.walk_phase = dec_f32(b, mut i)?
+    z.elite = dec_bool(b, mut i)?
+    z.boss = dec_bool(b, mut i)?
+    z.boss_kind = dec_u8(b, mut i)?
+    z.enraged = dec_bool(b, mut i)?
+    z.summon_t = dec_f32(b, mut i)?
+    z.spit_t = dec_f32(b, mut i)?
+    z.hit_flash = dec_f32(b, mut i)?
+    z.attack_anim = dec_f32(b, mut i)?
+    z.straggler = dec_bool(b, mut i)?
+    z.stuck_t = dec_f32(b, mut i)?
+    z.kx = dec_f32(b, mut i)?
+    z.kz = dec_f32(b, mut i)?
+    z.killer = dec_i8(b, mut i)?
+    z.dot_acc = dec_f32(b, mut i)?
+    z.taunt_t = dec_f32(b, mut i)?
+    z.taunt_by = dec_i8(b, mut i)?
+    chk_pos(z.x)?; chk_pos(z.z)?
+    chk_finite(z.speed)?; chk_finite(z.dmg_player)?; chk_finite(z.dmg_struct)?; chk_finite(z.radius)?
+    chk_finite(z.attack_cd)?; chk_finite(z.attack_period)?; chk_finite(z.scrap_chance)?
+    chk_finite(z.aggro_t)?; chk_finite(z.aggro_check)?; chk_finite(z.burn_t)?; chk_finite(z.burn_dps)?
+    chk_finite(z.slow_t)?; chk_finite(z.slow_pct)?; chk_finite(z.stagger_t)?; chk_finite(z.move_x)?
+    chk_finite(z.move_z)?; chk_finite(z.walk_phase)?; chk_finite(z.summon_t)?; chk_finite(z.spit_t)?
+    chk_finite(z.hit_flash)?; chk_finite(z.attack_anim)?; chk_finite(z.stuck_t)?; chk_finite(z.kx)?
+    chk_finite(z.kz)?; chk_finite(z.dot_acc)?; chk_finite(z.taunt_t)?
+    if z.max_hp < 1 || z.max_hp > 500000 { fail SnapError.Bad }
+    if z.hp < 0 || z.hp > z.max_hp { fail SnapError.Bad }
+    if z.target_kind > TK_STRUCT { fail SnapError.Bad }
+    if z.boss_kind != BOSS_NONE && z.boss_kind > BOSS_ZERO { fail SnapError.Bad }
+    if z.killer < -1i8 || z.killer > 3i8 { fail SnapError.Bad }
+    if z.taunt_by < -1i8 || z.taunt_by > 3i8 { fail SnapError.Bad }
+    if z.radius < 0.0 || z.radius > 5.0 { fail SnapError.Bad }
+    if z.scrap_chance < 0.0 || z.scrap_chance > 1.0 { fail SnapError.Bad }
+    if z.slow_pct < 0.0 || z.slow_pct > 1.0 { fail SnapError.Bad }
+    z
+}
+
+priv fn enc_structure(mut out: Vec<u8>, s: Structure) -> () {
+    enc_u32(mut out, s.id)
+    enc_u8(mut out, s.kind)
+    enc_u8(mut out, s.pad)
+    enc_f32(mut out, s.x)
+    enc_f32(mut out, s.z)
+    enc_i32(mut out, s.hp)
+    enc_i32(mut out, s.max_hp)
+    enc_f32(mut out, s.radius)
+    enc_u32(mut out, s.cost)
+    enc_u8(mut out, s.power_use)
+    enc_u8(mut out, s.power_give)
+    enc_f32(mut out, s.cd)
+    enc_f32(mut out, s.aim_x)
+    enc_f32(mut out, s.aim_z)
+    enc_f32(mut out, s.overclock_t)
+    enc_f32(mut out, s.overclock_bonus)
+    enc_u32(mut out, s.built_tick)
+    enc_f32(mut out, s.hit_flash)
+    enc_f32(mut out, s.pulse_t)
+    enc_f32(mut out, s.heal_acc)
+}
+
+priv fn dec_structure(b: [u8], mut i: u64) -> Structure fails { SnapError } {
+    let s = Structure {}
+    s.id = dec_u32(b, mut i)?
+    s.kind = dec_u8(b, mut i)?
+    if s.kind >= NUM_STRUCTURES { fail SnapError.Bad }
+    s.pad = dec_u8(b, mut i)?
+    if s.pad >= 14u8 { fail SnapError.Bad }
+    s.x = dec_f32(b, mut i)?
+    s.z = dec_f32(b, mut i)?
+    s.hp = dec_i32(b, mut i)?
+    s.max_hp = dec_i32(b, mut i)?
+    s.radius = dec_f32(b, mut i)?
+    s.cost = dec_u32(b, mut i)?
+    s.power_use = dec_u8(b, mut i)?
+    s.power_give = dec_u8(b, mut i)?
+    s.cd = dec_f32(b, mut i)?
+    s.aim_x = dec_f32(b, mut i)?
+    s.aim_z = dec_f32(b, mut i)?
+    s.overclock_t = dec_f32(b, mut i)?
+    s.overclock_bonus = dec_f32(b, mut i)?
+    s.built_tick = dec_u32(b, mut i)?
+    s.hit_flash = dec_f32(b, mut i)?
+    s.pulse_t = dec_f32(b, mut i)?
+    s.heal_acc = dec_f32(b, mut i)?
+    chk_pos(s.x)?; chk_pos(s.z)?
+    chk_finite(s.radius)?; chk_finite(s.cd)?; chk_finite(s.aim_x)?; chk_finite(s.aim_z)?
+    chk_finite(s.overclock_t)?; chk_finite(s.overclock_bonus)?; chk_finite(s.hit_flash)?
+    chk_finite(s.pulse_t)?; chk_finite(s.heal_acc)?
+    if s.max_hp < 1 || s.max_hp > 200000 { fail SnapError.Bad }
+    if s.hp < 0 || s.hp > s.max_hp { fail SnapError.Bad }
+    if s.power_use > 5u8 || s.power_give > 5u8 { fail SnapError.Bad }
+    if s.radius < 0.0 || s.radius > 5.0 { fail SnapError.Bad }
+    s
+}
+
+priv fn enc_projectile(mut out: Vec<u8>, p: Projectile) -> () {
+    enc_u32(mut out, p.id)
+    enc_u8(mut out, p.kind)
+    enc_f32(mut out, p.sx)
+    enc_f32(mut out, p.sz)
+    enc_f32(mut out, p.tx)
+    enc_f32(mut out, p.tz)
+    enc_f32(mut out, p.x)
+    enc_f32(mut out, p.z)
+    enc_f32(mut out, p.t)
+    enc_f32(mut out, p.dur)
+    enc_f32(mut out, p.dmg_player)
+    enc_f32(mut out, p.dmg_struct)
+    enc_f32(mut out, p.radius)
+    enc_u8(mut out, p.owner)
+    enc_bool(mut out, p.toxic)
+}
+
+priv fn dec_projectile(b: [u8], mut i: u64) -> Projectile fails { SnapError } {
+    let p = Projectile {}
+    p.id = dec_u32(b, mut i)?
+    p.kind = dec_u8(b, mut i)?
+    if p.kind > PROJ_GRENADE { fail SnapError.Bad }
+    p.sx = dec_f32(b, mut i)?
+    p.sz = dec_f32(b, mut i)?
+    p.tx = dec_f32(b, mut i)?
+    p.tz = dec_f32(b, mut i)?
+    p.x = dec_f32(b, mut i)?
+    p.z = dec_f32(b, mut i)?
+    p.t = dec_f32(b, mut i)?
+    p.dur = dec_f32(b, mut i)?
+    p.dmg_player = dec_f32(b, mut i)?
+    p.dmg_struct = dec_f32(b, mut i)?
+    p.radius = dec_f32(b, mut i)?
+    p.owner = dec_u8(b, mut i)?
+    p.toxic = dec_bool(b, mut i)?
+    chk_pos(p.sx)?; chk_pos(p.sz)?; chk_pos(p.tx)?; chk_pos(p.tz)?; chk_pos(p.x)?; chk_pos(p.z)?
+    chk_finite(p.t)?; chk_finite(p.dur)?; chk_finite(p.dmg_player)?; chk_finite(p.dmg_struct)?
+    chk_finite(p.radius)?
+    if p.dur <= 0.001 || p.dur > 100.0 { fail SnapError.Bad }
+    if p.radius < 0.0 || p.radius > 100.0 { fail SnapError.Bad }
+    p
+}
+
+priv fn enc_pool(mut out: Vec<u8>, p: Pool) -> () {
+    enc_f32(mut out, p.x)
+    enc_f32(mut out, p.z)
+    enc_f32(mut out, p.r)
+    enc_f32(mut out, p.t)
+    enc_f32(mut out, p.dur)
+    enc_f32(mut out, p.dps)
+    enc_f32(mut out, p.tick_t)
+    enc_bool(mut out, p.by_zombie)
+}
+
+priv fn dec_pool(b: [u8], mut i: u64) -> Pool fails { SnapError } {
+    let p = Pool {}
+    p.x = dec_f32(b, mut i)?
+    p.z = dec_f32(b, mut i)?
+    p.r = dec_f32(b, mut i)?
+    p.t = dec_f32(b, mut i)?
+    p.dur = dec_f32(b, mut i)?
+    p.dps = dec_f32(b, mut i)?
+    p.tick_t = dec_f32(b, mut i)?
+    p.by_zombie = dec_bool(b, mut i)?
+    chk_pos(p.x)?; chk_pos(p.z)?
+    chk_finite(p.r)?; chk_finite(p.t)?; chk_finite(p.dur)?; chk_finite(p.dps)?; chk_finite(p.tick_t)?
+    if p.r < 0.0 || p.r > 100.0 || p.dps < 0.0 || p.dps > 10000.0 { fail SnapError.Bad }
+    if p.dur < 0.0 || p.dur > 1000.0 || p.t < -10.0 || p.t > 1000.0 { fail SnapError.Bad }
+    if p.tick_t < -10.0 || p.tick_t > 100000.0 { fail SnapError.Bad }
+    p
+}
+
+priv fn enc_crate(mut out: Vec<u8>, c: Crate) -> () {
+    enc_u32(mut out, c.id)
+    enc_f32(mut out, c.x)
+    enc_f32(mut out, c.z)
+    enc_u8(mut out, c.kind)
+    enc_bool(mut out, c.opened)
+    enc_f32(mut out, c.open_t)
+    enc_i8(mut out, c.opener)
+}
+
+priv fn dec_crate(b: [u8], mut i: u64) -> Crate fails { SnapError } {
+    let c = Crate {}
+    c.id = dec_u32(b, mut i)?
+    c.x = dec_f32(b, mut i)?
+    c.z = dec_f32(b, mut i)?
+    c.kind = dec_u8(b, mut i)?
+    c.opened = dec_bool(b, mut i)?
+    c.open_t = dec_f32(b, mut i)?
+    c.opener = dec_i8(b, mut i)?
+    chk_pos(c.x)?; chk_pos(c.z)?
+    chk_finite(c.open_t)?
+    if c.kind > CRATE_MED || c.opener < -1i8 || c.opener > 3i8 { fail SnapError.Bad }
+    if c.open_t < 0.0 || c.open_t > 10.0 { fail SnapError.Bad }
+    c
+}
+
+priv fn enc_order(mut out: Vec<u8>, o: SpawnOrder) -> () {
+    enc_u32(mut out, o.at_tick)
+    enc_u8(mut out, o.lane)
+    enc_u8(mut out, o.kind)
+    enc_bool(mut out, o.elite)
+    enc_u8(mut out, o.boss_kind)
+    enc_bool(mut out, o.done)
+}
+
+priv fn dec_order(b: [u8], mut i: u64) -> SpawnOrder fails { SnapError } {
+    let o = SpawnOrder {}
+    o.at_tick = dec_u32(b, mut i)?
+    o.lane = dec_u8(b, mut i)?
+    o.kind = dec_u8(b, mut i)?
+    o.elite = dec_bool(b, mut i)?
+    o.boss_kind = dec_u8(b, mut i)?
+    o.done = dec_bool(b, mut i)?
+    if o.lane >= 4u8 || o.kind >= NUM_ZOMBIE_KINDS { fail SnapError.Bad }
+    if o.boss_kind != BOSS_NONE && o.boss_kind > BOSS_ZERO { fail SnapError.Bad }
+    if o.at_tick > 10_000_000u32 { fail SnapError.Bad }
+    o
+}
