@@ -1,0 +1,98 @@
+namespace lh.render
+
+// Tests for lighting, fog and tone helpers — art_direction.md §3.
+
+@budget(max_heap_allocs: 0)
+priv fn budget_light_at(sim: lh.core.Sim, x: f32, z: f32) -> f32 {
+    light_at(sim, x, z)
+}
+
+test "hearth light falls off with distance and is brighter at night" {
+    let night = lh.core.Sim { darkness: 1.0, tick: 4 }
+    let day = lh.core.Sim { darkness: 0.0, tick: 4 }
+    let near_n = light_at(night, 28.0, 24.5)
+    let far_n = light_at(night, 28.0, 42.0)
+    assert near_n > far_n
+    assert far_n > 0.0 && far_n < 0.6
+    // at the hearth (d = 0.5 at y=2.4 ignored horizontally) the point light is near full
+    assert near_n > 1.0
+    // daytime ambient is higher away from the fire, hearth intensity lower
+    let far_d = light_at(day, 28.0, 42.0)
+    assert far_d > far_n
+    // light beyond 17 m has no hearth contribution: equals the base for the night state
+    let base_n = light_from_sim(night).base
+    assert std.f32.abs(far_n - base_n) < 0.0001
+}
+
+test "light_at clamps to the 1.35 ceiling and is allocation-free" {
+    let night = lh.core.Sim { darkness: 1.0, tick: 9 }
+    let k = light_at(night, 28.0, 24.0)
+    assert k <= 1.35
+    assert budget_light_at(night, 28.0, 24.0) == k
+}
+
+test "low hearth shifts the light tint to crimson and boss presence dims ambient" {
+    let sim = lh.core.Sim { darkness: 1.0, tick: 7 }
+    let l_full = light_from_sim(sim)
+    assert l_full.tint == PAL_AMBER
+    assert l_full.low == 0.0
+    sim.hearth_hp = 100
+    let l_low = light_from_sim(sim)
+    assert l_low.low > 0.0
+    assert l_low.tint != PAL_AMBER
+    assert l_low.base <= l_full.base
+    sim.hearth_hp = 1000
+    sim.boss_alive = true
+    let l_boss = light_from_sim(sim)
+    assert l_boss.boss_dim < 1.0
+    assert l_boss.base < l_full.base
+}
+
+test "day is brighter than night away from the hearth" {
+    let night = lh.core.Sim { darkness: 1.0, tick: 1 }
+    let day = lh.core.Sim { darkness: 0.0, tick: 1 }
+    assert light_at(day, 4.0, 4.0) > light_at(night, 4.0, 4.0) * 1.8
+}
+
+test "fog modifier fades colours beyond 15 m from the hearth and players" {
+    let xs: [f32; 5] = [28.0, 0.0, 0.0, 0.0, 0.0]
+    let zs: [f32; 5] = [24.0, 0.0, 0.0, 0.0, 0.0]
+    assert fog_at(xs, zs, 1u8, 28.0, 36.0) == 0.0
+    let far = fog_at(xs, zs, 1u8, 28.0, 52.0)
+    assert far > 0.0 && far <= FOG_BLEND + 0.001
+    // a second fog point (player) protects the far spot
+    let xs2: [f32; 5] = [28.0, 28.0, 0.0, 0.0, 0.0]
+    let zs2: [f32; 5] = [24.0, 50.0, 0.0, 0.0, 0.0]
+    assert fog_at(xs2, zs2, 2u8, 28.0, 52.0) == 0.0
+    // Live vs glow: lit is shaded, glow passes through and both fog toward the biome colour
+    let l = Look { k: 0.5, warm: 0.0, tint: PAL_AMBER, fog_t: 0.0, fog_col: PAL_INK }
+    let lit_c = l.lit(PAL_BONE)
+    let glow_c = l.glow(PAL_BONE)
+    assert lit_c != glow_c
+    let lf = Look { k: 0.5, warm: 0.0, tint: PAL_AMBER, fog_t: 0.6, fog_col: 0x131C26FF }
+    let fogged = lf.glow(PAL_BONE)
+    assert fogged != PAL_BONE
+    // fog pulls the colour toward the fog colour
+    let dist_before = channel_dist(PAL_BONE, 0x131C26FF)
+    let dist_after = channel_dist(fogged, 0x131C26FF)
+    assert dist_after < dist_before
+}
+
+priv fn channel_dist(a: u32, b: u32) -> u32 {
+    let dr = ((a >> 24) & 255u32).to_i32() - ((b >> 24) & 255u32).to_i32()
+    let dg = ((a >> 16) & 255u32).to_i32() - ((b >> 16) & 255u32).to_i32()
+    let db = ((a >> 8) & 255u32).to_i32() - ((b >> 8) & 255u32).to_i32()
+    if dr < 0 { dr = -dr }
+    if dg < 0 { dg = -dg }
+    if db < 0 { db = -db }
+    (dr + dg + db).to_u32()
+}
+
+test "warm hearth tint pulls lit colours toward amber" {
+    let l = Look { k: 1.0, warm: 0.9, tint: PAL_AMBER, fog_t: 0.0, fog_col: 0 }
+    let plain = Look { k: 1.0, warm: 0.0, tint: PAL_AMBER, fog_t: 0.0, fog_col: 0 }
+    let warm_c = l.lit(PAL_INK)
+    let cold_c = plain.lit(PAL_INK)
+    assert warm_c != cold_c
+    assert ((warm_c >> 24) & 255u32) > ((cold_c >> 24) & 255u32)
+}

@@ -51,7 +51,7 @@ pub fn light_from_sim(sim: lh.core.Sim) -> Light {
         0.40 + 0.60 * lh.core.clampf((0.25 - ratio) / 0.25, 0.0, 1.0)
     } else { 0.0 }
     let tk = sim.tick.to_u64()
-    let flicker = 1.0 + hash_signed(tk * 3u64 + 11u64) * 0.035 + hash_signed(tk * 5u64 + 7u64) * 0.14 * low
+    let flicker = 1.0 + hash_signed(tk.wrapping_mul(3u64).wrapping_add(11u64)) * 0.035 + hash_signed(tk.wrapping_mul(5u64).wrapping_add(7u64)) * 0.14 * low
     let boss_dim = if sim.boss_alive { 0.86 } else { 1.0 }
     let gain = (0.35 + (1.0 - 0.35) * d) * 0.85
     let tint = if low > 0.0 { mix(PAL_AMBER, PAL_CRIMSON, lh.core.clampf(low, 0.0, 1.0)) } else { PAL_AMBER }

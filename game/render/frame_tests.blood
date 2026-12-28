@@ -1,0 +1,203 @@
+namespace lh.render
+
+// Frame assembly tests: budgets, determinism, depth order, finiteness.
+// 03_engineering/output/rendering.md §7.
+
+priv fn test_cam(vw: f32, vh: f32) -> Camera {
+    Camera { cx: 28.0, cz: 20.0, zoom: default_zoom(vw, vh), vw, vh, shake_x: 0.0, shake_z: 0.0 }
+}
+
+priv fn peak_sim() -> lh.core.Sim {
+    let sim = lh.core.Sim {}
+    sim.map_id = 0
+    sim.night = 9
+    sim.phase = lh.core.PHASE_NIGHT
+    sim.darkness = 0.85
+    sim.tick = 1234
+    sim.hearth_x = 28.0
+    sim.hearth_z = 24.0
+    sim.player_count = 4
+    sim.players[0] = lh.core.Player { active: true, alive: true, class_id: 0, x: 26.5, z: 24.0, face_x: 1.0, face_z: 0.0 }
+    sim.players[1] = lh.core.Player { active: true, alive: true, class_id: 1, x: 29.5, z: 24.0, face_x: -0.7, face_z: 0.7 }
+    sim.players[2] = lh.core.Player { active: true, alive: true, class_id: 2, x: 28.0, z: 25.5, face_x: 0.0, face_z: -1.0 }
+    sim.players[3] = lh.core.Player { active: true, alive: true, class_id: 3, x: 28.0, z: 22.5, face_x: 0.6, face_z: 0.8, downed: false }
+    for i in 0..14u64 {
+        let px = 12.0 + (i % 7u64).to_f32() * 5.0
+        let pz = 12.0 + (i / 7u64).to_f32() * 12.0
+        sim.pad_used[i] = 1
+        let kind = (i % 6u64).to_u8()
+        sim.structures.push(lh.core.Structure {
+            id: (i + 1u64).to_u32(), kind, pad: i.to_u8(), x: px, z: pz,
+            hp: if i == 0u64 { 80 } else { 140 }, max_hp: 140, radius: 0.8,
+            aim_x: 1.0, aim_z: 0.0, overclock_t: if i == 3u64 { 2.0 } else { 0.0 },
+        })
+    }
+    for i in 0..350u64 {
+        let h = hash64(i * 7919u64 + 3u64)
+        let x = 2.5 + hash01(h ^ 1u64) * 51.0
+        let z = 2.5 + hash01(h ^ 2u64) * 35.0
+        let kind: u8 = if i < 300u64 { 0 } else if i < 320u64 { 1 } else if i < 335u64 { 2 } else if i < 349u64 { 3 } else { 4 }
+        let max_hp: i32 = if kind == 4 { 1800 } else if kind == 3 { 320 } else { 30 }
+        let elite = kind == 0 && (i % 37u64) == 0u64
+        let boss = kind == 4
+        sim.zombies.push(lh.core.Zombie {
+            id: (i + 1u64).to_u32(), kind, x, z,
+            hp: if i == 0u64 { 15 } else { max_hp }, max_hp,
+            radius: lh.core.zombie_def(kind).radius,
+            boss, boss_kind: if boss { lh.core.BOSS_BUTCHER } else { lh.core.BOSS_NONE },
+            elite, enraged: boss && i == 349u64,
+            walk_phase: hash01(h ^ 3u64) * 6.28,
+            attack_anim: if (i % 11u64) == 0u64 { 0.5 } else { 0.0 },
+            hit_flash: if (i % 23u64) == 0u64 { 0.06 } else { 0.0 },
+        })
+    }
+    sim.boss_alive = true
+    sim.boss_kind = lh.core.BOSS_BUTCHER
+    sim
+}
+
+test "empty sim renders terrain plus empty pads and the hearth" {
+    let terrain = build_terrain(lh.core.map_def(0))
+    let cam = test_cam(1280.0, 720.0)
+    let frame = build_frame_new(lh.core.Sim {}, cam, FxState {}, terrain, 0u8)
+    let base = terrain_tri_count(terrain)
+    // terrain + 14 empty pads x12 + hearth (>=12) + 3 flames + 24 embers
+    assert frame.tris.len() >= base + 14u64 * 12u64 + 12u64 + 3u64 + 24u64
+    for i in 0..frame.tris.len() {
+        assert tri_is_finite(frame.tris[i])
+    }
+}
+
+test "peak synthetic state stays inside the 6500 triangle budget and is finite" {
+    let terrain = build_terrain(lh.core.map_def(0))
+    let cam = test_cam(1280.0, 720.0)
+    let sim = peak_sim()
+    let frame = build_frame_new(sim, cam, FxState {}, terrain, 0u8)
+    assert frame.tris.len() > 0
+    assert frame.tris.len() <= 6500
+    assert frame.tris.len() > terrain_tri_count(terrain)
+    for i in 0..frame.tris.len() {
+        let t = frame.tris[i]
+        assert tri_is_finite(t)
+    }
+}
+
+test "peak state with crates, pools and heavy FX still fits the budget" {
+    let terrain = build_terrain(lh.core.map_def(1))
+    let cam = test_cam(1280.0, 720.0)
+    let sim = peak_sim()
+    sim.map_id = 1
+    sim.hearth_z = 23.0
+    sim.modifier = lh.core.M_FOG
+    for i in 0..12u64 {
+        sim.crates.push(lh.core.Crate { id: (i + 1u64).to_u32(), x: 6.0 + i.to_f32() * 4.0, z: 8.0 + (i % 3u64).to_f32() * 4.0, kind: (i % 3u64).to_u8(), opened: (i % 4u64) == 0u64, open_t: 0.5 })
+    }
+    for i in 0..4u64 {
+        sim.pools.push(lh.core.Pool { x: 18.0 + i.to_f32() * 4.0, z: 20.0, r: 1.6, t: 0.5, dur: 2.5 })
+    }
+    sim.projectiles.push(lh.core.Projectile { id: 1, kind: lh.core.PROJ_GRENADE, sx: 26.0, sz: 20.0, tx: 34.0, tz: 26.0, x: 30.0, z: 23.0, t: 0.25, dur: 0.55, radius: 2.6 })
+    sim.projectiles.push(lh.core.Projectile { id: 2, kind: lh.core.PROJ_ACID, sx: 20.0, sz: 14.0, tx: 26.0, tz: 18.0, x: 23.0, z: 16.0, t: 0.4, dur: 0.8, radius: 1.6 })
+    let fx = FxState {}
+    let evs: Vec<lh.core.Event> = [
+        lh.core.Event.Shot { player: 0, weapon: lh.core.W_SHOTGUN, x: 26.5, z: 24.0, dir_x: 1.0, dir_z: 0.0, range: 11.0, hit: true },
+        lh.core.Event.Explosion { x: 30.0, z: 26.0, radius: 2.6 },
+        lh.core.Event.ZombieDied { id: 5, kind: 1, x: 22.0, z: 18.0, xp: 3 },
+        lh.core.Event.Healed { player: 3, amount: 20 },
+        lh.core.Event.ShockZap { ax: 20.0, az: 20.0, bx: 26.0, bz: 22.0 },
+        lh.core.Event.HearthHit { amount: 30 },
+    ]
+    fx_apply_events(mut fx, evs)
+    fx_step(mut fx, 0.016, sim)
+    let frame = build_frame_new(sim, cam, fx, terrain, 0u8)
+    assert frame.tris.len() > 0
+    assert frame.tris.len() <= 6500
+    for i in 0..frame.tris.len() {
+        assert tri_is_finite(frame.tris[i])
+    }
+}
+
+test "standing items are sorted far to near by depth" {
+    let terrain = build_terrain(lh.core.map_def(0))
+    let sim = peak_sim()
+    let cam = test_cam(1280.0, 720.0)
+    let sorted = standing_sorted(sim, cam, terrain)
+    assert sorted.len() == terrain.props.len() + 14u64 + 350u64 + 4u64
+    for i in 1..sorted.len() {
+        assert sorted[i - 1].depth <= sorted[i].depth
+    }
+    // explicit far / near pair: far zombie must be emitted before near one
+    let sim2 = lh.core.Sim {}
+    sim2.zombies.push(lh.core.Zombie { id: 1, kind: 0, x: 20.0, z: 10.0, hp: 30, max_hp: 30 })
+    sim2.zombies.push(lh.core.Zombie { id: 2, kind: 0, x: 20.0, z: 34.0, hp: 30, max_hp: 30 })
+    sim2.players[0] = lh.core.Player { active: true, alive: true, class_id: 0, x: 28.0, z: 20.0 }
+    let s2 = standing_sorted(sim2, cam, terrain)
+    let far = depth(cam, 20.0, 10.0)
+    let near = depth(cam, 20.0, 34.0)
+    assert far < near
+    let first_z = sorted[0].depth
+    assert first_z <= depth(cam, 28.0, 20.0)
+    // first zombie in the sorted list has the smaller depth
+    let zi = 0u64
+    let found = false
+    for i in 0..s2.len() {
+        if s2[i].kind == SK_ZOMBIE {
+            if !found {
+                assert s2[i].depth == far
+                found = true
+            } else {
+                assert s2[i].depth == near
+            }
+        }
+    }
+    assert found
+}
+
+test "frame build is deterministic for identical inputs" {
+    let terrain = build_terrain(lh.core.map_def(2))
+    let cam = test_cam(1280.0, 720.0)
+    let sim = peak_sim()
+    sim.map_id = 2
+    sim.hearth_z = 22.0
+    let a = build_frame_new(sim, cam, FxState {}, terrain, 0u8)
+    let b = build_frame_new(sim, cam, FxState {}, terrain, 0u8)
+    assert a.tris.len() == b.tris.len()
+    for i in 0..a.tris.len() {
+        let t = a.tris[i]
+        let u = b.tris[i]
+        assert t.ax == u.ax && t.ay == u.ay && t.bx == u.bx && t.by == u.by && t.cx == u.cx && t.cy == u.cy
+        assert t.ca == u.ca && t.cb == u.cb && t.cc == u.cc
+    }
+}
+
+test "off-map and degenerate entities never produce NaN or Inf" {
+    let terrain = build_terrain(lh.core.map_def(0))
+    let cam = test_cam(1280.0, 720.0)
+    let sim = lh.core.Sim {}
+    sim.players[0] = lh.core.Player { active: true, alive: true, class_id: 1, x: -500.0, z: 999.0, face_x: 0.0, face_z: 0.0, dodge_t: 0.1, hurt_t: 0.2 }
+    sim.players[1] = lh.core.Player { active: true, alive: true, class_id: 2, x: 28.0, z: 24.0, downed: true }
+    sim.zombies.push(lh.core.Zombie { id: 1, kind: 0, x: -1000.0, z: -1000.0, hp: 10, max_hp: 30, elite: true })
+    sim.zombies.push(lh.core.Zombie { id: 2, kind: 4, x: 900.0, z: 7000.0, hp: 100, max_hp: 100, boss: true, boss_kind: 0, enraged: true })
+    sim.structures.push(lh.core.Structure { id: 1, kind: lh.core.S_AUTOGUN, x: 28.0, z: 20.0, hp: 1, max_hp: 140, radius: 0.8, aim_x: 0.0, aim_z: 0.0, overclock_t: 1.0 })
+    sim.crates.push(lh.core.Crate { id: 1, x: 30.0, z: 20.0, kind: 2, opened: true, open_t: 0.3 })
+    sim.pools.push(lh.core.Pool { x: 26.0, z: 22.0, r: 1.6, t: 0.0, dur: 0.0 })
+    let fx = FxState {}
+    fx_apply_events(mut fx, [lh.core.Event.Explosion { x: 28.0, z: 24.0, radius: 0.0 }, lh.core.Event.Shot { player: 0, weapon: lh.core.W_SMG, x: 28.0, z: 24.0, dir_x: 0.0, dir_z: 0.0, range: 0.0, hit: false }])
+    fx_step(mut fx, 0.016, sim)
+    let frame = build_frame_new(sim, cam, fx, terrain, 0u8)
+    assert frame.tris.len() > 0
+    for i in 0..frame.tris.len() {
+        assert tri_is_finite(frame.tris[i])
+    }
+}
+
+test "frame clear keeps allocation capacity" {
+    let f = Frame {}
+    let sim = lh.core.Sim {}
+    let terrain = build_terrain(lh.core.map_def(0))
+    build_frame(mut f, sim, test_cam(1280.0, 720.0), FxState {}, terrain, 0u8)
+    let n = f.tris.len()
+    assert n > 0
+    f.clear()
+    assert f.tris.len() == 0
+    assert f.tris.cap() >= n
+}

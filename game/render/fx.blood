@@ -134,7 +134,7 @@ pub struct FxState {
 
 priv fn rnd01(mut fx: FxState) -> f32 {
     fx.seq = fx.seq.wrapping_add(1)
-    hash01(fx.seq.to_u64() * 0x9E3779B1u64 + fx.time.to_bits().to_u64())
+    hash01(fx.seq.to_u64().wrapping_mul(0x9E3779B1u64).wrapping_add(fx.time.to_bits().to_u64()))
 }
 
 priv fn rnd_s(mut fx: FxState) -> f32 {

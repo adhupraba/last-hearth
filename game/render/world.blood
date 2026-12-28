@@ -1,0 +1,266 @@
+namespace lh.render
+
+// Frame assembly: static terrain, dynamic ground layer, depth-sorted standing items,
+// Hearth, FX and overlay bars — 03_engineering/output/rendering.md §3–§6.
+
+pub const SK_PROP: u8 = 0
+pub const SK_STRUCT: u8 = 1
+pub const SK_CRATE: u8 = 2
+pub const SK_ZOMBIE: u8 = 3
+pub const SK_PLAYER: u8 = 4
+
+/// Per-frame render context (copied by value into emitters).
+@derive(Copy)
+pub struct Ctx {
+    pub cam: Camera = Camera {}
+    pub light: Light = Light {}
+    pub fog_on: bool = false
+    pub fog_x: [f32; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    pub fog_z: [f32; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    pub fog_n: u8 = 0
+    pub fog_col: u32 = 0
+    pub shadow_col: u32 = PAL_SHADOW
+    pub tick: u32 = 0
+    pub darkness: f32 = 0.0
+    pub local_player: u8 = 0
+    pub pal: BiomePalette = BiomePalette {}
+    pub hearth_x: f32 = 28.0
+    pub hearth_z: f32 = 24.0
+}
+
+/// Build the per-frame context from the sim and camera (lighting, fog points, palette).
+pub fn make_ctx(sim: lh.core.Sim, cam: Camera, local_player: u8) -> Ctx {
+    let pal = palette(sim.map_id)
+    let light = light_from_sim(sim)
+    let xs: [f32; 5] = [sim.hearth_x, 0.0, 0.0, 0.0, 0.0]
+    let zs: [f32; 5] = [sim.hearth_z, 0.0, 0.0, 0.0, 0.0]
+    let n: u8 = 1
+    for i in 0..4u64 {
+        let p = sim.players[i]
+        if p.active && p.alive && n < 5u8 {
+            xs[n.to_u64()] = p.x
+            zs[n.to_u64()] = p.z
+            n += 1
+        }
+    }
+    let d = lh.core.clampf(sim.darkness, 0.0, 1.0)
+    Ctx {
+        cam,
+        light,
+        fog_on: sim.modifier == lh.core.M_FOG,
+        fog_x: xs,
+        fog_z: zs,
+        fog_n: n,
+        fog_col: pal.fog,
+        shadow_col: mix(PAL_SHADOW, PAL_SHADOW_NIGHT, d),
+        tick: sim.tick,
+        darkness: d,
+        local_player,
+        pal,
+        hearth_x: sim.hearth_x,
+        hearth_z: sim.hearth_z,
+    }
+}
+
+/// Look (shade + fog) at world `(x, z)`.
+pub fn Ctx.look(c: Ctx, x: f32, z: f32) -> Look {
+    make_look(c.light, c.fog_on, c.fog_x, c.fog_z, c.fog_n, c.fog_col, x, z)
+}
+
+priv fn prop_depth(cam: Camera, p: PropInst) -> f32 {
+    if p.round { return depth(cam, p.x, p.z) }
+    let d0 = depth(cam, p.x - p.hw, p.z - p.hd)
+    let d1 = depth(cam, p.x + p.hw, p.z - p.hd)
+    let d2 = depth(cam, p.x - p.hw, p.z + p.hd)
+    let d3 = depth(cam, p.x + p.hw, p.z + p.hd)
+    std.f32.max(std.f32.max(d0, d1), std.f32.max(d2, d3))
+}
+
+/// Collect every standing item (props, structures, crates, zombies, players) with its sort depth.
+pub fn collect_stand(mut items: Vec<StandItem>, sim: lh.core.Sim, cam: Camera, terrain: TerrainCache) {
+    items.clear()
+    for i in 0..terrain.props.len() {
+        let p = terrain.props[i]
+        items.push(StandItem { depth: prop_depth(cam, p), kind: SK_PROP, index: i.to_u32(), tie: i.to_u32() })
+    }
+    for i in 0..sim.structures.len() {
+        let s = sim.structures[i]
+        items.push(StandItem { depth: depth(cam, s.x, s.z), kind: SK_STRUCT, index: i.to_u32(), tie: (SK_STRUCT.to_u32() << 24) | i.to_u32() })
+    }
+    for i in 0..sim.crates.len() {
+        let c = sim.crates[i]
+        items.push(StandItem { depth: depth(cam, c.x, c.z), kind: SK_CRATE, index: i.to_u32(), tie: (SK_CRATE.to_u32() << 24) | i.to_u32() })
+    }
+    for i in 0..sim.zombies.len() {
+        let z = sim.zombies[i]
+        items.push(StandItem { depth: depth(cam, z.x, z.z), kind: SK_ZOMBIE, index: i.to_u32(), tie: (SK_ZOMBIE.to_u32() << 24) | i.to_u32() })
+    }
+    for i in 0..4u64 {
+        let p = sim.players[i]
+        if p.active && p.alive {
+            items.push(StandItem { depth: depth(cam, p.x, p.z), kind: SK_PLAYER, index: i.to_u32(), tie: (SK_PLAYER.to_u32() << 24) | i.to_u32() })
+        }
+    }
+}
+
+/// Stable ascending painter sort: far (small depth) first, ties broken by kind then index.
+pub fn sort_stand(mut items: Vec<StandItem>) {
+    items.sort_unstable_by { a, b =>
+        if a.depth < b.depth { .Less }
+        else if a.depth > b.depth { .Greater }
+        else if a.tie < b.tie { .Less }
+        else if a.tie > b.tie { .Greater }
+        else { .Equal }
+    }
+}
+
+/// Sorted standing list for a state (test hook / inspector).
+pub fn standing_sorted(sim: lh.core.Sim, cam: Camera, terrain: TerrainCache) -> Vec<StandItem> {
+    let items: Vec<StandItem> = Vec.with_capacity<StandItem>(400)
+    collect_stand(mut items, sim, cam, terrain)
+    sort_stand(mut items)
+    items
+}
+
+// ---------------------------------------------------------------- frame passes
+
+priv fn emit_static(mut out: Frame, ctx: Ctx, terrain: TerrainCache) {
+    let cam = ctx.cam
+    for i in 0..terrain.ground.len() {
+        let t = terrain.ground[i]
+        let mx = (t.ax + t.bx + t.cx) * 0.3333333
+        let mz = (t.az + t.bz + t.cz) * 0.3333333
+        let c = ctx.look(mx, mz).lit(t.col)
+        emit_world_tri(mut out, cam, t, c)
+    }
+    for i in 0..terrain.decals.len() {
+        let t = terrain.decals[i]
+        let mx = (t.ax + t.bx + t.cx) * 0.3333333
+        let mz = (t.az + t.bz + t.cz) * 0.3333333
+        let c = ctx.look(mx, mz).lit(t.col)
+        emit_world_tri(mut out, cam, t, c)
+    }
+}
+
+priv fn emit_prop(mut out: Frame, ctx: Ctx, terrain: TerrainCache, idx: u64) {
+    let p = terrain.props[idx]
+    let look = ctx.look(p.x, p.z)
+    let start = p.start.to_u64()
+    for k in 0..p.count.to_u64() {
+        let t = terrain.prop_tris[start + k]
+        let c = look.lit(t.col)
+        emit_world_tri(mut out, ctx.cam, t, c)
+    }
+}
+
+priv fn emit_ground_layer(mut out: Frame, ctx: Ctx, sim: lh.core.Sim, fx: FxState, terrain: TerrainCache) {
+    let cam = ctx.cam
+    // empty build pads (amber when the local player is within 2.2 m)
+    let lp = if ctx.local_player < 4u8 { sim.players[ctx.local_player.to_u64()] } else { lh.core.Player {} }
+    for i in 0..terrain.pads.len() {
+        let occupied = if i < 14u64 { sim.pad_used[i] != 0u8 } else { false }
+        if occupied { continue }
+        let pad = terrain.pads[i]
+        let dx = lp.x - pad.x
+        let dz = lp.z - pad.z
+        let near = lp.active && lp.alive && (dx * dx + dz * dz) < lh.core.PAD_REACH * lh.core.PAD_REACH
+        let col = if near { with_alpha(PAL_AMBER, 0xB3) } else { with_alpha(PAL_LINE, 0x59) }
+        emit_pad(mut out, cam, pad.x, pad.z, 1.4, 0.03, col)
+        if fx.pad_built_t[i] > 0.0 {
+            let t = lh.core.clampf(fx.pad_built_t[i] / 0.35, 0.0, 1.0)
+            let rr = 0.8 + (1.0 - t) * 1.2
+            let a = (t * 220.0).to_u8()
+            push_ground_ring(mut out, cam, pad.x, pad.z, rr - 0.12, rr, 0.05, with_alpha(PAL_AMBER, a), 2)
+        }
+    }
+    // shadows: one ellipse quad (2 tris) per unit
+    for i in 0..sim.zombies.len() {
+        let z = sim.zombies[i]
+        emit_shadow(mut out, cam, z.x, z.z, zombie_shadow_r(z), ctx.shadow_col)
+    }
+    for i in 0..4u64 {
+        let p = sim.players[i]
+        if p.active && p.alive {
+            let r = if p.downed { 0.56 } else { 0.44 }
+            emit_shadow(mut out, cam, p.x, p.z, r, ctx.shadow_col)
+        }
+    }
+    // acid pools: 16-gon fan @ 35% alpha + 2 bubbles
+    for i in 0..sim.pools.len() {
+        let pool = sim.pools[i]
+        let dur = if pool.dur > 0.001 { pool.dur } else { 2.5 }
+        let frac = lh.core.clampf(1.0 - pool.t / dur, 0.0, 1.0)
+        let a = (0.35 * 255.0 * lh.core.clampf(frac * 3.0, 0.25, 1.0)).to_u8()
+        let look = ctx.look(pool.x, pool.z)
+        let col = look.glow(with_alpha(PAL_ACID, a))
+        push_ground_fan(mut out, cam, pool.x, pool.z, pool.r, 0.055, col, 16u64)
+        for b in 0..2u64 {
+            let h = hash64(i * 31u64 + b * 7u64 + ctx.tick.to_u64() * 13u64)
+            let ang = hash01(h ^ 5u64) * 6.2831853
+            let rad = pool.r * (0.15 + 0.55 * hash01(h ^ 9u64))
+            let bp = project(cam, pool.x + std.f32.cos(ang) * rad, 0.055, pool.z + std.f32.sin(ang) * rad)
+            let bc = look.glow(with_alpha(PAL_ACID, 0xAA))
+            let s = 2.0 + 2.0 * hash01(h ^ 3u64)
+            push_tri(mut out, bp.x, bp.y - s, bp.x - s * 0.8, bp.y + s * 0.5, bp.x + s * 0.8, bp.y + s * 0.5, bc)
+        }
+    }
+    // blood stains and scorch marks
+    emit_fx_decals(mut out, ctx, cam, fx)
+    // heal / downed / ability pulse rings
+    emit_player_pulses(mut out, ctx, cam, sim, fx)
+}
+
+priv fn emit_overlay_bars(mut out: Frame, ctx: Ctx, cam: Camera, sim: lh.core.Sim) {
+    for i in 0..sim.structures.len() {
+        let s = sim.structures[i]
+        if s.hp < s.max_hp && s.max_hp > 0 {
+            let p = project(cam, s.x, 1.65, s.z)
+            let frac = s.hp.to_f32() / s.max_hp.to_f32()
+            emit_bar(mut out, p.x, p.y - 22.0, 34.0, 4.5, frac, hp_color(frac))
+        }
+    }
+    for i in 0..sim.zombies.len() {
+        let z = sim.zombies[i]
+        if z.boss || z.kind == lh.core.Z_BOSS {
+            let p = project(cam, z.x, 4.15, z.z)
+            let frac = if z.max_hp > 0 { z.hp.to_f32() / z.max_hp.to_f32() } else { 0.0 }
+            emit_bar(mut out, p.x, p.y - 16.0, 64.0, 6.0, frac, hp_color(frac))
+        } else if z.elite && z.hp < z.max_hp && z.max_hp > 0 {
+            let p = project(cam, z.x, zombie_height(z.kind) + 0.35, z.z)
+            let frac = z.hp.to_f32() / z.max_hp.to_f32()
+            emit_bar(mut out, p.x, p.y - 12.0, 30.0, 4.0, frac, hp_color(frac))
+        }
+    }
+    // low-hearth tint cue: no extra geometry (HUD owns the hearth bar)
+}
+
+/// Build the full world frame into `out` (keeps Vec capacity between frames).
+/// Draw order: static ground/decals → dynamic ground → sorted standing items → Hearth →
+/// FX/overlay → HP bars. Lighting and fog are applied at emit time.
+pub fn build_frame(mut out: Frame, sim: lh.core.Sim, cam: Camera, fx: FxState, terrain: TerrainCache, local_player: u8) {
+    out.clear()
+    let ctx = make_ctx(sim, cam, local_player)
+    emit_static(mut out, ctx, terrain)
+    emit_ground_layer(mut out, ctx, sim, fx, terrain)
+    collect_stand(mut out.items, sim, cam, terrain)
+    sort_stand(mut out.items)
+    for k in 0..out.items.len() {
+        let it = out.items[k]
+        let idx = it.index.to_u64()
+        if it.kind == SK_PROP { emit_prop(mut out, ctx, terrain, idx) }
+        else if it.kind == SK_STRUCT { emit_structure(mut out, ctx, cam, sim.structures[idx]) }
+        else if it.kind == SK_CRATE { emit_crate(mut out, ctx, cam, sim.crates[idx]) }
+        else if it.kind == SK_ZOMBIE { emit_zombie(mut out, ctx, cam, sim.zombies[idx]) }
+        else { emit_player(mut out, ctx, cam, sim.players[idx], idx, local_player) }
+    }
+    emit_hearth(mut out, ctx, cam, sim)
+    emit_fx(mut out, ctx, cam, sim, fx)
+    emit_overlay_bars(mut out, ctx, cam, sim)
+}
+
+/// Convenience: build a fresh frame (allocates; prefer reusing a `Frame` in the client loop).
+pub fn build_frame_new(sim: lh.core.Sim, cam: Camera, fx: FxState, terrain: TerrainCache, local_player: u8) -> Frame {
+    let f = Frame {}
+    build_frame(mut f, sim, cam, fx, terrain, local_player)
+    f
+}
