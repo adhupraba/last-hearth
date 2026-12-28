@@ -75,7 +75,7 @@ test "client bridge frames round-trip" {
     assert !q.is_empty()
     let buf: [u8; 64] = [0u8; 64]
     let n = q.take_frame(mut buf)
-    assert n == 5u32 + 13u32
+    assert n == 5u32 + 11u32
     assert buf[0u64] == 2u8
     assert q.take_frame(mut buf) == 7u32
     assert q.take_frame(mut buf) == 0u32

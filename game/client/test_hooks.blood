@@ -55,14 +55,14 @@ pub fn test_state_json(s: App) -> str {
         j.push(",\"scrap\":${sim.scrap},\"hearth_hp\":${sim.hearth_hp},\"hearth_max\":${sim.hearth_max},\"kills\":${sim.kills}")
         j.push(",\"wave\":${sim.wave.wave},\"wave_state\":${sim.wave.state},\"boss\":${json_bool(sim.boss_alive)},\"day_left\":${sim.day_ticks_left}")
         let p = sim.players[0]
-        let pr = lh.render.project(s.cam, p.x, 0.8, p.z)
+        let pr = lh.render.project(s.cam, p.x, 0.2, p.z)
         j.push(",\"player\":{\"x\":${f2(p.x)},\"y\":${f2(p.z)},\"hp\":${p.hp},\"max_hp\":${p.max_hp},\"ammo\":${p.ammo},\"downed\":${json_bool(p.downed)},\"alive\":${json_bool(p.alive)},\"ready\":${json_bool(p.ready)},\"medkits\":${p.medkits},\"sx\":${f2(pr.x)},\"sy\":${f2(pr.y)}}")
         // zombies (with screen positions for the playtest cursor)
         j.push(",\"zombies\":[")
         let first = true
         for i in 0..sim.zombies.len() {
             let z = sim.zombies[i]
-            let sp = lh.render.project(s.cam, z.x, 0.7, z.z)
+            let sp = lh.render.project(s.cam, z.x, 0.12, z.z)
             if !first { j.push(",") }
             first = false
             j.push("{\"id\":${z.id},\"kind\":${z.kind},\"x\":${f2(z.x)},\"y\":${f2(z.z)},\"hp\":${z.hp},\"boss\":${json_bool(z.boss)},\"straggler\":${json_bool(z.straggler)},\"sx\":${f2(sp.x)},\"sy\":${f2(sp.y)}}")
@@ -72,7 +72,7 @@ pub fn test_state_json(s: App) -> str {
         j.push(",\"crates\":[")
         for i in 0..sim.crates.len() {
             let c = sim.crates[i]
-            let sp = lh.render.project(s.cam, c.x, 0.3, c.z)
+            let sp = lh.render.project(s.cam, c.x, 0.15, c.z)
             if i > 0u64 { j.push(",") }
             j.push("{\"id\":${c.id},\"x\":${f2(c.x)},\"y\":${f2(c.z)},\"opened\":${json_bool(c.opened)},\"sx\":${f2(sp.x)},\"sy\":${f2(sp.y)}}")
         }

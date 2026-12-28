@@ -167,12 +167,20 @@ pub fn load_profile_native(move app: App) -> App needs { std.sys.Fs, std.sys.Env
     app
 }
 
-pub fn persist_save_native(app: App) -> () needs { std.sys.Fs, std.sys.Env } {
-    store_save_text_native(lh.core.save_encode(app.save))
+pub fn persist_save_native(mut app: App) -> () needs { std.sys.Fs, std.sys.Env } {
+    if app.web_mode {
+        push_store_put(mut app, SAVE_KEY, lh.core.save_encode(app.save))
+    } else {
+        store_save_text_native(lh.core.save_encode(app.save))
+    }
 }
 
-pub fn persist_settings_native(app: App) -> () needs { std.sys.Fs, std.sys.Env } {
-    store_settings_native(app.settings)
+pub fn persist_settings_native(mut app: App) -> () needs { std.sys.Fs, std.sys.Env } {
+    if app.web_mode {
+        push_store_put(mut app, SETTINGS_KEY, encode_settings(app.settings))
+    } else {
+        store_settings_native(app.settings)
+    }
 }
 
 pub fn toast(mut app: App, text: str) {
@@ -228,6 +236,11 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
 fn bind_hotkeys(s: App, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 126u32 }, ui.Mods {}, Msg.Boot)
     v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Hotkey(HK_PAUSE))
+    if s.screen == SCREEN_DAWN || s.screen == SCREEN_BRIEFING {
+        v.key(ui.KeyIn.Char { ch: '1' }, ui.Mods {}, Msg.PickCard(0))
+        v.key(ui.KeyIn.Char { ch: '2' }, ui.Mods {}, Msg.PickCard(1))
+        v.key(ui.KeyIn.Char { ch: '3' }, ui.Mods {}, Msg.PickCard(2))
+    }
     if s.screen == SCREEN_GAME {
         v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods {}, Msg.Hotkey(HK_ABILITY))
         v.key(ui.KeyIn.Char { ch: 'e' }, ui.Mods {}, Msg.Hotkey(HK_INTERACT))
@@ -272,7 +285,7 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> ne
             s.has_save = true
             s.night_pick = 1u8
             s.replay = false
-            persist_save_native(s)
+            persist_save_native(mut s)
             s.screen = SCREEN_CAMPAIGN
         }
         Msg.EnterBriefing(n) => {
@@ -290,26 +303,26 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> ne
             let (g, me) = lh.core.default_loadout(s.save, c)
             s.save.members[0].equipped_gun = g
             s.save.members[0].equipped_melee = me
-            persist_save_native(s)
+            persist_save_native(mut s)
         }
         Msg.CycleGun(dir) => {
             if !s.has_save || s.save.members.len() == 0u64 { return move cmds }
             let cur = s.save.members[0].equipped_gun.to_u64()
             let next = cycle_weapon(s.save, cur, dir, false)
             s.save.members[0].equipped_gun = next.to_u16()
-            persist_save_native(s)
+            persist_save_native(mut s)
         }
         Msg.CycleMelee(dir) => {
             if !s.has_save || s.save.members.len() == 0u64 { return move cmds }
             let cur = s.save.members[0].equipped_melee.to_u64()
             let next = cycle_weapon(s.save, cur, dir, true)
             s.save.members[0].equipped_melee = next.to_u16()
-            persist_save_native(s)
+            persist_save_native(mut s)
         }
-        Msg.SfxDelta(d) => { s.settings.sfx = clamp_u8_delta(s.settings.sfx, d); persist_settings_native(s) }
-        Msg.MusicDelta(d) => { s.settings.music = clamp_u8_delta(s.settings.music, d); persist_settings_native(s) }
-        Msg.ToggleShake => { s.settings.shake = !s.settings.shake; persist_settings_native(s) }
-        Msg.ToggleFps => { s.settings.fps = !s.settings.fps; persist_settings_native(s) }
+        Msg.SfxDelta(d) => { s.settings.sfx = clamp_u8_delta(s.settings.sfx, d); persist_settings_native(mut s) }
+        Msg.MusicDelta(d) => { s.settings.music = clamp_u8_delta(s.settings.music, d); persist_settings_native(mut s) }
+        Msg.ToggleShake => { s.settings.shake = !s.settings.shake; persist_settings_native(mut s) }
+        Msg.ToggleFps => { s.settings.fps = !s.settings.fps; persist_settings_native(mut s) }
         Msg.ToggleFullscreen => { cmds.fullscreen() }
         Msg.ToggleResetConfirm => { s.reset_confirm = !s.reset_confirm }
         Msg.ResetSave => {
@@ -329,7 +342,7 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> ne
             if lh.core.apply_card(mut s.save, s.offer_member, card) {
                 s.offers = [255, 255, 255]
                 refresh_offers(mut s)
-                persist_save_native(s)
+                persist_save_native(mut s)
             }
         }
         Msg.NextNight => {

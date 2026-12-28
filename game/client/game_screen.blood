@@ -277,7 +277,7 @@ fn finish_dawn(mut s: App) needs { std.sys.Fs, std.sys.Env } {
     s.offer_member = 0u64
     refresh_offers(mut s)
     s.screen = SCREEN_DAWN
-    persist_save_native(s)
+    persist_save_native(mut s)
 }
 
 fn finish_defeat(mut s: App) {
@@ -504,7 +504,7 @@ fn draw_hud(s: App, mut v: ui.View<Msg>) {
     v.col("hud", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0), gap: 6.0 }) { mut v =>
         // ------------------------------------------------ top row
         v.row("hud_top", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Start, gap: 12.0 }) { mut v =>
-            v.col("hud_left", ui.Box { gap: 6.0, style: st_hud_panel(mut v) }) { mut v =>
+            v.col("hud_left", ui.Box { gap: 6.0, w: .Hug, h: .Hug, style: st_hud_panel(mut v) }) { mut v =>
                 v.text("hud_night", "NIGHT ${sim.night}  ·  ${lh.core.map_def(sim.map_id).name}", st_text(mut v, C_BONE, 14.0, ui.FACE_SEMIBOLD))
                 let md = lh.core.modifier_def(sim.modifier)
                 v.text("hud_mod", md.name, st_chip(mut v, night_mod_color(sim.modifier)))
@@ -537,7 +537,7 @@ fn draw_hud(s: App, mut v: ui.View<Msg>) {
                     bar(mut v, "hud_boss_bar", bf, 360.0, 8.0, C_CRIMSON)
                 }
             }
-            v.col("hud_right", ui.Box { gap: 6.0, align: .End, style: st_hud_panel(mut v) }) { mut v =>
+            v.col("hud_right", ui.Box { gap: 6.0, align: .End, w: .Hug, h: .Hug, style: st_hud_panel(mut v) }) { mut v =>
                 v.text("hud_scrap", "◆ ${sim.scrap}", st_text(mut v, C_GOLD, 17.0, ui.FACE_SEMIBOLD))
                 let pcol = if day { C_AMBER } else { C_CRIMSON }
                 v.text("hud_phase", phase_label(sim), st_chip(mut v, pcol))
@@ -600,7 +600,7 @@ fn draw_prompt(s: App, mut v: ui.View<Msg>) {
 }
 
 fn prompt_pill(mut v: ui.View<Msg>, key: str, k: str, txt: str, hex: u32) {
-    v.row(key, ui.Box { gap: 10.0, align: .Center, style: st_pill(mut v) }) { mut v =>
+    v.row(key, ui.Box { gap: 10.0, align: .Center, w: .Hug, h: .Hug, style: st_pill(mut v) }) { mut v =>
         v.text("${key}_k", k, st_chip(mut v, hex))
         v.text("${key}_t", txt, st_text(mut v, C_BONE, 14.0, ui.FACE_MEDIUM))
     }
