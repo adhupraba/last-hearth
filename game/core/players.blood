@@ -1,0 +1,585 @@
+namespace lh.core
+
+// Player tick: timers, dodge, medkit channel, movement, firing, interactions, revive/bleedout.
+
+priv fn d2(ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
+    let dx = ax - bx
+    let dz = az - bz
+    dx * dx + dz * dz
+}
+
+pub fn update_players(mut s: Sim, inputs: [Input; 4]) -> () {
+    for i in 0..4u64 {
+        if !s.players[i].active || !s.players[i].alive || s.players[i].downed { continue }
+        let input = inputs[i]
+        // timers
+        if s.players[i].hurt_t > 0.0 {
+            s.players[i].hurt_t -= DT
+            if s.players[i].hurt_t < 0.0 { s.players[i].hurt_t = 0.0 }
+        }
+        if s.players[i].ability_flash > 0.0 {
+            s.players[i].ability_flash -= DT
+            if s.players[i].ability_flash < 0.0 { s.players[i].ability_flash = 0.0 }
+        }
+        if s.players[i].ability_cd > 0.0 {
+            s.players[i].ability_cd -= DT
+            if s.players[i].ability_cd < 0.0 { s.players[i].ability_cd = 0.0 }
+        }
+        if s.players[i].ability_t > 0.0 {
+            s.players[i].ability_t -= DT
+            if s.players[i].ability_t < 0.0 { s.players[i].ability_t = 0.0 }
+        }
+        if s.players[i].dodge_cd > 0.0 {
+            s.players[i].dodge_cd -= DT
+            if s.players[i].dodge_cd < 0.0 { s.players[i].dodge_cd = 0.0 }
+        }
+        if s.players[i].fire_cd > 0.0 {
+            s.players[i].fire_cd -= DT
+        }
+        if s.players[i].reload_t > 0.0 {
+            s.players[i].reload_t -= DT
+            if s.players[i].reload_t <= 0.0 {
+                s.players[i].reload_t = 0.0
+                s.players[i].ammo = s.players[i].gun_st.mag
+            }
+        }
+
+        // medkit channel (rooted)
+        if s.players[i].medkit_t > 0.0 {
+            s.players[i].medkit_t += DT
+            apply_player_knock(mut s, i)
+            if s.players[i].medkit_t >= MEDKIT_TIME - 0.0001 {
+                s.players[i].medkit_t = 0.0
+                if s.players[i].medkits > 0 {
+                    s.players[i].medkits -= 1
+                    let missing = s.players[i].max_hp - s.players[i].hp
+                    let heal = MEDKIT_HEAL
+                    if heal > missing { heal = missing }
+                    if heal > 0 {
+                        s.players[i].hp += heal
+                        s.events.push(Event.Healed { player: i.to_u8(), amount: dmg_u16(heal) })
+                    }
+                }
+            }
+            continue
+        }
+
+        // dodge start
+        if input.dodge && s.players[i].dodge_cd <= 0.0 && s.players[i].dodge_t <= 0.0 {
+            let px = s.players[i].x
+            let pz = s.players[i].z
+            let dir = dir_to(V2 { x: px, z: pz }, V2 { x: input.aim_x, z: input.aim_z })
+            if input.aim_x == px && input.aim_z == pz {
+                dir = V2 { x: s.players[i].face_x, z: s.players[i].face_z }
+            }
+            s.players[i].dodge_t = DODGE_TIME
+            s.players[i].dodge_cd = DODGE_CD
+            s.players[i].dodge_dx = dir.x
+            s.players[i].dodge_dz = dir.z
+            s.players[i].reload_t = 0.0
+        }
+        if s.players[i].dodge_t > 0.0 {
+            let rate = DODGE_DIST / DODGE_TIME
+            let step = rate * std.f32.min(DT, s.players[i].dodge_t)
+            s.players[i].dodge_t -= DT
+            if s.players[i].dodge_t < 0.0 { s.players[i].dodge_t = 0.0 }
+            let nx = s.players[i].x + s.players[i].dodge_dx * step
+            let nz = s.players[i].z + s.players[i].dodge_dz * step
+            let q = collide_player(s, nx, nz, PLAYER_RADIUS)
+            s.players[i].x = q.x
+            s.players[i].z = q.z
+            s.players[i].face_x = s.players[i].dodge_dx
+            s.players[i].face_z = s.players[i].dodge_dz
+            continue
+        }
+
+        // swap gun/melee
+        if input.swap {
+            s.players[i].using_melee = !s.players[i].using_melee
+            s.players[i].reload_t = 0.0
+        }
+        // ability
+        if input.ability { cast_ability(mut s, i, input) }
+        // medkit start
+        if input.medkit && s.players[i].medkits > 0u8 && s.players[i].hp < s.players[i].max_hp {
+            s.players[i].medkit_t = 0.0001
+            apply_player_knock(mut s, i)
+            continue
+        }
+
+        // movement toward cursor while walk is held
+        let mx = 0.0
+        let mz = 0.0
+        if input.walk {
+            let px = s.players[i].x
+            let pz = s.players[i].z
+            let dx = input.aim_x - px
+            let dz = input.aim_z - pz
+            let dist = std.f32.sqrt(dx * dx + dz * dz)
+            if dist > 0.0001 {
+                let step = std.f32.min(s.players[i].speed * DT, dist)
+                let ux = dx / dist
+                let uz = dz / dist
+                mx = ux * step
+                mz = uz * step
+                s.players[i].face_x = ux
+                s.players[i].face_z = uz
+            }
+        }
+        let kx = s.players[i].kx
+        let kz = s.players[i].kz
+        let nx = s.players[i].x + mx + kx * DT
+        let nz = s.players[i].z + mz + kz * DT
+        let q = collide_player(s, nx, nz, PLAYER_RADIUS)
+        s.players[i].x = q.x
+        s.players[i].z = q.z
+        let decay = clampf(PLAYER_KNOCK_DECAY * DT, 0.0, 1.0)
+        s.players[i].kx = kx - kx * decay
+        s.players[i].kz = kz - kz * decay
+        if std.f32.abs(s.players[i].kx) < 0.01 { s.players[i].kx = 0.0 }
+        if std.f32.abs(s.players[i].kz) < 0.01 { s.players[i].kz = 0.0 }
+
+        // fire / melee
+        if input.fire { fire_weapon(mut s, i, input) }
+
+        // interactions
+        player_interactions(mut s, i, input)
+
+        // ready toggle during day
+        if s.phase == PHASE_DAY && input.ready {
+            s.players[i].ready = !s.players[i].ready
+        }
+    }
+    separate_players(mut s);
+    advance_crates(mut s)
+    revive_pass(mut s, inputs)
+}
+
+priv fn apply_player_knock(mut s: Sim, i: u64) -> () {
+    let kx = s.players[i].kx
+    let kz = s.players[i].kz
+    if kx == 0.0 && kz == 0.0 { return }
+    let nx = s.players[i].x + kx * DT
+    let nz = s.players[i].z + kz * DT
+    let q = collide_player(s, nx, nz, PLAYER_RADIUS)
+    s.players[i].x = q.x
+    s.players[i].z = q.z
+    let decay = clampf(PLAYER_KNOCK_DECAY * DT, 0.0, 1.0)
+    s.players[i].kx = kx - kx * decay
+    s.players[i].kz = kz - kz * decay
+    if std.f32.abs(s.players[i].kx) < 0.01 { s.players[i].kx = 0.0 }
+    if std.f32.abs(s.players[i].kz) < 0.01 { s.players[i].kz = 0.0 }
+}
+
+pub fn separate_players(mut s: Sim) -> () {
+    let min_d = PLAYER_RADIUS * 2.0
+    for i in 0..4u64 {
+        if !s.players[i].active || !s.players[i].alive || s.players[i].downed { continue }
+        for j in (i + 1u64)..4u64 {
+            if !s.players[j].active || !s.players[j].alive || s.players[j].downed { continue }
+            let dx = s.players[j].x - s.players[i].x
+            let dz = s.players[j].z - s.players[i].z
+            let d2v = dx * dx + dz * dz
+            if d2v >= min_d * min_d { continue }
+            let ux = 1.0
+            let uz = 0.0
+            let overlap = min_d
+            if d2v > 0.000001 {
+                let d = std.f32.sqrt(d2v)
+                overlap = min_d - d
+                ux = dx / d
+                uz = dz / d
+            }
+            let push = overlap * 0.5
+            let q1 = collide_player(s, s.players[i].x - ux * push, s.players[i].z - uz * push, PLAYER_RADIUS)
+            let q2 = collide_player(s, s.players[j].x + ux * push, s.players[j].z + uz * push, PLAYER_RADIUS)
+            s.players[i].x = q1.x
+            s.players[i].z = q1.z
+            s.players[j].x = q2.x
+            s.players[j].z = q2.z
+        }
+    }
+}
+
+// ---------------------------------------------------------------- interaction priority
+
+pub fn downed_ally_in_reach(s: Sim, pi: u64) -> bool {
+    let p = s.players[pi]
+    for j in 0..4u64 {
+        if j == pi { continue }
+        let a = s.players[j]
+        if !a.active || !a.alive || !a.downed { continue }
+        if d2(p.x, p.z, a.x, a.z) <= REVIVE_REACH * REVIVE_REACH { return true }
+    }
+    false
+}
+
+pub fn nearest_unopened_crate(s: Sim, x: f32, z: f32, reach: f32) -> i64 {
+    let r2 = reach * reach
+    let best: i64 = -1
+    let best_d2 = r2 + 0.0001
+    for i in 0..s.crates.len() {
+        let c = s.crates[i]
+        if c.opened { continue }
+        let dd = d2(x, z, c.x, c.z)
+        if dd <= r2 && dd < best_d2 {
+            best_d2 = dd
+            best = i.to_i64()
+        }
+    }
+    best
+}
+
+pub fn nearest_damaged_structure(s: Sim, x: f32, z: f32, reach: f32) -> i64 {
+    let r2 = reach * reach
+    let best: i64 = -1
+    let best_d2 = r2 + 0.0001
+    for i in 0..s.structures.len() {
+        let st = s.structures[i]
+        if st.hp <= 0 || st.hp >= st.max_hp { continue }
+        let dd = d2(x, z, st.x, st.z)
+        if dd <= r2 && dd < best_d2 {
+            best_d2 = dd
+            best = i.to_i64()
+        }
+    }
+    best
+}
+
+priv fn nearest_empty_pad(s: Sim, x: f32, z: f32, reach: f32) -> i64 {
+    let r2 = reach * reach
+    let best: i64 = -1
+    let best_d2 = r2 + 0.0001
+    for i in 0..14u64 {
+        if s.pad_used[i] != 0u8 { continue }
+        let dd = d2(x, z, s.pad_x[i], s.pad_z[i])
+        if dd <= r2 && dd < best_d2 {
+            best_d2 = dd
+            best = i.to_i64()
+        }
+    }
+    best
+}
+
+priv fn player_interactions(mut s: Sim, idx: u64, input: Input) -> () {
+    let p = s.players[idx]
+    if p.medkit_t > 0.0 || p.dodge_t > 0.0 { return }
+    let near_downed = downed_ally_in_reach(s, idx)
+    let opened_crate_near = false
+    if (input.interact_pressed || input.interact_held) && !(input.interact_held && near_downed) {
+        let ci = nearest_unopened_crate(s, p.x, p.z, CRATE_REACH)
+        if ci >= 0 {
+            let cix = ci.to_u64()
+            opened_crate_near = true
+            if s.crates[cix].open_t <= 0.0 {
+                s.crates[cix].open_t = 0.0001
+                s.crates[cix].opener = idx.to_i8()
+            }
+        }
+    }
+    // build choice edge
+    if input.build_choice >= 1u8 && input.build_choice <= 6u8 {
+        let kind = input.build_choice - 1u8
+        if kind < NUM_STRUCTURES {
+            try_build(mut s, idx, kind, input.build_pad)
+        }
+    }
+    // repair channel
+    if input.interact_held {
+        if !near_downed && !opened_crate_near {
+            let si = nearest_damaged_structure(s, p.x, p.z, PAD_REACH)
+            if si >= 0 {
+                do_repair_tick(mut s, idx, si.to_u64())
+            } else {
+                s.players[idx].repair_credit = 0.0
+            }
+        } else {
+            s.players[idx].repair_credit = 0.0
+        }
+    } else {
+        s.players[idx].repair_credit = 0.0
+    }
+}
+
+// ---------------------------------------------------------------- crates
+
+pub fn advance_crates(mut s: Sim) -> () {
+    for ci in 0..s.crates.len() {
+        let c = s.crates[ci]
+        if c.opened || c.open_t <= 0.0 { continue }
+        let who: i64 = -1
+        if c.opener >= 0i8 && c.opener < 4i8 {
+            let oi = c.opener.to_u64()
+            let a = s.players[oi]
+            if a.active && a.alive && !a.downed && d2(a.x, a.z, c.x, c.z) <= (CRATE_REACH + 0.15) * (CRATE_REACH + 0.15) {
+                who = c.opener.to_i64()
+            }
+        }
+        if who < 0 {
+            for pi in 0..4u64 {
+                let a = s.players[pi]
+                if a.active && a.alive && !a.downed && d2(a.x, a.z, c.x, c.z) <= CRATE_REACH * CRATE_REACH {
+                    who = pi.to_i64()
+                    break
+                }
+            }
+        }
+        if who < 0 {
+            c.open_t = 0.0
+            c.opener = -1i8
+            s.crates[ci] = c
+            continue
+        }
+        c.open_t += DT
+        if c.open_t >= CRATE_CHANNEL - 0.0001 {
+            open_crate(mut s, ci, who.to_u8())
+        } else {
+            s.crates[ci] = c
+        }
+    }
+}
+
+priv fn roll_drop_weapon(mut s: Sim) -> WeaponInst {
+    let bases: Vec<u8> = []
+    if s.available_bases.len() > 0u64 {
+        for i in 0..s.available_bases.len() { bases.push(s.available_bases[i]) }
+    } else {
+        for i in 0..STARTER_WEAPONS.len() { bases.push(STARTER_WEAPONS[i]) }
+    }
+    let pick = s.rng.range_u32(bases.len().to_u32()).to_u64()
+    let base = bases[pick]
+    let def = weapon_def(base)
+    let roll = s.rng.range_u32(100u32)
+    let tier = 0u8
+    if roll < 3u32 { tier = 3u8 }
+    else if roll < 15u32 { tier = 2u8 }
+    else if roll < 45u32 { tier = 1u8 }
+    let is_melee = def.kind == WKIND_MELEE
+    let count = if is_melee { if tier >= 2u8 { 1u8 } else { 0u8 } } else { tier_def(tier).affixes }
+    let a = AFFIX_NONE
+    let b = AFFIX_NONE
+    if count >= 1u8 { a = s.rng.range_u32(NUM_AFFIXES.to_u32()).to_u8() }
+    if count >= 2u8 {
+        b = s.rng.range_u32(NUM_AFFIXES.to_u32()).to_u8()
+        if b == a { b = ((b.to_u32() + 1u32) % NUM_AFFIXES.to_u32()).to_u8() }
+    }
+    WeaponInst { base, tier, affix_a: a, affix_b: b }
+}
+
+pub fn open_crate(mut s: Sim, ci: u64, opener: u8) -> () {
+    if ci >= s.crates.len() { return }
+    let c = s.crates[ci]
+    if c.opened { return }
+    let oi = if opener.to_u64() < 4u64 { opener.to_u64() } else { 0u64 }
+    c.opened = true
+    c.open_t = 0.0
+    s.crates[ci] = c
+    s.crates_opened += 1u8
+    let p = s.players[oi]
+    let scrap_mult = p.mods.scrap_mult
+    if p.class_id == CLASS_MEDIC { scrap_mult *= MEDIC_TRIAGE_SCRAP }
+    let bonus = CRATE_SCRAP_PER_NIGHT * (s.night.to_i32() - 1)
+    let base_scrap = 0i32
+    let medkit_flag = false
+    let weapon_flag = false
+    let drop = WeaponInst {}
+    if c.kind == CRATE_TECH {
+        base_scrap = s.rng.range_i32(CRATE_TECH_MIN, CRATE_TECH_MAX + 1)
+        if s.rng.chance(CRATE_TECH_WEAPON_CHANCE) {
+            drop = roll_drop_weapon(mut s)
+            weapon_flag = true
+        }
+    } else if c.kind == CRATE_MED {
+        base_scrap = s.rng.range_i32(CRATE_MED_MIN, CRATE_MED_MAX + 1)
+        let award = 1u8 + if p.class_id == CLASS_MEDIC { 1u8 } else { 0u8 }
+        let cur = s.players[oi].medkits
+        let nxt = cur.to_u32() + award.to_u32()
+        if nxt > s.players[oi].medkit_max.to_u32() { nxt = s.players[oi].medkit_max.to_u32() }
+        s.players[oi].medkits = nxt.to_u8()
+        medkit_flag = nxt.to_u8() > cur
+    } else {
+        base_scrap = s.rng.range_i32(CRATE_SCRAP_MIN, CRATE_SCRAP_MAX + 1)
+    }
+    base_scrap += bonus
+    let scrap_i = fx_round(base_scrap.to_f32() * scrap_mult)
+    let scrap = if scrap_i < 0 { 0u32 } else { scrap_i.to_u32() }
+    s.scrap += scrap
+    s.scrap_earned += scrap
+    s.events.push(Event.CrateOpened { x: c.x, z: c.z, scrap: dmg_u16(scrap.to_i32()), medkit: medkit_flag, weapon: weapon_flag })
+    if weapon_flag {
+        s.events.push(Event.WeaponDropped { weapon: drop.base, tier: drop.tier, affix_a: drop.affix_a, affix_b: drop.affix_b })
+    }
+}
+
+// ---------------------------------------------------------------- building + repair
+
+pub fn build_cost(p_class: u8, kind: u8) -> u32 {
+    let def = structure_def(kind)
+    if p_class == CLASS_ENGINEER {
+        return std.f32.floor(def.cost.to_f32() * ENGINEER_BUILD_MULT + 0.0001).to_i32().to_u32()
+    }
+    def.cost
+}
+
+pub fn try_build(mut s: Sim, idx: u64, kind: u8, build_pad: u8) -> bool {
+    let p = s.players[idx]
+    if !p.active || !p.alive || p.downed || p.medkit_t > 0.0 || p.dodge_t > 0.0 { return false }
+    if kind >= NUM_STRUCTURES { return false }
+    let pad: i64 = -1
+    if build_pad < 14u8 {
+        let pi = build_pad.to_u64()
+        if s.pad_used[pi] == 0u8 && d2(p.x, p.z, s.pad_x[pi], s.pad_z[pi]) <= PAD_REACH * PAD_REACH {
+            pad = build_pad.to_i64()
+        } else {
+            return false
+        }
+    } else {
+        pad = nearest_empty_pad(s, p.x, p.z, PAD_REACH)
+        if pad < 0 { return false }
+    }
+    let pad_u = pad.to_u64()
+    if s.pad_used[pad_u] != 0u8 { return false }
+    let def = structure_def(kind)
+    let cost = build_cost(p.class_id, kind)
+    if s.scrap < cost { return false }
+    if def.power_use > 0u8 {
+        if s.power_used.to_u32() + def.power_use.to_u32() > s.power_cap.to_u32() { return false }
+    }
+    let max_hp = fx_round(def.hp.to_f32() * p.mods.struct_hp_mult)
+    if max_hp < 1 { max_hp = 1 }
+    let power_give = 0u8
+    if kind == S_GENERATOR {
+        power_give = if p.class_id == CLASS_ENGINEER { 3u8 } else { 2u8 }
+    }
+    s.scrap -= cost
+    let id = s.next_id
+    s.next_id += 1u32
+    let hd = dir_to(V2 { x: s.pad_x[pad_u], z: s.pad_z[pad_u] }, V2 { x: s.hearth_x, z: s.hearth_z })
+    let st = Structure {
+        id,
+        kind,
+        pad: pad.to_u8(),
+        x: s.pad_x[pad_u],
+        z: s.pad_z[pad_u],
+        hp: max_hp,
+        max_hp,
+        radius: def.radius,
+        cost,
+        power_use: def.power_use,
+        power_give,
+        cd: 0.0,
+        aim_x: hd.x,
+        aim_z: hd.z,
+        overclock_t: 0.0,
+        overclock_bonus: 0.0,
+        built_tick: s.tick,
+    }
+    s.structures.push(st)
+    s.pad_used[pad_u] = kind + 1u8
+    s.events.push(Event.StructureBuilt { pad: pad.to_u8(), kind })
+    recompute_power(mut s)
+    recompute_flow(mut s)
+    true
+}
+
+pub fn do_repair_tick(mut s: Sim, idx: u64, si: u64) -> () {
+    if si >= s.structures.len() { return }
+    let st = s.structures[si]
+    if st.hp <= 0 || st.hp >= st.max_hp { return }
+    let p = s.players[idx]
+    let engineer = p.class_id == CLASS_ENGINEER
+    let stacks = std.f32.floor((p.mods.repair_mult - 1.0) / 0.30 + 0.5).to_i32()
+    if stacks < 0 { stacks = 0 }
+    if stacks > 2 { stacks = 2 }
+    let hp_per_scrap = BASE_REPAIR_HP_PER_SCRAP * (if engineer { ENGINEER_REPAIR_EFF } else { 1.0 }) * std.f32.pow(WELDER_EFF_PER_STACK, stacks.to_f32())
+    let desired_max = if engineer { ENGINEER_REPAIR_SPEED } else { 1 }
+    let missing = st.max_hp - st.hp
+    let desired = desired_max
+    if desired > missing { desired = missing }
+    if desired <= 0 { return }
+    let credit = p.repair_credit
+    let guard = 0u32
+    while credit < desired.to_f32() && s.scrap > 0u32 && guard < 8u32 {
+        guard += 1u32
+        s.scrap -= 1u32
+        credit += hp_per_scrap
+    }
+    let heal_i = std.f32.floor(credit + 0.0001).to_i32()
+    if heal_i > desired { heal_i = desired }
+    if heal_i > missing { heal_i = missing }
+    if heal_i > 0 {
+        st.hp += heal_i
+        credit -= heal_i.to_f32()
+        if st.hp >= st.max_hp {
+            st.hp = st.max_hp
+            credit = 0.0
+        }
+        s.structures[si] = st
+        s.players[idx].repair_credit = credit
+        s.events.push(Event.Repaired { x: st.x, z: st.z, amount: dmg_u16(heal_i) })
+    } else {
+        s.players[idx].repair_credit = credit
+    }
+}
+
+// ---------------------------------------------------------------- revive / bleedout
+
+pub fn revive_pass(mut s: Sim, inputs: [Input; 4]) -> () {
+    for j in 0..4u64 {
+        if !s.players[j].active || !s.players[j].alive || !s.players[j].downed { continue }
+        let tj = s.players[j]
+        let reviver: i64 = -1
+        for i in 0..4u64 {
+            if i == j { continue }
+            let inp = inputs[i]
+            if !inp.interact_held { continue }
+            let a = s.players[i]
+            if !a.active || !a.alive || a.downed { continue }
+            if a.medkit_t > 0.0 || a.dodge_t > 0.0 { continue }
+            if d2(a.x, a.z, tj.x, tj.z) <= REVIVE_REACH * REVIVE_REACH {
+                reviver = i.to_i64()
+                break
+            }
+        }
+        if reviver >= 0 {
+            let ri = reviver.to_u64()
+            let a = s.players[ri]
+            let speed_mult = a.mods.revive_speed_mult
+            if a.class_id == CLASS_MEDIC { speed_mult *= 2.0 }
+            let time = REVIVE_TIME / speed_mult
+            if time < 0.05 { time = 0.05 }
+            s.players[j].revive_prog += DT / time
+            if s.players[j].revive_prog >= 1.0 - 0.0001 {
+                let rhp = fx_round(tj.max_hp.to_f32() * REVIVED_HP_FRAC)
+                if rhp < 1 { rhp = 1 }
+                s.players[j].downed = false
+                s.players[j].hp = rhp
+                s.players[j].bleedout = 0.0
+                s.players[j].revive_prog = 0.0
+                s.players[j].medkit_t = 0.0
+                s.players[j].ability_t = 0.0
+                s.players[j].dodge_t = 0.0
+                s.events.push(Event.PlayerRevived { player: j.to_u8() })
+                continue
+            }
+        } else {
+            s.players[j].revive_prog = 0.0
+        }
+        // bleedout ticks while still downed
+        if s.players[j].downed {
+            let b = s.players[j].bleedout - DT
+            s.players[j].bleedout = b
+            if b <= 0.0 {
+                s.players[j].downed = false
+                s.players[j].alive = false
+                s.players[j].active = false   // dead slots become spectators for the rest of the night
+                s.players[j].hp = 0
+                s.players[j].bleedout = 0.0
+                s.players[j].revive_prog = 0.0
+                s.players[j].kx = 0.0
+                s.players[j].kz = 0.0
+                s.events.push(Event.PlayerDied { player: j.to_u8() })
+            }
+        }
+    }
+}

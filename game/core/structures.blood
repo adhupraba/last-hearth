@@ -1,0 +1,299 @@
+namespace lh.core
+
+// Structures (autogun, flame vent, shock coil, med bay), projectiles and acid pools.
+
+/// Best shared turret damage / rate multipliers among living crew (max, not summed).
+priv fn turret_mods(s: Sim) -> (f32, f32) {
+    let dmg = 1.0
+    let rof = 1.0
+    for i in 0..4u64 {
+        let p = s.players[i]
+        if p.active && p.alive && !p.downed {
+            if p.mods.turret_dmg_mult > dmg { dmg = p.mods.turret_dmg_mult }
+            if p.mods.turret_rof_mult > rof { rof = p.mods.turret_rof_mult }
+        }
+    }
+    (dmg, rof)
+}
+
+priv fn nearest_zombie_ix(s: Sim, x: f32, z: f32, range: f32, skip_ids: Vec<u32>) -> i64 {
+    let r2 = range * range
+    let best: i64 = -1
+    let best_d2 = r2
+    let best_id = 0xFFFF_FFFFu32
+    let n = s.zombies.len()
+    for zi in 0..n {
+        let zb = s.zombies[zi]
+        if zb.hp <= 0 { continue }
+        if skip_ids.contains(zb.id) { continue }
+        let d2 = dist2_xy(zb.x, zb.z, x, z)
+        if d2 <= r2 && (d2 < best_d2 - 0.0001 || (std.f32.abs(d2 - best_d2) <= 0.0001 && zb.id < best_id)) {
+            best_d2 = d2
+            best_id = zb.id
+            best = zi.to_i64()
+        }
+    }
+    best
+}
+
+pub fn step_structures(mut s: Sim) -> () {
+    let (tdmg, trof) = turret_mods(s)
+    let n = s.structures.len()
+    for si in 0..n {
+        let st = s.structures[si]
+        if st.hp <= 0 { continue }
+        if st.hit_flash > 0.0 {
+            st.hit_flash -= DT
+            if st.hit_flash < 0.0 { st.hit_flash = 0.0 }
+        }
+        if st.overclock_t > 0.0 {
+            st.overclock_t -= DT
+            if st.overclock_t <= 0.0 {
+                st.overclock_t = 0.0
+                st.overclock_bonus = 0.0
+            }
+        }
+        if st.cd > 0.0 { st.cd -= DT }
+        let def = structure_def(st.kind)
+        let rate_mult = 1.0 + if st.overclock_t > 0.0 { st.overclock_bonus } else { 0.0 }
+        if st.kind == S_AUTOGUN {
+            let period = 1.0 / (def.rate * trof * rate_mult)
+            if st.cd <= 0.0 {
+                let zi = nearest_zombie_ix(s, st.x, st.z, def.range, [])
+                if zi >= 0 {
+                    let ziu = zi.to_u64()
+                    let z = s.zombies[ziu]
+                    let d = dir_to(V2 { x: st.x, z: st.z }, V2 { x: z.x, z: z.z })
+                    st.aim_x = d.x
+                    st.aim_z = d.z
+                    st.cd += period
+                    let mut_dmg = def.dmg * tdmg
+                    let crit = s.rng.chance(AUTOGUN_CRIT)
+                    if crit { mut_dmg *= 1.6 }
+                    damage_zombie(mut s, ziu, mut_dmg, crit, -1i8, true)
+                }
+            }
+        } else if st.kind == S_FLAME_VENT {
+            let period = 1.0 / (def.rate * trof * rate_mult)
+            if st.cd <= 0.0 {
+                let zi = nearest_zombie_ix(s, st.x, st.z, def.range, [])
+                if zi >= 0 {
+                    let zt = s.zombies[zi.to_u64()]
+                    let d = dir_to(V2 { x: st.x, z: st.z }, V2 { x: zt.x, z: zt.z })
+                    st.aim_x = d.x
+                    st.aim_z = d.z
+                    st.cd += period
+                    let cos_half = std.f32.cos(deg_to_rad(def.arc * 0.5))
+                    let m = s.zombies.len()
+                    for j in 0..m {
+                        let z = s.zombies[j]
+                        if z.hp <= 0 { continue }
+                        let dx = z.x - st.x
+                        let dz = z.z - st.z
+                        let dist = std.f32.sqrt(dx * dx + dz * dz)
+                        if dist > def.range + z.radius { continue }
+                        if dist > 0.0001 {
+                            let dot = (dx * d.x + dz * d.z) / dist
+                            if dot < cos_half { continue }
+                        }
+                        damage_zombie(mut s, j, def.dmg * tdmg, false, -1i8, true)
+                        apply_hit_status(mut s, j, def.burn, 0.0)
+                    }
+                }
+            }
+        } else if st.kind == S_SHOCK_COIL {
+            let period = 1.0 / (def.rate * trof * rate_mult)
+            if st.cd <= 0.0 {
+                let first = nearest_zombie_ix(s, st.x, st.z, def.range, [])
+                if first >= 0 {
+                    st.cd += period
+                    let hit_ids: Vec<u32> = []
+                    let src_x = st.x
+                    let src_z = st.z
+                    let cur = first
+                    let max_chain = if def.chain == 0u8 { 1u32 } else { def.chain.to_u32() }
+                    for _c in 0..max_chain {
+                        if cur < 0 { break }
+                        let ci = cur.to_u64()
+                        let z = s.zombies[ci]
+                        if z.hp <= 0 { break }
+                        hit_ids.push(z.id)
+                        damage_zombie(mut s, ci, def.dmg * tdmg, false, -1i8, true)
+                        let zz = s.zombies[ci]
+                        if zz.slow_t <= 0.0 || zz.slow_pct < SHOCK_SLOW { zz.slow_pct = SHOCK_SLOW }
+                        zz.slow_t = SHOCK_SLOW_TIME
+                        s.zombies[ci] = zz
+                        s.events.push(Event.ShockZap { ax: src_x, az: src_z, bx: z.x, bz: z.z })
+                        src_x = z.x
+                        src_z = z.z
+                        cur = nearest_zombie_ix(s, src_x, src_z, def.chain_hop, hit_ids)
+                    }
+                }
+            }
+        } else if st.kind == S_MED_BAY {
+            let has_zombie = nearest_zombie_ix(s, st.x, st.z, def.safe_r, []) >= 0
+            if !has_zombie {
+                st.heal_acc += def.heal_ps * DT
+                if st.heal_acc >= 1.0 {
+                    let whole = std.f32.floor(st.heal_acc + 0.0001).to_i32()
+                    st.heal_acc -= whole.to_f32()
+                    for j in 0..4u64 {
+                        let a = s.players[j]
+                        if !a.active || !a.alive || a.downed { continue }
+                        if dist2_xy(a.x, a.z, st.x, st.z) <= def.range * def.range {
+                            let _ = heal_player(mut s, j, whole)
+                        }
+                    }
+                }
+            }
+        }
+        s.structures[si] = st
+    }
+}
+
+// ---------------------------------------------------------------- projectiles and pools
+
+priv fn projectile_acid_impact(mut s: Sim, p: Projectile) -> () {
+    s.events.push(Event.AcidSplat { x: p.tx, z: p.tz })
+    let dps_mult = if p.toxic { TOXIC_ACID_MULT } else { 1.0 }
+    let pool = Pool {
+        x: p.tx, z: p.tz,
+        r: p.radius,
+        t: ACID_POOL_TIME,
+        dur: ACID_POOL_TIME,
+        dps: BURN_DPS_SPITTER_POOL * dps_mult,
+        tick_t: 0.0,
+        by_zombie: true,
+    }
+    s.pools.push(pool)
+    let r = p.radius
+    for i in 0..4u64 {
+        let a = s.players[i]
+        if !a.active || !a.alive || a.downed { continue }
+        if dist2_xy(a.x, a.z, p.tx, p.tz) <= r * r {
+            damage_player(mut s, i, p.dmg_player, Z_SPITTER, 0.0, 0.0)
+        }
+    }
+    let ns = s.structures.len()
+    for si in 0..ns {
+        let st = s.structures[si]
+        if st.hp <= 0 { continue }
+        if dist2_xy(st.x, st.z, p.tx, p.tz) <= (r + st.radius) * (r + st.radius) {
+            damage_structure(mut s, si, p.dmg_struct)
+        }
+    }
+    if dist2_xy(s.hearth_x, s.hearth_z, p.tx, p.tz) <= r * r {
+        damage_hearth(mut s, p.dmg_struct)
+    }
+}
+
+priv fn projectile_grenade_impact(mut s: Sim, p: Projectile) -> () {
+    s.events.push(Event.Explosion { x: p.tx, z: p.tz, radius: p.radius })
+    let owner = p.owner
+    let st = WStats {}
+    let has_owner = false
+    if owner < 4u8 {
+        let op = s.players[owner.to_u64()]
+        if op.active {
+            st = op.gun_st
+            has_owner = true
+        }
+    }
+    let n = s.zombies.len()
+    for zi in 0..n {
+        let z = s.zombies[zi]
+        if z.hp <= 0 { continue }
+        let dx = z.x - p.tx
+        let dz = z.z - p.tz
+        let dist = std.f32.sqrt(dx * dx + dz * dz)
+        if dist > p.radius + z.radius { continue }
+        let frac = clampf(dist / p.radius, 0.0, 1.0)
+        let dmg = p.dmg_struct * lerpf(1.0, LAUNCHER_EDGE_FRAC, frac)
+        if dist <= LAUNCHER_DIRECT_R { dmg += p.dmg_player }
+        if (z.kind == Z_BRUTE || z.kind == Z_BOSS) && has_owner && st.hunter_mult > 0.0 {
+            dmg *= 1.0 + st.hunter_mult
+        }
+        damage_zombie(mut s, zi, dmg, false, owner.to_i8(), true)
+        if has_owner {
+            apply_hit_status(mut s, zi, st.burn, st.slow)
+            if dist > 0.0001 && st.knock > 0.0 {
+                apply_knock(mut s, zi, dx / dist, dz / dist, st.knock)
+            }
+        }
+    }
+}
+
+pub fn step_projectiles(mut s: Sim) -> () {
+    let n = s.projectiles.len()
+    if n == 0u64 { return }
+    let w = 0u64
+    for i in 0..n {
+        let p = s.projectiles[i]
+        p.t += DT
+        if p.t >= p.dur {
+            if p.kind == PROJ_ACID {
+                projectile_acid_impact(mut s, p)
+            } else {
+                projectile_grenade_impact(mut s, p)
+            }
+        } else {
+            let f = clampf(p.t / p.dur, 0.0, 1.0)
+            p.x = lerpf(p.sx, p.tx, f)
+            p.z = lerpf(p.sz, p.tz, f)
+            s.projectiles[w] = p
+            w += 1u64
+        }
+    }
+    while s.projectiles.len() > w { let _ = s.projectiles.pop() ?? Projectile {} }
+}
+
+pub fn step_pools(mut s: Sim) -> () {
+    let n = s.pools.len()
+    if n == 0u64 { return }
+    let w = 0u64
+    for i in 0..n {
+        let p = s.pools[i]
+        p.t -= DT
+        if p.t <= 0.0 { continue }
+        p.tick_t += p.dps * DT
+        if p.tick_t >= 1.0 {
+            let whole = std.f32.floor(p.tick_t + 0.0001).to_i32()
+            p.tick_t -= whole.to_f32()
+            if whole > 0 {
+                let r2 = p.r * p.r
+                if p.by_zombie {
+                    for pi in 0..4u64 {
+                        let a = s.players[pi]
+                        if !a.active || !a.alive || a.downed { continue }
+                        if dist2_xy(a.x, a.z, p.x, p.z) <= r2 {
+                            damage_player(mut s, pi, whole.to_f32(), 255u8, 0.0, 0.0)
+                        }
+                    }
+                    let ns = s.structures.len()
+                    for si in 0..ns {
+                        let st = s.structures[si]
+                        if st.hp <= 0 { continue }
+                        if dist2_xy(st.x, st.z, p.x, p.z) <= (p.r + st.radius) * (p.r + st.radius) {
+                            damage_structure(mut s, si, whole.to_f32())
+                        }
+                    }
+                    if dist2_xy(s.hearth_x, s.hearth_z, p.x, p.z) <= r2 {
+                        damage_hearth(mut s, whole.to_f32())
+                    }
+                } else {
+                    let nz = s.zombies.len()
+                    for zi in 0..nz {
+                        let z = s.zombies[zi]
+                        if z.hp <= 0 { continue }
+                        if dist2_xy(z.x, z.z, p.x, p.z) <= r2 {
+                            damage_zombie(mut s, zi, whole.to_f32(), false, -1i8, true)
+                        }
+                    }
+                }
+            }
+        }
+        s.pools[w] = p
+        w += 1u64
+    }
+    while s.pools.len() > w { let _ = s.pools.pop() ?? Pool {} }
+}
