@@ -1,0 +1,75 @@
+/// Tests for `audio/ids.blood`.
+namespace lh.audio
+
+test "ids: the SFX catalog is complete, unique and matches the direction table" {
+    let sfx = all_sfx()
+    assert sfx.len() == SFX_COUNT
+    assert SFX_COUNT == 49u64
+    for i in 0..sfx.len() {
+        assert sfx[i].starts_with("sfx_")
+        for j in (i + 1)..sfx.len() {
+            assert sfx[i] != sfx[j]
+        }
+    }
+    // Every documented id resolves (bare and prefixed), including the variant families.
+    let expected: [str; 49] = [
+        "ui_click", "ui_hover", "ui_back", "ui_confirm", "ui_error",
+        "shot_pistol", "shot_smg", "shot_shotgun", "shot_rifle", "shot_flamer", "shot_launcher",
+        "reload_pistol", "reload_long", "melee_swing", "melee_hit",
+        "zombie_groan_1", "zombie_groan_2", "zombie_groan_3", "zombie_hit",
+        "zombie_death_1", "zombie_death_2", "runner_shriek", "brute_growl", "boss_roar",
+        "spitter_spit", "acid_splat", "explosion",
+        "build_hammer", "repair_weld", "structure_break", "crate_open", "pickup_scrap",
+        "medkit_use", "heal_pulse",
+        "ability_vanguard", "ability_ranger", "ability_engineer", "ability_medic",
+        "dodge", "player_hurt_1", "player_hurt_2", "player_downed", "revive", "level_up", "card_pick",
+        "wave_horn", "hearth_hit", "hearth_alarm", "dawn_bell",
+    ]
+    for name in expected {
+        assert is_known_sfx(name)
+        let full = sfx_file(name)
+        assert sfx.contains(full)
+        assert is_known_sfx(full)
+        assert full == "sfx_${name}"
+    }
+}
+
+test "ids: the music catalog has eight unique entries and loop flags are right" {
+    let music = all_music()
+    assert music.len() == MUSIC_COUNT
+    assert MUSIC_COUNT == 8u64
+    for i in 0..music.len() {
+        assert music[i].starts_with("mus_")
+        for j in (i + 1)..music.len() {
+            assert music[i] != music[j]
+        }
+    }
+    let expected: [str; 8] = [
+        "title", "day", "night_hush", "night_pressure", "night_horde", "boss", "dawn", "defeat",
+    ]
+    let loops: u64 = 0
+    for name in expected {
+        assert is_known_music(name)
+        let full = music_file(name)
+        assert music.contains(full)
+        assert full == "mus_${name}"
+        if is_loop_music(full) { loops += 1 }
+        if name == "dawn" || name == "defeat" { assert !is_loop_music(name) }
+    }
+    assert loops == 6u64
+    assert !is_known_sfx("not_a_sound")
+    assert !is_known_music("mus_nope")
+}
+
+test "ids: file helpers normalize bare and prefixed ids for client and baker" {
+    assert sfx_file(SFX_SHOT_PISTOL) == "sfx_shot_pistol"
+    assert sfx_file("shot_pistol") == "sfx_shot_pistol"
+    assert sfx_file(SFX_ZOMBIE_GROAN_3) == "sfx_zombie_groan_3"
+    assert sfx_file(SFX_PLAYER_HURT_2) == "sfx_player_hurt_2"
+    assert music_file(MUS_TITLE) == "mus_title"
+    assert music_file("title") == "mus_title"
+    assert sound_file(KIND_SFX, "ui_click") == "sfx_ui_click"
+    assert sound_file(KIND_MUSIC, "night_horde") == "mus_night_horde"
+    assert sound_file(KIND_SFX, SFX_UI_HOVER) == "sfx_ui_hover"
+    assert sound_file(KIND_MUSIC, MUS_BOSS) == "mus_boss"
+}

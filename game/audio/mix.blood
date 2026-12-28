@@ -1,0 +1,118 @@
+/// Adaptive music decision helper (audio_direction.md §2).
+///
+/// Pure: the client turns a snapshot into the seven scalar inputs, calls `music_targets`, and
+/// crossfades each stem toward its target gain (0..1) at most every 250 ms. Layer trims below are
+/// the direction's mix targets; the client applies them on top of the target gain.
+namespace lh.audio
+
+/// Must match `lh.core.state.PHASE_*` (wire/save data numbering).
+pub const PHASE_DAY: u8 = 0
+pub const PHASE_NIGHT: u8 = 1
+pub const PHASE_DAWN: u8 = 2
+pub const PHASE_DEFEAT: u8 = 3
+
+/// Base mix trims per stem (audio_direction.md §2), in dB relative to music master.
+pub const TITLE_GAIN_DB: f32 = 0.0
+pub const DAY_GAIN_DB: f32 = -6.0
+pub const HUSH_GAIN_DB: f32 = 0.0
+pub const PRESSURE_GAIN_DB: f32 = -4.0
+pub const HORDE_GAIN_DB: f32 = -3.0
+pub const BOSS_GAIN_DB: f32 = -3.0
+
+/// A Hearth hit counts as "recent" for this many seconds.
+pub const HEARTH_HIT_WINDOW_S: f32 = 10.0
+/// Hrush/pressure thresholds as integer percentages (exact u32 compares, no float divide).
+pub const PRESSURE_ALIVE_PCT: u32 = 25
+pub const HORDE_ALIVE_PCT: u32 = 55
+/// Horde takes over once Hearth integrity falls strictly below this fraction.
+pub const HORDE_HEARTH_BELOW: f32 = 0.5
+/// Pressure is ducked by -6 dB (linear 0.5) while horde is playing, instead of cut.
+pub const HORDE_PRESSURE_DUCK: f32 = 0.5
+
+/// Target gains (0..1) for the six music layers.
+@derive(Copy, Show)
+pub struct MusicTargets {
+    pub title: f32 = 0.0
+    pub day: f32 = 0.0
+    pub hush: f32 = 0.0
+    pub pressure: f32 = 0.0
+    pub horde: f32 = 0.0
+    pub boss: f32 = 0.0
+}
+
+/// Targets for the title screen: only `mus_title` (the client crossfades from the night stems).
+pub fn title_targets() -> MusicTargets {
+    MusicTargets { title: 1.0 }
+}
+
+/// Targets for the gameplay stems from a sim snapshot. On the title screen the client uses
+/// `title_targets()` instead.
+///
+/// - `phase`: `PHASE_DAY | PHASE_NIGHT | PHASE_DAWN | PHASE_DEFEAT` (matches `lh.core.state`).
+/// - `darkness`: 0 day → 1 night smooth blend (Sim.darkness). During DAY it crossfades `day` out
+///   and the night rule set in so dusk never pops; NIGHT is always full strength ("hush always on").
+/// - `alive_zombies` / `wave_total`: alive share of the current wave (guarded against total 0).
+/// - `hearth_frac`: current Hearth HP fraction 0..1.
+/// - `since_hearth_hit`: seconds since the last Hearth damage (use a large value if never hit).
+///
+/// Rules: NIGHT → `hush = 1`; `pressure` on at alive ≥ 25% or Hearth hit within 10 s; `horde` on
+/// at alive ≥ 55% or Hearth < 50% (pressure ducks to 0.5 = -6 dB); a live boss cuts pressure and
+/// horde and raises `boss` to 1. DAWN/DEFEAT return all zeros (night stems stop over 600 ms and a
+/// one-shot plays).
+pub fn music_targets(
+    phase: u8,
+    darkness: f32,
+    boss_alive: bool,
+    alive_zombies: u16,
+    wave_total: u16,
+    hearth_frac: f32,
+    since_hearth_hit: f32,
+) -> MusicTargets {
+    if phase == PHASE_NIGHT {
+        return night_targets(boss_alive, alive_zombies, wave_total, hearth_frac, since_hearth_hit)
+    }
+    if phase == PHASE_DAY {
+        let d = if std.f32.is_finite(darkness) {
+            std.f32.clamp(darkness, 0.0, 1.0)
+        } else {
+            0.0
+        }
+        let night = night_targets(boss_alive, alive_zombies, wave_total, hearth_frac, since_hearth_hit)
+        return MusicTargets {
+            day: 1.0 - d
+            hush: night.hush * d
+            pressure: night.pressure * d
+            horde: night.horde * d
+            boss: night.boss * d
+        }
+    }
+    // DAWN / DEFEAT (and any unknown phase) stop the night bed; one-shots are separate cues.
+    MusicTargets {}
+}
+
+/// Night rule set without the day/dusk blend.
+priv fn night_targets(
+    boss_alive: bool,
+    alive_zombies: u16,
+    wave_total: u16,
+    hearth_frac: f32,
+    since_hearth_hit: f32,
+) -> MusicTargets {
+    if boss_alive {
+        // Boss replaces pressure/horde; hush remains the night floor at 0 dB.
+        return MusicTargets { hush: 1.0, boss: 1.0 }
+    }
+    let alive32 = alive_zombies.to_u32()
+    let total32 = wave_total.to_u32()
+    let pressure_on = (total32 > 0u32 && alive32 * 100u32 >= total32 * PRESSURE_ALIVE_PCT)
+        || since_hearth_hit <= HEARTH_HIT_WINDOW_S
+    let hearth_low = std.f32.is_finite(hearth_frac) && hearth_frac < HORDE_HEARTH_BELOW
+    let horde_on = (total32 > 0u32 && alive32 * 100u32 >= total32 * HORDE_ALIVE_PCT) || hearth_low
+    let pressure = if pressure_on {
+        if horde_on { HORDE_PRESSURE_DUCK } else { 1.0 }
+    } else {
+        0.0
+    }
+    let horde = if horde_on { 1.0 } else { 0.0 }
+    MusicTargets { hush: 1.0, pressure, horde }
+}
