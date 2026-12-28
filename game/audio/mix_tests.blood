@@ -9,8 +9,9 @@ test "mix: title screen targets only the title theme" {
     let t = title_targets()
     assert t.title == 1.0 && t.day == 0.0 && t.hush == 0.0
     assert t.pressure == 0.0 && t.horde == 0.0 && t.boss == 0.0
-    let flagged = music_targets_for(PHASE_NIGHT, 1.0, true, 100, 100, 0.1, 0.0, true)
-    assert flagged.title == 1.0 && flagged.boss == 0.0 && flagged.hush == 0.0
+    // Title targets are distinct from any gameplay phase, even a boss night.
+    let boss_night = music_targets(PHASE_NIGHT, 1.0, true, 100, 100, 0.1, 0.0)
+    assert boss_night.title == 0.0 && boss_night.boss == 1.0
 }
 
 test "mix: a quiet night is hush only and day is day only" {

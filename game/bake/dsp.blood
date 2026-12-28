@@ -1,0 +1,330 @@
+/// Deterministic bake toolkit: splitmix64 noise, mono SFX primitives, peak/fade finishing,
+/// loop-safe 48 kHz stereo → 32 kHz mono conversion and WAV encoding.
+namespace lh.bake
+
+pub const SR_SFX: u32 = 44100u32
+pub const SR_SFX_F: f32 = 44100.0
+pub const SR_MUSIC: u32 = 32000u32
+pub const SR_RENDER: u32 = 48000u32
+pub const SR_RENDER_F: f32 = 48000.0
+pub const TAU: f32 = 6.28318531
+
+/// Deterministic 64-bit PRNG (splitmix64), same algorithm as lh.core.rng.
+@derive(Copy)
+pub struct Rng {
+    pub s: u64
+}
+
+pub fn rng_seed(seed: u64) -> Rng {
+    Rng { s: if seed == 0u64 { 0x9E3779B97F4A7C15u64 } else { seed } }
+}
+
+pub fn Rng.next_u64(mut r: Rng) -> u64 {
+    r.s = r.s.wrapping_add(0x9E3779B97F4A7C15u64)
+    let z = r.s
+    let a = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9u64)
+    let b = (a ^ (a >> 27)).wrapping_mul(0x94D049BB133111EBu64)
+    b ^ (b >> 31)
+}
+
+/// Uniform bipolar noise in [-1, 1).
+pub fn Rng.bi(mut r: Rng) -> f32 {
+    let x = (r.next_u64() >> 40).to_u32().to_f32()
+    x * (2.0 / 16777216.0) - 1.0
+}
+
+/// Uniform in [0, 1).
+pub fn Rng.u01(mut r: Rng) -> f32 {
+    let x = (r.next_u64() >> 40).to_u32().to_f32()
+    x * (1.0 / 16777216.0)
+}
+
+pub fn db_lin(db: f32) -> f32 {
+    std.f32.pow(10.0, db * 0.05)
+}
+
+pub fn buf_secs(dur_s: f32) -> Vec<f32> {
+    Vec.filled((dur_s * SR_SFX_F + 0.5).to_u64(), 0.0)
+}
+
+fn add_at(mut out: Vec<f32>, i: u64, v: f32) {
+    if i < out.len() && std.f32.is_finite(v) {
+        out[i] = out[i] + v
+    }
+}
+
+fn env_ad(t: f32, attack: f32, tau: f32) -> f32 {
+    let a = if attack > 0.0 && t < attack { t / attack } else { 1.0 }
+    let d = if tau > 0.0 { std.f32.exp(-t / tau) } else { 1.0 }
+    a * d
+}
+
+/// Sine tone with exponential pitch glide `f0 → f1`, attack ramp and exponential decay `tau`.
+pub fn tone(
+    mut out: Vec<f32>, t0: f32, dur: f32, f0: f32, f1: f32, amp: f32, attack: f32, tau: f32,
+) {
+    let i0 = (t0 * SR_SFX_F).to_u64()
+    let n = (dur * SR_SFX_F).to_u64()
+    let ratio = if f0 > 0.0 && f1 > 0.0 { f1 / f0 } else { 1.0 }
+    let phase: f32 = 0.0
+    for i in 0..n {
+        let t = i.to_f32() / SR_SFX_F
+        let u = if n > 0 { t / dur } else { 0.0 }
+        let f = f0 * std.f32.pow(ratio, u)
+        phase = phase + TAU * f / SR_SFX_F
+        add_at(mut out, i0 + i, std.f32.sin(phase) * env_ad(t, attack, tau) * amp)
+    }
+}
+
+/// Band-limited (PolyBLEP) saw with pitch glide, attack/decay envelope and 1-pole low-pass.
+pub fn saw(
+    mut out: Vec<f32>, t0: f32, dur: f32, f0: f32, f1: f32, amp: f32, attack: f32, tau: f32,
+    cutoff: f32,
+) {
+    let i0 = (t0 * SR_SFX_F).to_u64()
+    let n = (dur * SR_SFX_F).to_u64()
+    let ratio = if f0 > 0.0 && f1 > 0.0 { f1 / f0 } else { 1.0 }
+    let cutoff_c = if cutoff > 20.0 { cutoff } else { 400.0 }
+    let lp_c = 1.0 - std.f32.exp(-TAU * cutoff_c / SR_SFX_F)
+    let phase: f32 = 0.0
+    let lp: f32 = 0.0
+    for i in 0..n {
+        let t = i.to_f32() / SR_SFX_F
+        let u = if n > 0 { t / dur } else { 0.0 }
+        let f = f0 * std.f32.pow(ratio, u)
+        let dt = f / SR_SFX_F
+        let raw = 2.0 * phase - 1.0 - audio.poly_blep(phase, dt)
+        phase = phase + dt
+        if phase >= 1.0 { phase = phase - 1.0 }
+        lp = lp + lp_c * (raw - lp)
+        add_at(mut out, i0 + i, lp * env_ad(t, attack, tau) * amp)
+    }
+}
+
+/// Two-operator FM tone (`carrier` glides `f0 → f1`, modulator at `ratio`, decaying index).
+pub fn fm(
+    mut out: Vec<f32>, t0: f32, dur: f32, f0: f32, f1: f32, amp: f32, attack: f32, tau: f32,
+    ratio: f32, index: f32,
+) {
+    let i0 = (t0 * SR_SFX_F).to_u64()
+    let n = (dur * SR_SFX_F).to_u64()
+    let fr = if f0 > 0.0 && f1 > 0.0 { f1 / f0 } else { 1.0 }
+    let cp: f32 = 0.0
+    let mp: f32 = 0.0
+    let idx_tau = if tau > 0.0 { tau * 0.7 } else { 0.05 }
+    for i in 0..n {
+        let t = i.to_f32() / SR_SFX_F
+        let u = if n > 0 { t / dur } else { 0.0 }
+        let f = f0 * std.f32.pow(fr, u)
+        cp = cp + TAU * f / SR_SFX_F
+        mp = mp + TAU * f * ratio / SR_SFX_F
+        let depth = index * std.f32.exp(-t / idx_tau)
+        let s = std.f32.sin(cp + depth * std.f32.sin(mp))
+        add_at(mut out, i0 + i, s * env_ad(t, attack, tau) * amp)
+    }
+}
+
+/// Filtered noise burst: mode 0 = low-pass, 1 = band-pass, 2 = high-pass; cutoff glides
+/// `fc0 → fc1` (updated every 16 samples). Seeded per call so bakes are deterministic.
+pub fn noise(
+    mut out: Vec<f32>, seed: u64, t0: f32, dur: f32, amp: f32, attack: f32, tau: f32,
+    mode: u8, fc0: f32, fc1: f32, q: f32,
+) {
+    let i0 = (t0 * SR_SFX_F).to_u64()
+    let n = (dur * SR_SFX_F).to_u64()
+    if n == 0 { return }
+    let rng = rng_seed(seed)
+    let qq = if q > 0.2 { q } else { 0.7 }
+    let f0 = if fc0 > 20.0 { fc0 } else { 20.0 }
+    let f1 = if fc1 > 20.0 { fc1 } else { 20.0 }
+    let svf = audio.CytomicSvf.new_at_sr(f0, qq, SR_SFX_F)
+    let svf_mode = if mode == 1u8 {
+        audio.SvfMode.BandPass
+    } else if mode == 2u8 {
+        audio.SvfMode.HighPass
+    } else {
+        audio.SvfMode.LowPass
+    }
+    let ratio = f1 / f0
+    for i in 0..n {
+        let t = i.to_f32() / SR_SFX_F
+        let u = if n > 0 { t / dur } else { 0.0 }
+        if (i & 15u64) == 0u64 && fc0 != fc1 {
+            svf.set_params_at_sr(f0 * std.f32.pow(ratio, u), qq, SR_SFX_F)
+        }
+        let w = svf.step(svf_mode, rng.bi())
+        add_at(mut out, i0 + i, w * env_ad(t, attack, tau) * amp)
+    }
+}
+
+/// Single decaying sine partial (bell / chime / metallic mode).
+pub fn partial(
+    mut out: Vec<f32>, t0: f32, dur: f32, freq: f32, amp: f32, attack: f32, tau: f32,
+) {
+    tone(mut out, t0, dur, freq, freq, amp, attack, tau)
+}
+
+/// Sustained band-limited saw/pulse tone with attack/release gate and 1-pole low-pass
+/// (horns, klaxons, brass swells).
+pub fn gate(
+    mut out: Vec<f32>, t0: f32, dur: f32, f0: f32, f1: f32, amp: f32, attack: f32, release: f32,
+    cutoff: f32, pulse: bool,
+) {
+    let i0 = (t0 * SR_SFX_F).to_u64()
+    let n = (dur * SR_SFX_F).to_u64()
+    let ratio = if f0 > 0.0 && f1 > 0.0 { f1 / f0 } else { 1.0 }
+    let cutoff_c = if cutoff > 20.0 { cutoff } else { 600.0 }
+    let lp_c = 1.0 - std.f32.exp(-TAU * cutoff_c / SR_SFX_F)
+    let phase: f32 = 0.0
+    let lp: f32 = 0.0
+    for i in 0..n {
+        let t = i.to_f32() / SR_SFX_F
+        let u = if n > 0 { t / dur } else { 0.0 }
+        let f = f0 * std.f32.pow(ratio, u)
+        let dt = f / SR_SFX_F
+        let t2 = if phase < 0.5 { phase + 0.5 } else { phase - 0.5 }
+        let raw = if pulse {
+            let naive = if phase < 0.5 { 1.0 } else { -1.0 }
+            naive + audio.poly_blep(phase, dt) - audio.poly_blep(t2, dt)
+        } else {
+            2.0 * phase - 1.0 - audio.poly_blep(phase, dt)
+        }
+        phase = phase + dt
+        if phase >= 1.0 { phase = phase - 1.0 }
+        lp = lp + lp_c * (raw - lp)
+        let att = if attack > 0.0 && t < attack { t / attack } else { 1.0 }
+        let rel = if release > 0.0 {
+            let left = dur - t
+            if left < release { left / release } else { 1.0 }
+        } else {
+            1.0
+        }
+        add_at(mut out, i0 + i, lp * att * rel * amp)
+    }
+}
+
+/// Smoothly fades an existing mono buffer from `from_s` to its end (long tail release).
+pub fn fade_tail(mut out: Vec<f32>, from_s: f32) {
+    let n = out.len()
+    if n == 0 { return }
+    let start = (from_s * SR_SFX_F).to_u64()
+    if start >= n { return }
+    let span = (n - start).to_f32()
+    for i in start..n {
+        let u = (i - start).to_f32() / span
+        let g = 1.0 - u * u * (3.0 - 2.0 * u)
+        out[i] = out[i] * g
+    }
+}
+
+/// Removes DC, applies 5 ms in/out fades and normalizes the peak to `peak_db` dBFS.
+pub fn finalize_sfx(move out: Vec<f32>, peak_db: f32) -> Vec<f32> {
+    let n = out.len()
+    if n == 0 { return out }
+    let inv_n = 1.0 / n.to_f32()
+    let sum: f32 = 0.0
+    for i in 0..n {
+        if !std.f32.is_finite(out[i]) { out[i] = 0.0 }
+        sum = sum + out[i]
+    }
+    let mean = sum * inv_n
+    for i in 0..n { out[i] = out[i] - mean }
+    let fade_req = (0.005 * SR_SFX_F).round().to_u64()
+    let fade_n = if fade_req < n / 2u64 { fade_req } else { n / 2u64 }
+    for i in 0..fade_n {
+        let g = i.to_f32() / fade_n.to_f32()
+        out[i] = out[i] * g
+        out[n - 1u64 - i] = out[n - 1u64 - i] * g
+    }
+    let pk: f32 = 0.0
+    for i in 0..n {
+        let a = out[i].abs()
+        if a > pk { pk = a }
+    }
+    let target = db_lin(peak_db)
+    let gain = if pk > 1.0e-9 { target / pk } else { 0.0 }
+    for i in 0..n { out[i] = out[i] * gain }
+    out
+}
+
+/// Scales a buffer down only when its sample peak exceeds `max_lin` (constant gain keeps loops
+/// seam-continuous). Returns the resulting peak.
+pub fn constrain_peak(mut samples: Vec<f32>, max_lin: f32) -> f32 {
+    let pk: f32 = 0.0
+    for i in 0..samples.len() {
+        let a = samples[i].abs()
+        if a > pk { pk = a }
+    }
+    if pk > max_lin && pk > 1.0e-9 {
+        let g = max_lin / pk
+        for i in 0..samples.len() { samples[i] = samples[i] * g }
+        max_lin
+    } else {
+        pk
+    }
+}
+
+/// One-shot 48 kHz stereo Buffer → mono at `out_sr` via polyphase Blackman-sinc resampling.
+pub fn stereo_to_mono(src: audio.Buffer, out_sr: u32) -> Vec<f32> {
+    let in_sr = src.sample_rate
+    let in_frames = src.frames()
+    let out_frames = audio.resampled_frames(in_frames, in_sr, out_sr)
+    let out: Vec<f32> = Vec.filled(out_frames, 0.0)
+    if out_frames == 0 || in_frames == 0 { return out }
+    let data = src.samples.view_of()
+    let rs = audio.PolyphaseResampler.new(in_sr, out_sr)
+    for i in 0..out_frames {
+        let (l, r) = rs.sample_stereo(data, 0u64, in_frames, i)
+        out[i] = (l + r) * 0.5
+    }
+    out
+}
+
+/// Seam-preserving loop resample 48 kHz stereo → 32 kHz mono: the source is padded cyclically
+/// with its own tail/head so the sinc window never sees an edge, and 240-frame padding aligns
+/// exactly with the 2/3 output phase (48 kHz → 32 kHz).
+pub fn stereo_to_mono_loop(src: audio.Buffer, out_sr: u32) -> Vec<f32> {
+    let in_sr = src.sample_rate
+    let loop_frames = src.frames()
+    let out_frames = audio.resampled_frames(loop_frames, in_sr, out_sr)
+    let out: Vec<f32> = Vec.filled(out_frames, 0.0)
+    let pad: u64 = 240u64
+    if out_frames == 0 || loop_frames <= pad || in_sr != SR_RENDER || out_sr != SR_MUSIC {
+        // Only 48k -> 32k loops are produced by this baker.
+        if out_frames > 0 && loop_frames > 0 { return stereo_to_mono(src, out_sr) }
+        return out
+    }
+    let padded_frames = loop_frames + pad * 2u64
+    let padded: Vec<f32> = Vec.filled(padded_frames * 2u64, 0.0)
+    let s = src.samples
+    for i in 0..pad {
+        let src_i = (loop_frames - pad + i) * 2u64
+        let dst_i = i * 2u64
+        padded[dst_i] = s[src_i]
+        padded[dst_i + 1u64] = s[src_i + 1u64]
+    }
+    for i in 0..loop_frames {
+        let dst_i = (pad + i) * 2u64
+        padded[dst_i] = s[i * 2u64]
+        padded[dst_i + 1u64] = s[i * 2u64 + 1u64]
+    }
+    for i in 0..pad {
+        let src_i = i * 2u64
+        let dst_i = (pad + loop_frames + i) * 2u64
+        padded[dst_i] = s[src_i]
+        padded[dst_i + 1u64] = s[src_i + 1u64]
+    }
+    let rs = audio.PolyphaseResampler.new(in_sr, out_sr)
+    let base = (pad * out_sr.to_u64()) / in_sr.to_u64()
+    let data = padded.view_of()
+    for i in 0..out_frames {
+        let (l, r) = rs.sample_stereo(data, 0u64, padded_frames, base + i)
+        out[i] = (l + r) * 0.5
+    }
+    out
+}
+
+/// Encodes mono float samples as 16-bit PCM WAV (returns empty on encoder error).
+pub fn wav_mono(samples: Vec<f32>, sr: u32) -> Vec<u8> {
+    audio.encode_wav_mono_i16(samples.view_of(), sr) ?? []
+}

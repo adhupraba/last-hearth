@@ -1,0 +1,681 @@
+/// Procedural SFX recipes (audio_direction.md §3): 49 mono 44.1 kHz cues, one per catalog id.
+/// Each recipe layers the dsp.blood primitives, then finalize_sfx trims/fades/normalizes to a
+/// per-sound peak target so quiet UI blips sit under weapons and impacts.
+namespace lh.bake
+
+// ── Shared color helpers ──────────────────────────────────────────────────────────────────────
+
+/// Glottal saw through two parallel band-pass formants with pitch droop and vibrato/wobble.
+/// Used for zombie moans, gurgles, grunts and the boss choir layer.
+priv fn formant_voice(
+    mut out: Vec<f32>, t0: f32, dur: f32, f0: f32, f1: f32, amp: f32, attack: f32, tau: f32,
+    ff1: f32, ff2: f32, vib_hz: f32, wobble: f32,
+) {
+    let i0 = (t0 * SR_SFX_F).to_u64()
+    let n = (dur * SR_SFX_F).to_u64()
+    if n == 0 { return }
+    let ratio = if f0 > 0.0 && f1 > 0.0 { f1 / f0 } else { 1.0 }
+    let sv1 = audio.CytomicSvf.new_at_sr(ff1, 4.0, SR_SFX_F)
+    let sv2 = audio.CytomicSvf.new_at_sr(ff2, 5.0, SR_SFX_F)
+    let phase: f32 = 0.0
+    for i in 0..n {
+        let t = i.to_f32() / SR_SFX_F
+        let u = if n > 0 { t / dur } else { 0.0 }
+        let vib = if wobble > 0.0 && vib_hz > 0.0 {
+            1.0 + wobble * std.f32.sin(TAU * vib_hz * t)
+        } else {
+            1.0
+        }
+        let f = f0 * std.f32.pow(ratio, u) * vib
+        let dt = f / SR_SFX_F
+        let src = 2.0 * phase - 1.0 - audio.poly_blep(phase, dt)
+        phase = phase + dt
+        if phase >= 1.0 { phase = phase - 1.0 }
+        let w1 = sv1.step(audio.SvfMode.BandPass, src)
+        let w2 = sv2.step(audio.SvfMode.BandPass, src)
+        let att = if attack > 0.0 && t < attack { t / attack } else { 1.0 }
+        let env = att * std.f32.exp(-t / tau)
+        let idx = i0 + i
+        if idx < out.len() {
+            out[idx] = out[idx] + (w1 + 0.6 * w2) * env * amp
+        }
+    }
+}
+
+/// Inharmonic struck-metal cluster: partials at `[1.0, 1.6, 2.4, 3.1, 4.1] * base` (bell/metal body).
+priv fn metal_clang(
+    mut out: Vec<f32>, t0: f32, dur: f32, base: f32, amp: f32, tau: f32, seed: u64,
+) {
+    partial(mut out, t0, dur, base, amp * 0.50, 0.0005, tau)
+    partial(mut out, t0, dur * 0.85, base * 1.63, amp * 0.38, 0.0005, tau * 0.78)
+    partial(mut out, t0, dur * 0.7, base * 2.37, amp * 0.28, 0.0005, tau * 0.58)
+    partial(mut out, t0, dur * 0.55, base * 3.13, amp * 0.20, 0.0005, tau * 0.42)
+    partial(mut out, t0, dur * 0.45, base * 4.07, amp * 0.13, 0.0005, tau * 0.30)
+    noise(mut out, seed, t0, 0.018, amp * 0.35, 0.0003, 0.004, 2u8, 2800.0, 2200.0, 0.8)
+}
+
+/// Short mechanical tick (metal + wood body) at `t0`.
+priv fn tick(mut out: Vec<f32>, seed: u64, t0: f32, ping_hz: f32, amp: f32) {
+    noise(mut out, seed, t0, 0.012, amp * 0.7, 0.0003, 0.003, 2u8, 3000.0, 2400.0, 0.8)
+    partial(mut out, t0, 0.05, ping_hz, amp * 0.55, 0.0004, 0.011)
+    partial(mut out, t0, 0.04, ping_hz * 1.58, amp * 0.30, 0.0004, 0.008)
+    tone(mut out, t0, 0.04, ping_hz * 0.16, ping_hz * 0.11, amp * 0.4, 0.0004, 0.009)
+}
+
+// ── UI ────────────────────────────────────────────────────────────────────────────────────────
+
+priv fn sfx_ui_click() -> Vec<f32> {
+    let b = buf_secs(0.04)
+    tone(mut b, 0.0, 0.04, 660.0, 640.0, 0.85, 0.0008, 0.010)
+    noise(mut b, 1001u64, 0.0, 0.010, 0.16, 0.0003, 0.0025, 2u8, 2200.0, 2200.0, 0.7)
+    finalize_sfx(move b, -12.0)
+}
+
+priv fn sfx_ui_hover() -> Vec<f32> {
+    let b = buf_secs(0.025)
+    tone(mut b, 0.0, 0.025, 880.0, 880.0, 0.7, 0.0015, 0.005)
+    tone(mut b, 0.0, 0.025, 1760.0, 1760.0, 0.12, 0.0008, 0.003)
+    finalize_sfx(move b, -16.0)
+}
+
+priv fn sfx_ui_back() -> Vec<f32> {
+    let b = buf_secs(0.07)
+    tone(mut b, 0.0, 0.033, 520.0, 520.0, 0.8, 0.002, 0.014)
+    tone(mut b, 0.034, 0.036, 390.0, 390.0, 0.75, 0.002, 0.016)
+    finalize_sfx(move b, -12.0)
+}
+
+priv fn sfx_ui_confirm() -> Vec<f32> {
+    let b = buf_secs(0.12)
+    tone(mut b, 0.0, 0.05, 660.0, 660.0, 0.6, 0.002, 0.022)
+    tone(mut b, 0.045, 0.075, 990.0, 990.0, 0.65, 0.002, 0.03)
+    partial(mut b, 0.05, 0.07, 1980.0, 0.24, 0.001, 0.025)
+    partial(mut b, 0.05, 0.07, 2640.0, 0.12, 0.001, 0.02)
+    finalize_sfx(move b, -9.0)
+}
+
+priv fn sfx_ui_error() -> Vec<f32> {
+    let b = buf_secs(0.12)
+    saw(mut b, 0.0, 0.052, 182.0, 176.0, 0.5, 0.003, 0.08, 360.0)
+    saw(mut b, 0.0, 0.052, 184.0, 178.0, 0.25, 0.003, 0.08, 360.0)
+    saw(mut b, 0.06, 0.06, 178.0, 170.0, 0.5, 0.003, 0.09, 340.0)
+    saw(mut b, 0.06, 0.06, 180.0, 172.0, 0.25, 0.003, 0.09, 340.0)
+    finalize_sfx(move b, -9.0)
+}
+
+// ── Weapons ───────────────────────────────────────────────────────────────────────────────────
+
+priv fn sfx_shot_pistol() -> Vec<f32> {
+    let b = buf_secs(0.16)
+    noise(mut b, 2001u64, 0.0, 0.05, 0.9, 0.0005, 0.012, 1u8, 1400.0, 700.0, 0.9)
+    noise(mut b, 2002u64, 0.0, 0.13, 0.55, 0.0005, 0.032, 0u8, 3200.0, 500.0, 0.7)
+    noise(mut b, 2003u64, 0.0, 0.02, 0.5, 0.0002, 0.004, 2u8, 3200.0, 3200.0, 0.7)
+    tone(mut b, 0.0, 0.14, 190.0, 62.0, 0.9, 0.001, 0.035)
+    finalize_sfx(move b, -4.0)
+}
+
+priv fn sfx_shot_smg() -> Vec<f32> {
+    let b = buf_secs(0.09)
+    noise(mut b, 2011u64, 0.0, 0.04, 0.75, 0.0003, 0.008, 1u8, 2400.0, 1400.0, 0.9)
+    noise(mut b, 2012u64, 0.0, 0.025, 0.55, 0.0002, 0.004, 2u8, 4200.0, 4200.0, 0.7)
+    tone(mut b, 0.0, 0.07, 260.0, 110.0, 0.7, 0.0008, 0.018)
+    finalize_sfx(move b, -5.0)
+}
+
+priv fn sfx_shot_shotgun() -> Vec<f32> {
+    let b = buf_secs(0.35)
+    noise(mut b, 2021u64, 0.0, 0.09, 1.0, 0.0005, 0.018, 0u8, 5200.0, 900.0, 0.8)
+    noise(mut b, 2022u64, 0.0, 0.3, 0.8, 0.004, 0.09, 0u8, 1800.0, 180.0, 0.7)
+    noise(mut b, 2023u64, 0.0, 0.06, 0.7, 0.0003, 0.008, 1u8, 1600.0, 500.0, 0.8)
+    tone(mut b, 0.0, 0.32, 115.0, 34.0, 1.0, 0.001, 0.085)
+    tone(mut b, 0.0, 0.2, 60.0, 40.0, 0.5, 0.002, 0.07)
+    finalize_sfx(move b, -1.0)
+}
+
+priv fn sfx_shot_rifle() -> Vec<f32> {
+    let b = buf_secs(0.4)
+    noise(mut b, 2031u64, 0.0, 0.035, 0.95, 0.0003, 0.007, 2u8, 3000.0, 2600.0, 0.9)
+    noise(mut b, 2032u64, 0.0, 0.3, 0.55, 0.001, 0.075, 1u8, 1500.0, 600.0, 0.8)
+    tone(mut b, 0.0, 0.18, 280.0, 85.0, 0.85, 0.0008, 0.03)
+    // Slight open-air reverb tail: two low-passed slap echoes.
+    noise(mut b, 2033u64, 0.045, 0.3, 0.18, 0.002, 0.08, 1u8, 900.0, 450.0, 0.8)
+    noise(mut b, 2034u64, 0.10, 0.28, 0.09, 0.004, 0.09, 1u8, 700.0, 350.0, 0.8)
+    finalize_sfx(move b, -2.0)
+}
+
+priv fn sfx_shot_flamer() -> Vec<f32> {
+    let b = buf_secs(0.5)
+    noise(mut b, 2041u64, 0.0, 0.5, 0.85, 0.02, 3.0, 1u8, 380.0, 520.0, 0.8)
+    noise(mut b, 2042u64, 0.0, 0.5, 0.55, 0.015, 3.0, 2u8, 1800.0, 1200.0, 0.7)
+    tone(mut b, 0.0, 0.5, 74.0, 56.0, 0.35, 0.03, 3.0)
+    // Torch flutter: 23 Hz amplitude ripple makes the whoosh read as a roaring flame.
+    for i in 0..b.len() {
+        let t = i.to_f32() / SR_SFX_F
+        b[i] = b[i] * (0.72 + 0.28 * std.f32.sin(TAU * 23.0 * t))
+    }
+    finalize_sfx(move b, -7.0)
+}
+
+priv fn sfx_shot_launcher() -> Vec<f32> {
+    let b = buf_secs(0.3)
+    tone(mut b, 0.0, 0.28, 95.0, 38.0, 1.0, 0.001, 0.075)
+    noise(mut b, 2051u64, 0.0, 0.28, 0.8, 0.006, 0.075, 0u8, 1400.0, 120.0, 0.7)
+    noise(mut b, 2052u64, 0.0, 0.035, 0.5, 0.0004, 0.007, 1u8, 900.0, 350.0, 0.8)
+    tone(mut b, 0.03, 0.22, 55.0, 40.0, 0.55, 0.02, 0.09)
+    finalize_sfx(move b, -1.0)
+}
+
+priv fn sfx_reload_pistol() -> Vec<f32> {
+    let b = buf_secs(0.18)
+    tick(mut b, 2061u64, 0.012, 1500.0, 0.7)
+    tone(mut b, 0.012, 0.05, 220.0, 150.0, 0.25, 0.0008, 0.014)
+    noise(mut b, 2062u64, 0.095, 0.05, 0.15, 0.015, 0.03, 1u8, 1800.0, 2300.0, 1.2)
+    tick(mut b, 2063u64, 0.115, 1280.0, 0.8)
+    finalize_sfx(move b, -5.0)
+}
+
+priv fn sfx_reload_long() -> Vec<f32> {
+    let b = buf_secs(0.4)
+    noise(mut b, 2071u64, 0.02, 0.16, 0.32, 0.02, 0.35, 1u8, 700.0, 1500.0, 0.9)
+    noise(mut b, 2072u64, 0.02, 0.12, 0.16, 0.01, 0.3, 2u8, 2500.0, 3000.0, 0.7)
+    noise(mut b, 2073u64, 0.04, 0.012, 0.28, 0.0003, 0.003, 2u8, 2800.0, 2800.0, 0.8)
+    noise(mut b, 2074u64, 0.30, 0.02, 0.55, 0.0003, 0.004, 1u8, 2400.0, 1600.0, 0.9)
+    partial(mut b, 0.30, 0.08, 1460.0, 0.30, 0.0003, 0.014)
+    partial(mut b, 0.30, 0.08, 2180.0, 0.18, 0.0003, 0.010)
+    tone(mut b, 0.30, 0.06, 170.0, 110.0, 0.30, 0.0005, 0.015)
+    finalize_sfx(move b, -4.0)
+}
+
+priv fn sfx_melee_swing() -> Vec<f32> {
+    let b = buf_secs(0.12)
+    noise(mut b, 2081u64, 0.0, 0.12, 0.8, 0.045, 0.05, 1u8, 500.0, 2100.0, 1.2)
+    noise(mut b, 2082u64, 0.01, 0.1, 0.3, 0.03, 0.04, 2u8, 2600.0, 3600.0, 0.8)
+    finalize_sfx(move b, -12.0)
+}
+
+priv fn sfx_melee_hit() -> Vec<f32> {
+    let b = buf_secs(0.15)
+    tone(mut b, 0.0, 0.13, 125.0, 48.0, 0.95, 0.0008, 0.03)
+    noise(mut b, 2091u64, 0.0, 0.11, 0.6, 0.0005, 0.028, 0u8, 900.0, 200.0, 0.7)
+    noise(mut b, 2092u64, 0.0, 0.08, 0.45, 0.002, 0.022, 1u8, 700.0, 420.0, 1.4)
+    noise(mut b, 2093u64, 0.0, 0.03, 0.35, 0.0003, 0.008, 2u8, 2600.0, 2000.0, 0.8)
+    finalize_sfx(move b, -4.0)
+}
+
+// ── Enemies ───────────────────────────────────────────────────────────────────────────────────
+
+priv fn sfx_zombie_groan_1() -> Vec<f32> {
+    let b = buf_secs(0.6)
+    formant_voice(mut b, 0.0, 0.6, 84.0, 66.0, 1.0, 0.10, 0.24, 440.0, 800.0, 4.2, 0.035)
+    noise(mut b, 2101u64, 0.02, 0.5, 0.16, 0.12, 0.2, 1u8, 520.0, 380.0, 1.4)
+    finalize_sfx(move b, -5.0)
+}
+
+priv fn sfx_zombie_groan_2() -> Vec<f32> {
+    let b = buf_secs(0.9)
+    formant_voice(mut b, 0.0, 0.9, 72.0, 56.0, 1.0, 0.16, 0.34, 370.0, 900.0, 3.1, 0.05)
+    noise(mut b, 2111u64, 0.04, 0.8, 0.15, 0.18, 0.28, 1u8, 440.0, 300.0, 1.4)
+    finalize_sfx(move b, -5.0)
+}
+
+priv fn sfx_zombie_groan_3() -> Vec<f32> {
+    let b = buf_secs(0.75)
+    formant_voice(mut b, 0.0, 0.75, 96.0, 70.0, 1.0, 0.08, 0.28, 520.0, 1120.0, 5.0, 0.06)
+    formant_voice(mut b, 0.02, 0.7, 48.0, 36.0, 0.45, 0.10, 0.3, 300.0, 620.0, 2.6, 0.04)
+    finalize_sfx(move b, -4.0)
+}
+
+priv fn sfx_zombie_hit() -> Vec<f32> {
+    let b = buf_secs(0.1)
+    tone(mut b, 0.0, 0.09, 160.0, 70.0, 0.95, 0.0006, 0.022)
+    noise(mut b, 2121u64, 0.0, 0.08, 0.6, 0.001, 0.018, 1u8, 560.0, 380.0, 1.4)
+    noise(mut b, 2122u64, 0.0, 0.05, 0.35, 0.004, 0.012, 2u8, 2400.0, 1600.0, 0.8)
+    finalize_sfx(move b, -4.0)
+}
+
+priv fn sfx_zombie_death_1() -> Vec<f32> {
+    let b = buf_secs(0.35)
+    formant_voice(mut b, 0.0, 0.32, 105.0, 48.0, 0.95, 0.012, 0.11, 420.0, 780.0, 9.0, 0.12)
+    for i in 0..b.len() {
+        let t = i.to_f32() / SR_SFX_F
+        b[i] = b[i] * (0.72 + 0.28 * std.f32.sin(TAU * 25.0 * t))
+    }
+    tone(mut b, 0.22, 0.12, 80.0, 42.0, 0.5, 0.004, 0.04)
+    noise(mut b, 2131u64, 0.2, 0.14, 0.35, 0.004, 0.035, 1u8, 420.0, 250.0, 1.3)
+    finalize_sfx(move b, -3.0)
+}
+
+priv fn sfx_zombie_death_2() -> Vec<f32> {
+    let b = buf_secs(0.35)
+    formant_voice(mut b, 0.0, 0.32, 94.0, 44.0, 0.95, 0.010, 0.10, 380.0, 950.0, 11.0, 0.10)
+    for i in 0..b.len() {
+        let t = i.to_f32() / SR_SFX_F
+        b[i] = b[i] * (0.70 + 0.30 * std.f32.sin(TAU * 31.0 * t + 0.6))
+    }
+    tone(mut b, 0.20, 0.14, 88.0, 40.0, 0.55, 0.004, 0.045)
+    noise(mut b, 2141u64, 0.18, 0.16, 0.4, 0.005, 0.04, 1u8, 500.0, 240.0, 1.3)
+    finalize_sfx(move b, -3.0)
+}
+
+priv fn sfx_runner_shriek() -> Vec<f32> {
+    let b = buf_secs(0.3)
+    fm(mut b, 0.0, 0.3, 900.0, 1500.0, 0.85, 0.01, 0.11, 1.41, 3.5)
+    fm(mut b, 0.0, 0.28, 1350.0, 2100.0, 0.35, 0.015, 0.09, 2.83, 2.0)
+    saw(mut b, 0.0, 0.28, 1200.0, 1900.0, 0.18, 0.01, 0.1, 5000.0)
+    noise(mut b, 2151u64, 0.0, 0.25, 0.28, 0.01, 0.08, 2u8, 3000.0, 4200.0, 1.0)
+    finalize_sfx(move b, -3.0)
+}
+
+priv fn sfx_brute_growl() -> Vec<f32> {
+    let b = buf_secs(0.6)
+    saw(mut b, 0.0, 0.6, 58.0, 44.0, 0.8, 0.03, 0.35, 260.0)
+    saw(mut b, 0.0, 0.6, 87.0, 66.0, 0.35, 0.03, 0.3, 300.0)
+    fm(mut b, 0.0, 0.6, 54.0, 42.0, 0.55, 0.04, 0.35, 1.5, 2.2)
+    tone(mut b, 0.0, 0.6, 62.0, 45.0, 0.6, 0.03, 0.4)
+    noise(mut b, 2161u64, 0.0, 0.55, 0.25, 0.06, 0.3, 1u8, 300.0, 180.0, 1.2)
+    for i in 0..b.len() {
+        let t = i.to_f32() / SR_SFX_F
+        b[i] = b[i] * (0.70 + 0.30 * std.f32.sin(TAU * 27.0 * t))
+    }
+    finalize_sfx(move b, -2.0)
+}
+
+priv fn sfx_boss_roar() -> Vec<f32> {
+    let b = buf_secs(1.4)
+    saw(mut b, 0.0, 1.4, 36.71, 33.0, 0.8, 0.09, 0.85, 340.0)
+    saw(mut b, 0.0, 1.4, 55.0, 50.0, 0.6, 0.12, 0.8, 500.0)
+    saw(mut b, 0.0, 1.4, 73.4, 66.0, 0.55, 0.1, 0.75, 700.0)
+    saw(mut b, 0.0, 1.4, 77.8, 70.0, 0.32, 0.2, 0.7, 900.0)
+    saw(mut b, 0.0, 1.4, 110.0, 100.0, 0.22, 0.2, 0.6, 1200.0)
+    formant_voice(mut b, 0.08, 1.25, 146.8, 130.0, 0.5, 0.15, 0.55, 620.0, 1100.0, 5.0, 0.04)
+    noise(mut b, 2171u64, 0.06, 1.3, 0.3, 0.25, 0.6, 1u8, 650.0, 500.0, 1.3)
+    tone(mut b, 0.0, 1.4, 49.0, 37.0, 0.8, 0.08, 0.9)
+    for i in 0..b.len() {
+        b[i] = std.f32.tanh(b[i] * 1.6) * 0.85
+    }
+    fade_tail(mut b, 0.95)
+    finalize_sfx(move b, -5.0)
+}
+
+priv fn sfx_spitter_spit() -> Vec<f32> {
+    let b = buf_secs(0.18)
+    saw(mut b, 0.0, 0.17, 180.0, 720.0, 0.55, 0.004, 0.06, 1400.0)
+    fm(mut b, 0.0, 0.16, 220.0, 780.0, 0.4, 0.004, 0.05, 1.5, 1.8)
+    noise(mut b, 2181u64, 0.015, 0.15, 0.6, 0.01, 0.055, 1u8, 700.0, 1900.0, 1.5)
+    tone(mut b, 0.0, 0.12, 150.0, 90.0, 0.4, 0.002, 0.04)
+    finalize_sfx(move b, -5.0)
+}
+
+priv fn sfx_acid_splat() -> Vec<f32> {
+    let b = buf_secs(0.35)
+    tone(mut b, 0.0, 0.2, 140.0, 55.0, 0.6, 0.001, 0.045)
+    noise(mut b, 2191u64, 0.0, 0.35, 0.6, 0.003, 0.11, 2u8, 2200.0, 4200.0, 0.9)
+    noise(mut b, 2192u64, 0.0, 0.2, 0.5, 0.001, 0.05, 1u8, 900.0, 500.0, 1.6)
+    let r = rng_seed(9191u64)
+    for k in 0..14u64 {
+        let t0 = 0.02 + r.u01() * 0.28
+        let a = 0.12 + r.u01() * 0.16
+        let f = 3200.0 + r.u01() * 2200.0
+        noise(mut b, 6000u64 + k, t0, 0.012, a, 0.0004, 0.004, 2u8, f, f, 0.8)
+    }
+    finalize_sfx(move b, -5.0)
+}
+
+priv fn sfx_explosion() -> Vec<f32> {
+    let b = buf_secs(0.7)
+    tone(mut b, 0.0, 0.7, 72.0, 26.0, 1.0, 0.0015, 0.2)
+    tone(mut b, 0.0, 0.5, 50.0, 30.0, 0.7, 0.005, 0.16)
+    noise(mut b, 2201u64, 0.0, 0.7, 0.9, 0.004, 0.17, 0u8, 2400.0, 90.0, 0.7)
+    noise(mut b, 2202u64, 0.0, 0.07, 0.8, 0.0005, 0.012, 1u8, 1500.0, 600.0, 0.8)
+    noise(mut b, 2203u64, 0.03, 0.5, 0.35, 0.02, 0.16, 0u8, 800.0, 150.0, 0.8)
+    let r = rng_seed(9292u64)
+    for k in 0..10u64 {
+        let t0 = 0.15 + r.u01() * 0.42
+        let f = 900.0 + r.u01() * 1800.0
+        noise(mut b, 7000u64 + k, t0, 0.03, 0.16, 0.001, 0.01, 1u8, f, f * 0.7, 1.2)
+    }
+    for i in 0..b.len() {
+        b[i] = std.f32.tanh(b[i] * 1.35) * 0.8
+    }
+    fade_tail(mut b, 0.52)
+    finalize_sfx(move b, -1.0)
+}
+
+// ── World / build ─────────────────────────────────────────────────────────────────────────────
+
+priv fn sfx_build_hammer() -> Vec<f32> {
+    let b = buf_secs(0.25)
+    // Two wood knocks (0.012 s and 0.125 s).
+    for k in 0..2u64 {
+        let t0 = if k == 0u64 { 0.012 } else { 0.125 }
+        let s = 2300u64 + k
+        partial(mut b, t0, 0.09, 190.0, 0.55, 0.0006, 0.02)
+        partial(mut b, t0, 0.09, 330.0, 0.35, 0.0006, 0.014)
+        partial(mut b, t0, 0.06, 540.0, 0.20, 0.0005, 0.009)
+        noise(mut b, s, t0, 0.025, 0.35, 0.0004, 0.006, 1u8, 1300.0, 900.0, 1.2)
+    }
+    // Metal ping between the knocks.
+    partial(mut b, 0.065, 0.17, 2140.0, 0.22, 0.0006, 0.055)
+    partial(mut b, 0.065, 0.15, 3210.0, 0.12, 0.0006, 0.04)
+    finalize_sfx(move b, -3.0)
+}
+
+priv fn sfx_repair_weld() -> Vec<f32> {
+    let b = buf_secs(0.25)
+    noise(mut b, 2221u64, 0.0, 0.25, 0.55, 0.01, 0.12, 2u8, 3200.0, 4000.0, 0.9)
+    saw(mut b, 0.0, 0.24, 118.0, 112.0, 0.35, 0.01, 0.15, 1900.0)
+    for i in 0..b.len() {
+        let t = i.to_f32() / SR_SFX_F
+        b[i] = b[i] * (0.75 + 0.25 * std.f32.sin(TAU * 57.0 * t))
+    }
+    let r = rng_seed(9393u64)
+    for k in 0..6u64 {
+        let t0 = 0.015 + r.u01() * 0.2
+        let f = 3600.0 + r.u01() * 1800.0
+        noise(mut b, 7100u64 + k, t0, 0.02, 0.25, 0.0005, 0.007, 2u8, f, f, 0.8)
+    }
+    finalize_sfx(move b, -8.0)
+}
+
+priv fn sfx_structure_break() -> Vec<f32> {
+    let b = buf_secs(0.5)
+    noise(mut b, 2231u64, 0.0, 0.07, 0.8, 0.0005, 0.014, 1u8, 1100.0, 500.0, 1.1)
+    tone(mut b, 0.0, 0.25, 130.0, 50.0, 0.8, 0.001, 0.055)
+    partial(mut b, 0.0, 0.15, 240.0, 0.4, 0.0008, 0.03)
+    partial(mut b, 0.0, 0.12, 390.0, 0.3, 0.0008, 0.022)
+    noise(mut b, 2232u64, 0.03, 0.47, 0.7, 0.03, 0.16, 0u8, 1400.0, 180.0, 0.8)
+    metal_clang(mut b, 0.11, 0.3, 430.0, 0.55, 0.065, 2241u64)
+    metal_clang(mut b, 0.23, 0.27, 620.0, 0.42, 0.055, 2242u64)
+    metal_clang(mut b, 0.32, 0.18, 330.0, 0.35, 0.05, 2243u64)
+    let r = rng_seed(9494u64)
+    for k in 0..8u64 {
+        let t0 = 0.08 + r.u01() * 0.38
+        let f = 900.0 + r.u01() * 1500.0
+        noise(mut b, 7200u64 + k, t0, 0.025, 0.2, 0.0006, 0.008, 1u8, f, f * 0.7, 1.3)
+    }
+    finalize_sfx(move b, -2.0)
+}
+
+priv fn sfx_crate_open() -> Vec<f32> {
+    let b = buf_secs(0.22)
+    saw(mut b, 0.0, 0.16, 230.0, 360.0, 0.5, 0.03, 0.3, 900.0)
+    noise(mut b, 2251u64, 0.0, 0.17, 0.25, 0.025, 0.3, 1u8, 620.0, 980.0, 2.5)
+    // Latch click.
+    noise(mut b, 2252u64, 0.165, 0.02, 0.5, 0.0003, 0.005, 1u8, 2000.0, 1200.0, 1.0)
+    partial(mut b, 0.165, 0.045, 1600.0, 0.28, 0.0003, 0.012)
+    tone(mut b, 0.165, 0.05, 200.0, 130.0, 0.3, 0.0005, 0.012)
+    finalize_sfx(move b, -7.0)
+}
+
+priv fn sfx_pickup_scrap() -> Vec<f32> {
+    let b = buf_secs(0.1)
+    partial(mut b, 0.0, 0.1, 1320.0, 0.5, 0.0004, 0.03)
+    partial(mut b, 0.0, 0.09, 1980.0, 0.3, 0.0004, 0.022)
+    partial(mut b, 0.004, 0.09, 2640.0, 0.2, 0.0004, 0.016)
+    partial(mut b, 0.0, 0.06, 3300.0, 0.12, 0.0003, 0.01)
+    noise(mut b, 2261u64, 0.0, 0.012, 0.2, 0.0003, 0.0025, 2u8, 4200.0, 4200.0, 0.8)
+    finalize_sfx(move b, -7.0)
+}
+
+priv fn sfx_medkit_use() -> Vec<f32> {
+    let b = buf_secs(0.45)
+    noise(mut b, 2271u64, 0.0, 0.12, 0.35, 0.02, 0.05, 0u8, 1200.0, 600.0, 0.7)
+    noise(mut b, 2272u64, 0.05, 0.4, 0.22, 0.04, 0.16, 2u8, 3200.0, 4200.0, 0.8)
+    tone(mut b, 0.04, 0.4, 330.0, 330.0, 0.45, 0.08, 0.28)
+    tone(mut b, 0.04, 0.4, 440.0, 440.0, 0.35, 0.10, 0.25)
+    tone(mut b, 0.04, 0.4, 660.0, 660.0, 0.15, 0.12, 0.2)
+    finalize_sfx(move b, -8.0)
+}
+
+priv fn sfx_heal_pulse() -> Vec<f32> {
+    let b = buf_secs(0.35)
+    tone(mut b, 0.0, 0.35, 587.0, 660.0, 0.45, 0.05, 0.16)
+    tone(mut b, 0.0, 0.35, 740.0, 840.0, 0.40, 0.06, 0.15)
+    tone(mut b, 0.0, 0.35, 880.0, 990.0, 0.35, 0.07, 0.14)
+    tone(mut b, 0.0, 0.35, 1320.0, 1480.0, 0.18, 0.09, 0.10)
+    noise(mut b, 2281u64, 0.0, 0.3, 0.12, 0.1, 0.6, 2u8, 4200.0, 5200.0, 0.8)
+    finalize_sfx(move b, -6.0)
+}
+
+// ── Abilities / players ───────────────────────────────────────────────────────────────────────
+
+priv fn sfx_ability_vanguard() -> Vec<f32> {
+    let b = buf_secs(0.5)
+    gate(mut b, 0.0, 0.44, 98.0, 98.0, 0.60, 0.07, 0.16, 1100.0, false)
+    gate(mut b, 0.0, 0.44, 147.0, 147.0, 0.45, 0.08, 0.16, 1300.0, false)
+    gate(mut b, 0.0, 0.44, 196.0, 196.0, 0.30, 0.10, 0.16, 1500.0, false)
+    noise(mut b, 2291u64, 0.0, 0.3, 0.14, 0.08, 0.2, 1u8, 700.0, 900.0, 1.2)
+    partial(mut b, 0.05, 0.45, 392.0, 0.20, 0.03, 0.16)
+    fade_tail(mut b, 0.36)
+    finalize_sfx(move b, -3.0)
+}
+
+priv fn sfx_ability_ranger() -> Vec<f32> {
+    let b = buf_secs(0.4)
+    tone(mut b, 0.0, 0.4, 1760.0, 1760.0, 0.70, 0.13, 0.16)
+    tone(mut b, 0.0, 0.4, 3520.0, 3520.0, 0.18, 0.15, 0.10)
+    tone(mut b, 0.0, 0.4, 880.0, 880.0, 0.20, 0.10, 0.14)
+    finalize_sfx(move b, -6.0)
+}
+
+priv fn sfx_ability_engineer() -> Vec<f32> {
+    let b = buf_secs(0.35)
+    tone(mut b, 0.0, 0.2, 280.0, 2400.0, 0.55, 0.004, 0.09)
+    saw(mut b, 0.0, 0.22, 300.0, 2600.0, 0.35, 0.004, 0.08, 3500.0)
+    noise(mut b, 2301u64, 0.04, 0.28, 0.25, 0.02, 0.1, 2u8, 4500.0, 5000.0, 0.9)
+    let r = rng_seed(9595u64)
+    for k in 0..10u64 {
+        let t0 = 0.05 + r.u01() * 0.24
+        let f = 2000.0 + r.u01() * 3200.0
+        partial(mut b, t0, 0.05, f, 0.14, 0.0005, 0.012)
+    }
+    fade_tail(mut b, 0.28)
+    finalize_sfx(move b, -5.0)
+}
+
+priv fn chime_note(mut b: Vec<f32>, t0: f32, freq: f32, amp: f32, dur: f32) {
+    partial(mut b, t0, dur, freq, amp, 0.004, 0.16)
+    partial(mut b, t0, dur * 0.7, freq * 2.0, amp * 0.30, 0.004, 0.09)
+    partial(mut b, t0, dur * 0.5, freq * 3.01, amp * 0.12, 0.004, 0.05)
+}
+
+priv fn sfx_ability_medic() -> Vec<f32> {
+    let b = buf_secs(0.5)
+    chime_note(mut b, 0.0, 587.33, 0.45, 0.5)
+    chime_note(mut b, 0.11, 698.46, 0.42, 0.39)
+    chime_note(mut b, 0.22, 880.0, 0.40, 0.28)
+    finalize_sfx(move b, -5.0)
+}
+
+priv fn sfx_dodge() -> Vec<f32> {
+    let b = buf_secs(0.16)
+    noise(mut b, 2311u64, 0.0, 0.16, 0.85, 0.035, 0.055, 1u8, 500.0, 1500.0, 1.0)
+    noise(mut b, 2312u64, 0.01, 0.15, 0.35, 0.04, 0.05, 0u8, 2500.0, 1200.0, 0.7)
+    finalize_sfx(move b, -9.0)
+}
+
+priv fn sfx_player_hurt_1() -> Vec<f32> {
+    let b = buf_secs(0.18)
+    formant_voice(mut b, 0.0, 0.18, 150.0, 92.0, 0.85, 0.004, 0.06, 620.0, 1150.0, 0.0, 0.0)
+    noise(mut b, 2321u64, 0.0, 0.12, 0.4, 0.001, 0.025, 1u8, 520.0, 300.0, 1.2)
+    tone(mut b, 0.0, 0.12, 120.0, 60.0, 0.5, 0.001, 0.03)
+    finalize_sfx(move b, -2.0)
+}
+
+priv fn sfx_player_hurt_2() -> Vec<f32> {
+    let b = buf_secs(0.18)
+    formant_voice(mut b, 0.0, 0.18, 132.0, 82.0, 0.85, 0.004, 0.058, 520.0, 990.0, 0.0, 0.0)
+    noise(mut b, 2331u64, 0.0, 0.12, 0.45, 0.001, 0.026, 1u8, 440.0, 260.0, 1.2)
+    tone(mut b, 0.0, 0.12, 104.0, 52.0, 0.55, 0.001, 0.03)
+    finalize_sfx(move b, -2.0)
+}
+
+priv fn sfx_player_downed() -> Vec<f32> {
+    let b = buf_secs(0.5)
+    tone(mut b, 0.0, 0.5, 330.0, 70.0, 0.8, 0.01, 0.22)
+    saw(mut b, 0.0, 0.45, 300.0, 62.0, 0.35, 0.02, 0.18, 700.0)
+    tone(mut b, 0.10, 0.3, 90.0, 40.0, 0.7, 0.002, 0.08)
+    noise(mut b, 2341u64, 0.10, 0.25, 0.45, 0.002, 0.06, 0u8, 800.0, 180.0, 0.7)
+    fade_tail(mut b, 0.4)
+    finalize_sfx(move b, -3.0)
+}
+
+priv fn sfx_revive() -> Vec<f32> {
+    let b = buf_secs(0.5)
+    partial(mut b, 0.0, 0.45, 293.66, 0.35, 0.05, 0.2)
+    partial(mut b, 0.06, 0.44, 440.0, 0.32, 0.05, 0.2)
+    partial(mut b, 0.12, 0.38, 587.33, 0.32, 0.05, 0.18)
+    partial(mut b, 0.18, 0.32, 739.99, 0.28, 0.04, 0.16)
+    partial(mut b, 0.18, 0.32, 1479.98, 0.12, 0.04, 0.10)
+    noise(mut b, 2351u64, 0.05, 0.4, 0.14, 0.12, 0.5, 2u8, 3800.0, 5200.0, 0.8)
+    fade_tail(mut b, 0.36)
+    finalize_sfx(move b, -4.0)
+}
+
+priv fn pluck_note(mut b: Vec<f32>, t0: f32, freq: f32, amp: f32, dur: f32) {
+    partial(mut b, t0, dur, freq, amp, 0.004, 0.15)
+    partial(mut b, t0, dur * 0.7, freq * 2.0, amp * 0.28, 0.004, 0.07)
+    saw(mut b, t0, dur * 0.25, freq, freq, amp * 0.16, 0.003, 0.04, freq * 6.0)
+}
+
+priv fn sfx_level_up() -> Vec<f32> {
+    let b = buf_secs(0.6)
+    pluck_note(mut b, 0.0, 293.66, 0.36, 0.6)
+    pluck_note(mut b, 0.075, 369.99, 0.36, 0.525)
+    pluck_note(mut b, 0.15, 440.0, 0.36, 0.45)
+    pluck_note(mut b, 0.225, 587.33, 0.38, 0.375)
+    pluck_note(mut b, 0.30, 739.99, 0.38, 0.3)
+    partial(mut b, 0.30, 0.3, 1174.66, 0.12, 0.006, 0.18)
+    fade_tail(mut b, 0.45)
+    finalize_sfx(move b, -4.0)
+}
+
+priv fn sfx_card_pick() -> Vec<f32> {
+    let b = buf_secs(0.2)
+    noise(mut b, 2361u64, 0.0, 0.045, 0.5, 0.002, 0.015, 2u8, 2200.0, 4200.0, 0.9)
+    noise(mut b, 2362u64, 0.0, 0.03, 0.35, 0.0008, 0.008, 1u8, 1500.0, 2600.0, 1.2)
+    partial(mut b, 0.045, 0.15, 659.25, 0.45, 0.004, 0.09)
+    partial(mut b, 0.045, 0.13, 1318.5, 0.25, 0.004, 0.055)
+    partial(mut b, 0.045, 0.10, 1977.0, 0.12, 0.004, 0.03)
+    finalize_sfx(move b, -8.0)
+}
+
+// ── Hearth / wave / dawn ──────────────────────────────────────────────────────────────────────
+
+priv fn sfx_wave_horn() -> Vec<f32> {
+    let b = buf_secs(0.9)
+    // Low two-note brass call: D2 (with D3) then A2 (with A3 + fifth), saw through low-pass.
+    gate(mut b, 0.0, 0.42, 73.42, 73.42, 0.62, 0.06, 0.12, 520.0, false)
+    gate(mut b, 0.0, 0.42, 146.83, 146.83, 0.30, 0.07, 0.12, 640.0, false)
+    gate(mut b, 0.0, 0.42, 110.0, 110.0, 0.12, 0.09, 0.12, 500.0, false)
+    gate(mut b, 0.40, 0.5, 110.0, 110.0, 0.62, 0.06, 0.2, 560.0, false)
+    gate(mut b, 0.40, 0.5, 220.0, 220.0, 0.30, 0.07, 0.2, 700.0, false)
+    gate(mut b, 0.40, 0.5, 164.81, 164.81, 0.14, 0.09, 0.2, 560.0, false)
+    noise(mut b, 2371u64, 0.0, 0.85, 0.10, 0.12, 0.8, 1u8, 420.0, 620.0, 1.2)
+    fade_tail(mut b, 0.8)
+    finalize_sfx(move b, -6.0)
+}
+
+priv fn sfx_hearth_hit() -> Vec<f32> {
+    let b = buf_secs(0.3)
+    tone(mut b, 0.0, 0.25, 95.0, 45.0, 0.8, 0.001, 0.05)
+    metal_clang(mut b, 0.0, 0.3, 186.0, 0.9, 0.075, 2381u64)
+    noise(mut b, 2382u64, 0.008, 0.28, 0.5, 0.025, 0.075, 1u8, 380.0, 1300.0, 0.9)
+    noise(mut b, 2383u64, 0.0, 0.22, 0.25, 0.03, 0.08, 0u8, 2400.0, 700.0, 0.7)
+    finalize_sfx(move b, -1.0)
+}
+
+priv fn sfx_hearth_alarm() -> Vec<f32> {
+    let b = buf_secs(0.5)
+    // Two klaxon pulses of high/low two-tone (F4/Bb4-ish) through a brassy low-pass.
+    gate(mut b, 0.0, 0.115, 466.16, 466.16, 0.55, 0.008, 0.012, 1700.0, true)
+    gate(mut b, 0.0, 0.115, 233.08, 233.08, 0.22, 0.008, 0.012, 1200.0, false)
+    gate(mut b, 0.125, 0.115, 349.23, 349.23, 0.55, 0.008, 0.012, 1500.0, true)
+    gate(mut b, 0.125, 0.115, 174.61, 174.61, 0.22, 0.008, 0.012, 1100.0, false)
+    gate(mut b, 0.25, 0.115, 466.16, 466.16, 0.55, 0.008, 0.012, 1700.0, true)
+    gate(mut b, 0.25, 0.115, 233.08, 233.08, 0.22, 0.008, 0.012, 1200.0, false)
+    gate(mut b, 0.375, 0.115, 349.23, 349.23, 0.55, 0.008, 0.012, 1500.0, true)
+    gate(mut b, 0.375, 0.115, 174.61, 174.61, 0.22, 0.008, 0.012, 1100.0, false)
+    finalize_sfx(move b, -10.0)
+}
+
+priv fn sfx_dawn_bell() -> Vec<f32> {
+    let b = buf_secs(1.2)
+    let f0 = 293.66
+    // Warm cast bell on D4: inharmonic partials with long decays plus a low hum partial.
+    partial(mut b, 0.0, 1.2, f0 * 0.5, 0.22, 0.010, 0.55)
+    partial(mut b, 0.0, 1.2, f0, 0.62, 0.004, 0.42)
+    partial(mut b, 0.0, 1.2, f0 * 2.0, 0.30, 0.004, 0.34)
+    partial(mut b, 0.0, 1.2, f0 * 2.4, 0.22, 0.004, 0.26)
+    partial(mut b, 0.0, 1.2, f0 * 3.0, 0.16, 0.004, 0.20)
+    partial(mut b, 0.0, 1.2, f0 * 4.2, 0.12, 0.003, 0.14)
+    partial(mut b, 0.0, 1.2, f0 * 5.4, 0.07, 0.003, 0.10)
+    noise(mut b, 2391u64, 0.0, 0.03, 0.14, 0.0005, 0.006, 1u8, 2600.0, 1800.0, 1.0)
+    fade_tail(mut b, 0.9)
+    finalize_sfx(move b, -2.0)
+}
+
+// ── Dispatch ──────────────────────────────────────────────────────────────────────────────────
+
+/// Renders one SFX id (bare or prefixed) to finished mono 44.1 kHz float samples.
+/// Unknown ids return an empty buffer.
+pub fn render_sfx_samples(id: str) -> Vec<f32> {
+    let full = lh.audio.sfx_file(id)
+    if full == lh.audio.SFX_UI_CLICK { return sfx_ui_click() }
+    if full == lh.audio.SFX_UI_HOVER { return sfx_ui_hover() }
+    if full == lh.audio.SFX_UI_BACK { return sfx_ui_back() }
+    if full == lh.audio.SFX_UI_CONFIRM { return sfx_ui_confirm() }
+    if full == lh.audio.SFX_UI_ERROR { return sfx_ui_error() }
+    if full == lh.audio.SFX_SHOT_PISTOL { return sfx_shot_pistol() }
+    if full == lh.audio.SFX_SHOT_SMG { return sfx_shot_smg() }
+    if full == lh.audio.SFX_SHOT_SHOTGUN { return sfx_shot_shotgun() }
+    if full == lh.audio.SFX_SHOT_RIFLE { return sfx_shot_rifle() }
+    if full == lh.audio.SFX_SHOT_FLAMER { return sfx_shot_flamer() }
+    if full == lh.audio.SFX_SHOT_LAUNCHER { return sfx_shot_launcher() }
+    if full == lh.audio.SFX_RELOAD_PISTOL { return sfx_reload_pistol() }
+    if full == lh.audio.SFX_RELOAD_LONG { return sfx_reload_long() }
+    if full == lh.audio.SFX_MELEE_SWING { return sfx_melee_swing() }
+    if full == lh.audio.SFX_MELEE_HIT { return sfx_melee_hit() }
+    if full == lh.audio.SFX_ZOMBIE_GROAN_1 { return sfx_zombie_groan_1() }
+    if full == lh.audio.SFX_ZOMBIE_GROAN_2 { return sfx_zombie_groan_2() }
+    if full == lh.audio.SFX_ZOMBIE_GROAN_3 { return sfx_zombie_groan_3() }
+    if full == lh.audio.SFX_ZOMBIE_HIT { return sfx_zombie_hit() }
+    if full == lh.audio.SFX_ZOMBIE_DEATH_1 { return sfx_zombie_death_1() }
+    if full == lh.audio.SFX_ZOMBIE_DEATH_2 { return sfx_zombie_death_2() }
+    if full == lh.audio.SFX_RUNNER_SHRIEK { return sfx_runner_shriek() }
+    if full == lh.audio.SFX_BRUTE_GROWL { return sfx_brute_growl() }
+    if full == lh.audio.SFX_BOSS_ROAR { return sfx_boss_roar() }
+    if full == lh.audio.SFX_SPITTER_SPIT { return sfx_spitter_spit() }
+    if full == lh.audio.SFX_ACID_SPLAT { return sfx_acid_splat() }
+    if full == lh.audio.SFX_EXPLOSION { return sfx_explosion() }
+    if full == lh.audio.SFX_BUILD_HAMMER { return sfx_build_hammer() }
+    if full == lh.audio.SFX_REPAIR_WELD { return sfx_repair_weld() }
+    if full == lh.audio.SFX_STRUCTURE_BREAK { return sfx_structure_break() }
+    if full == lh.audio.SFX_CRATE_OPEN { return sfx_crate_open() }
+    if full == lh.audio.SFX_PICKUP_SCRAP { return sfx_pickup_scrap() }
+    if full == lh.audio.SFX_MEDKIT_USE { return sfx_medkit_use() }
+    if full == lh.audio.SFX_HEAL_PULSE { return sfx_heal_pulse() }
+    if full == lh.audio.SFX_ABILITY_VANGUARD { return sfx_ability_vanguard() }
+    if full == lh.audio.SFX_ABILITY_RANGER { return sfx_ability_ranger() }
+    if full == lh.audio.SFX_ABILITY_ENGINEER { return sfx_ability_engineer() }
+    if full == lh.audio.SFX_ABILITY_MEDIC { return sfx_ability_medic() }
+    if full == lh.audio.SFX_DODGE { return sfx_dodge() }
+    if full == lh.audio.SFX_PLAYER_HURT_1 { return sfx_player_hurt_1() }
+    if full == lh.audio.SFX_PLAYER_HURT_2 { return sfx_player_hurt_2() }
+    if full == lh.audio.SFX_PLAYER_DOWNED { return sfx_player_downed() }
+    if full == lh.audio.SFX_REVIVE { return sfx_revive() }
+    if full == lh.audio.SFX_LEVEL_UP { return sfx_level_up() }
+    if full == lh.audio.SFX_CARD_PICK { return sfx_card_pick() }
+    if full == lh.audio.SFX_WAVE_HORN { return sfx_wave_horn() }
+    if full == lh.audio.SFX_HEARTH_HIT { return sfx_hearth_hit() }
+    if full == lh.audio.SFX_HEARTH_ALARM { return sfx_hearth_alarm() }
+    if full == lh.audio.SFX_DAWN_BELL { return sfx_dawn_bell() }
+    []
+}
+
+/// Renders one SFX id to mono 16-bit 44.1 kHz WAV bytes.
+pub fn render_sfx_wav(id: str) -> Vec<u8> {
+    let samples = render_sfx_samples(id)
+    if samples.len() == 0 { return [] }
+    wav_mono(samples, SR_SFX)
+}

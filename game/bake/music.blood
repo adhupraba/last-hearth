@@ -1,0 +1,1104 @@
+/// Music arrangements and bounce pipeline for the eight `mus_*` files.
+///
+/// Loops are built as (Score DSL bounce_raw over `loop + 2 bars tail`) + optional analog-poly
+/// layers rendered in steady state across two passes, with the tail folded onto the head and
+/// mastered cyclically (`master_loop`). One-shots (dawn/defeat) are raw bounce + analog/noise
+/// layers + edge fades + `master_buffer_lufs`. Everything is rendered at pkg/audio's 48 kHz
+/// stereo, then converted to mono 32 kHz 16-bit WAV.
+namespace lh.bake
+
+const LOOP_TARGET_LUFS: f32 = -18.0
+const ONESHOT_TARGET_LUFS: f32 = -16.5
+const WET_TAIL_NS: u64 = 180_000_000u64
+/// Analog pads are low-passed (< 1.5 kHz), so they are rendered at 24 kHz (half the DSP cost)
+/// and linearly interpolated 2x to the 48 kHz mix rate.
+const SR_ANALOG: u32 = 24000u32
+const SR_ANALOG_F: f32 = 24000.0
+
+/// One note for the analog-poly layer renderer.
+@derive(Copy)
+struct ANote {
+    at_s: f32
+    dur_s: f32
+    midi: f32
+    vel: f32
+}
+
+priv fn an(at_s: f32, dur_s: f32, midi: f32, vel: f32) -> ANote {
+    ANote { at_s, dur_s, midi, vel }
+}
+
+priv fn chord4(mut notes: Vec<ANote>, at_s: f32, dur_s: f32, a: f32, b: f32, c: f32, d: f32, vel: f32) {
+    notes.push(an(at_s, dur_s, a, vel))
+    notes.push(an(at_s, dur_s, b, vel * 0.90))
+    notes.push(an(at_s, dur_s, c, vel * 0.86))
+    notes.push(an(at_s, dur_s, d, vel * 0.82))
+}
+
+priv fn chord3(mut notes: Vec<ANote>, at_s: f32, dur_s: f32, a: f32, b: f32, c: f32, vel: f32) {
+    notes.push(an(at_s, dur_s, a, vel))
+    notes.push(an(at_s, dur_s, b, vel * 0.90))
+    notes.push(an(at_s, dur_s, c, vel * 0.84))
+}
+
+// ── Analog poly layer renderer ────────────────────────────────────────────────────────────────
+
+@derive(Copy)
+struct OnEv {
+    f: u64
+    midi: f32
+    vel: f32
+}
+
+@derive(Copy)
+struct OffEv {
+    f: u64
+    midi: f32
+}
+
+priv fn sort_ons(mut v: Vec<OnEv>) {
+    let i: u64 = 1u64
+    while i < v.len() {
+        let cur = v[i]
+        let j: u64 = i
+        while j > 0u64 && v[j - 1u64].f > cur.f {
+            v[j] = v[j - 1u64]
+            j = j - 1u64
+        }
+        v[j] = cur
+        i = i + 1u64
+    }
+}
+
+priv fn sort_offs(mut v: Vec<OffEv>) {
+    let i: u64 = 1u64
+    while i < v.len() {
+        let cur = v[i]
+        let j: u64 = i
+        while j > 0u64 && v[j - 1u64].f > cur.f {
+            v[j] = v[j - 1u64]
+            j = j - 1u64
+        }
+        v[j] = cur
+        i = i + 1u64
+    }
+}
+
+/// Renders `passes` back-to-back passes of `notes` through `patch` at 48 kHz stereo.
+/// Pass > 0 starts with the previous pass's voices/release tails still sounding, so taking
+/// the last pass is a seamless steady-state loop render.
+priv fn analog_raw(
+    patch: audio.AnalogPatch, notes: Vec<ANote>, loop_frames: u64, total_frames: u64, seed: u64,
+) -> Vec<f32> {
+    let ons: Vec<OnEv> = []
+    let offs: Vec<OffEv> = []
+    for i in 0..notes.len() {
+        let n = notes[i]
+        let f_on = (n.at_s * SR_ANALOG_F + 0.5).to_u64()
+        let f_off = ((n.at_s + n.dur_s) * SR_ANALOG_F + 0.5).to_u64()
+        if f_on < loop_frames {
+            ons.push(OnEv { f: f_on, midi: n.midi, vel: n.vel })
+        }
+        let capped = if f_off < loop_frames { f_off } else { loop_frames - 1u64 }
+        offs.push(OffEv { f: capped, midi: n.midi })
+    }
+    sort_ons(mut ons)
+    sort_offs(mut offs)
+    let synth = audio.AnalogPolySynth.with_config(patch, 8u64, SR_ANALOG_F, seed)
+    let out: Vec<f32> = Vec.filled(total_frames * 2u64, 0.0)
+    let oi: u64 = 0u64
+    let xi: u64 = 0u64
+    for fi in 0..total_frames {
+        while oi < ons.len() && ons[oi].f == fi {
+            synth.note_on_midi(ons[oi].midi, ons[oi].vel)
+            oi = oi + 1u64
+        }
+        while xi < offs.len() && offs[xi].f == fi {
+            synth.note_off_midi(offs[xi].midi)
+            xi = xi + 1u64
+        }
+        let (l, r) = synth.step_stereo()
+        out[fi * 2u64] = l
+        out[fi * 2u64 + 1u64] = r
+    }
+    out
+}
+
+/// Renders an analog layer at 24 kHz (last pass / loop + folded ring-out tail), adds optional
+/// FDN reverb with 24 kHz-compensated delay/T60, then linearly upsamples 2x into a 48 kHz Buffer.
+/// For loops pass `passes = 2` (the tail is wrapped onto the head); one-shots pass `passes = 1`.
+priv fn analog_layer(
+    patch: audio.AnalogPatch, notes: Vec<ANote>, loop_frames: u64, passes: u64, seed: u64,
+    wet_mix: f32, wet_t60: f32, wet_hp: f32,
+) -> audio.Buffer {
+    let frames24 = audio.resampled_frames(loop_frames, SR_RENDER, SR_ANALOG)
+    let looped = passes > 1u64
+    let tail24: u64 = if looped { 52_800u64 } else { 0u64 }
+    let total = frames24 + tail24
+    let dry = analog_raw(patch, notes, frames24, total, seed)
+    let wet: Vec<f32> = Vec.filled(total * 2u64, 0.0)
+    if wet_mix > 0.0 {
+        // FDN constants assume 48 kHz; at 24 kHz halve T60/predelay and compensate HP/size.
+        let rev = audio.HouseholderFdnReverb.new(wet_t60 * 0.5, 11.0, 0.48)
+        rev.set_size(0.55)
+        rev.set_input_hpf_hz(wet_hp * 2.0)
+        for i in 0..total {
+            let (wl, wr) = rev.step(dry[i * 2u64], dry[i * 2u64 + 1u64], (i & 63u64) == 0u64)
+            wet[i * 2u64] = wl
+            wet[i * 2u64 + 1u64] = wr
+        }
+    }
+    let src: Vec<f32> = Vec.filled(frames24 * 2u64, 0.0)
+    for i in 0..frames24 {
+        src[i * 2u64] = dry[i * 2u64] + wet[i * 2u64] * wet_mix
+        src[i * 2u64 + 1u64] = dry[i * 2u64 + 1u64] + wet[i * 2u64 + 1u64] * wet_mix
+    }
+    if looped && tail24 > 0u64 {
+        let fade: u64 = 9_600u64
+        for ti in 0..tail24 {
+            let left = tail24 - ti
+            let g: f32 = if left <= fade {
+                let u = left.to_f32() / fade.to_f32()
+                u * u * (3.0 - 2.0 * u)
+            } else {
+                1.0
+            }
+            let dst = (ti % frames24) * 2u64
+            let s = (frames24 + ti) * 2u64
+            src[dst] = src[dst] + (dry[s] + wet[s] * wet_mix) * g
+            src[dst + 1u64] = src[dst + 1u64] + (dry[s + 1u64] + wet[s + 1u64] * wet_mix) * g
+        }
+    }
+    let buf = audio.Buffer.silent(SR_RENDER, loop_frames)
+    for i in 0..loop_frames {
+        let k = i / 2u64
+        let odd = (i & 1u64) == 1u64
+        let k1 = if k + 1u64 < frames24 {
+            k + 1u64
+        } else if looped {
+            0u64
+        } else {
+            k
+        }
+        for ch in 0..2u64 {
+            let a = src[k * 2u64 + ch]
+            let b = src[k1 * 2u64 + ch]
+            buf.samples[i * 2u64 + ch] = if odd { (a + b) * 0.5 } else { a }
+        }
+    }
+    buf
+}
+
+// ── Noise beds (vinyl, wind, dying fire) ──────────────────────────────────────────────────────
+
+/// Stereo vinyl drift bed: low low-passed hiss with slow wobble + sparse crackle pops.
+priv fn vinyl_bed(frames: u64, seed: u64) -> audio.Buffer {
+    let buf = audio.Buffer.silent(SR_RENDER, frames)
+    let r = rng_seed(seed)
+    let lp_l: f32 = 0.0
+    let lp_r: f32 = 0.0
+    for i in 0..frames {
+        let wl = r.bi()
+        let wr = r.bi()
+        lp_l = lp_l + 0.40 * (wl - lp_l)
+        lp_r = lp_r + 0.40 * (wr - lp_r)
+        let t = i.to_f32() / SR_RENDER_F
+        let wob = 0.72 + 0.28 * std.f32.sin(TAU * (1.0 / 12.0) * t)
+        buf.samples[i * 2u64] = (lp_l * 0.55 + wl * 0.02) * wob
+        buf.samples[i * 2u64 + 1u64] = (lp_r * 0.55 + wr * 0.02) * wob
+    }
+    let total_s = frames.to_f32() / SR_RENDER_F
+    for _ in 0..140u64 {
+        let t0 = r.u01() * total_s
+        let i0 = (t0 * SR_RENDER_F).to_u64()
+        let len = 60u64 + (r.u01() * 180.0).to_u64()
+        let sign = if r.u01() < 0.3 { -1.0 } else { 1.0 }
+        let amp = (0.10 + r.u01() * 0.30) * sign
+        let pan = r.bi() * 0.6
+        let gl = 0.5 - 0.25 * pan
+        let gr = 0.5 + 0.25 * pan
+        for j in 0..len {
+            let idx = i0 + j
+            if idx < frames {
+                let e = 1.0 - j.to_f32() / len.to_f32()
+                let click = if j < 5u64 { r.bi() } else { 0.35 }
+                let v = amp * e * e * click
+                buf.samples[idx * 2u64] = buf.samples[idx * 2u64] + v * gl
+                buf.samples[idx * 2u64 + 1u64] = buf.samples[idx * 2u64 + 1u64] + v * gr
+            }
+        }
+    }
+    buf
+}
+
+/// Stereo low wind bed: band-limited noise with two slow LFOs (periods divide 30 s).
+priv fn wind_bed(frames: u64, seed: u64) -> audio.Buffer {
+    let buf = audio.Buffer.silent(SR_RENDER, frames)
+    let r = rng_seed(seed)
+    let sl_l = audio.CytomicSvf.new_at_sr(240.0, 0.85, SR_RENDER_F)
+    let sl_r = audio.CytomicSvf.new_at_sr(280.0, 0.85, SR_RENDER_F)
+    let sp_l = audio.CytomicSvf.new_at_sr(760.0, 1.3, SR_RENDER_F)
+    let sp_r = audio.CytomicSvf.new_at_sr(700.0, 1.3, SR_RENDER_F)
+    for i in 0..frames {
+        let nl = r.bi()
+        let nr = r.bi()
+        let low_l = sl_l.step(audio.SvfMode.LowPass, nl)
+        let low_r = sl_r.step(audio.SvfMode.LowPass, nr)
+        let air_l = sp_l.step(audio.SvfMode.BandPass, nl)
+        let air_r = sp_r.step(audio.SvfMode.BandPass, nr)
+        let t = i.to_f32() / SR_RENDER_F
+        let lfo_l = 0.55 + 0.45 * std.f32.sin(TAU * (1.0 / 10.0) * t)
+        let lfo_r = 0.55 + 0.45 * std.f32.sin(TAU * (1.0 / 15.0) * t + 1.3)
+        buf.samples[i * 2u64] = (low_l * 0.55 + air_l * 0.45) * lfo_l * 0.9
+        buf.samples[i * 2u64 + 1u64] = (low_r * 0.55 + air_r * 0.45) * lfo_r * 0.9
+    }
+    buf
+}
+
+/// Stereo dying-fire bed: decaying band-passed crackle with falling embers.
+priv fn fire_bed(frames: u64, seed: u64) -> audio.Buffer {
+    let buf = audio.Buffer.silent(SR_RENDER, frames)
+    let r = rng_seed(seed)
+    let sl = audio.CytomicSvf.new_at_sr(420.0, 0.75, SR_RENDER_F)
+    let sr_v = audio.CytomicSvf.new_at_sr(480.0, 0.75, SR_RENDER_F)
+    for i in 0..frames {
+        let nl = r.bi()
+        let nr = r.bi()
+        let wl = sl.step(audio.SvfMode.BandPass, nl)
+        let wr = sr_v.step(audio.SvfMode.BandPass, nr)
+        let u = i.to_f32() / frames.to_f32()
+        let env = (1.0 - u) * (1.0 - u) * (0.75 + 0.25 * std.f32.sin(TAU * 1.7 * (i.to_f32() / SR_RENDER_F)))
+        buf.samples[i * 2u64] = wl * env * 0.75
+        buf.samples[i * 2u64 + 1u64] = wr * env * 0.75
+    }
+    let total_s = frames.to_f32() / SR_RENDER_F
+    for _ in 0..45u64 {
+        let t0 = r.u01() * r.u01() * total_s
+        let i0 = (t0 * SR_RENDER_F).to_u64()
+        let len = 30u64 + (r.u01() * 120.0).to_u64()
+        let amp = (0.15 + r.u01() * 0.45) * (1.0 - t0 / total_s)
+        let pan = r.bi() * 0.5
+        for j in 0..len {
+            let idx = i0 + j
+            if idx < frames {
+                let e = 1.0 - j.to_f32() / len.to_f32()
+                let v = amp * e * e * r.bi()
+                buf.samples[idx * 2u64] = buf.samples[idx * 2u64] + v * (0.5 - 0.25 * pan)
+                buf.samples[idx * 2u64 + 1u64] = buf.samples[idx * 2u64 + 1u64] + v * (0.5 + 0.25 * pan)
+            }
+        }
+    }
+    buf
+}
+
+// ── Mixdown helpers ───────────────────────────────────────────────────────────────────────────
+
+priv fn add_layer(mut target: audio.Buffer, layer: audio.Buffer) {
+    let n = target.frames()
+    for i in 0..n {
+        target.samples[i * 2u64] = target.samples[i * 2u64] + layer.samples[i * 2u64]
+        target.samples[i * 2u64 + 1u64] = target.samples[i * 2u64 + 1u64] + layer.samples[i * 2u64 + 1u64]
+    }
+}
+
+/// Folds the 48 kHz raw bounce's tail onto its head, mixes extra layers, and masters cyclically.
+priv fn finish_loop(
+    sc: audio.Score, kit: audio.KitBank, layers: Vec<audio.Buffer>, loop_ns: u64, total_ns: u64,
+) -> audio.Buffer {
+    let raw = sc.bounce_raw(kit)
+    let loop_frames = audio.ns_to_frame(loop_ns, SR_RENDER)
+    let total_frames = audio.ns_to_frame(total_ns, SR_RENDER)
+    let tail_frames = total_frames - loop_frames
+    let folded = audio.Buffer.silent(SR_RENDER, loop_frames)
+    for i in 0..loop_frames {
+        folded.samples[i * 2u64] = raw.samples[i * 2u64]
+        folded.samples[i * 2u64 + 1u64] = raw.samples[i * 2u64 + 1u64]
+    }
+    let fade_frames = audio.ns_to_frame(WET_TAIL_NS, SR_RENDER)
+    for ti in 0..tail_frames {
+        let left = tail_frames - ti
+        let g: f32 = if left <= fade_frames {
+            let u = left.to_f32() / fade_frames.to_f32()
+            u * u * (3.0 - 2.0 * u)
+        } else {
+            1.0
+        }
+        let dst = (ti % loop_frames) * 2u64
+        let src = (loop_frames + ti) * 2u64
+        folded.samples[dst] = folded.samples[dst] + raw.samples[src] * g
+        folded.samples[dst + 1u64] = folded.samples[dst + 1u64] + raw.samples[src + 1u64] * g
+    }
+    for li in 0..layers.len() {
+        for i in 0..loop_frames {
+            folded.samples[i * 2u64] = folded.samples[i * 2u64] + layers[li].samples[i * 2u64]
+            folded.samples[i * 2u64 + 1u64] = folded.samples[i * 2u64 + 1u64] + layers[li].samples[i * 2u64 + 1u64]
+        }
+    }
+    audio.master_loop(folded, LOOP_TARGET_LUFS, -2.0, 400.0)
+}
+
+/// Mixes one-shot raw bounce + layers, applies smooth edge fades and masters to target LUFS.
+priv fn finish_oneshot(
+    sc: audio.Score, kit: audio.KitBank, layers: Vec<audio.Buffer>, target_lufs: f32,
+) -> audio.Buffer {
+    let raw = sc.bounce_raw(kit)
+    let total_frames = raw.frames()
+    for li in 0..layers.len() {
+        for i in 0..total_frames {
+            if i < layers[li].frames() {
+                raw.samples[i * 2u64] = raw.samples[i * 2u64] + layers[li].samples[i * 2u64]
+                raw.samples[i * 2u64 + 1u64] = raw.samples[i * 2u64 + 1u64] + layers[li].samples[i * 2u64 + 1u64]
+            }
+        }
+    }
+    let fi = audio.ns_to_frame(25_000_000u64, SR_RENDER)
+    let fo = audio.ns_to_frame(180_000_000u64, SR_RENDER)
+    for i in 0..fi {
+        if i < total_frames {
+            let g = i.to_f32() / fi.to_f32()
+            raw.samples[i * 2u64] = raw.samples[i * 2u64] * g
+            raw.samples[i * 2u64 + 1u64] = raw.samples[i * 2u64 + 1u64] * g
+        }
+    }
+    for i in 0..fo {
+        if i < total_frames {
+            let idx = total_frames - 1u64 - i
+            let g = i.to_f32() / fo.to_f32()
+            raw.samples[idx * 2u64] = raw.samples[idx * 2u64] * g
+            raw.samples[idx * 2u64 + 1u64] = raw.samples[idx * 2u64 + 1u64] * g
+        }
+    }
+    audio.master_buffer_lufs(raw, target_lufs, -2.0)
+}
+
+priv fn bank_for(move clips: Vec<audio.Buffer>) -> audio.KitBank {
+    let onsets: Vec<u64> = []
+    for i in 0..clips.len() { onsets.push(0u64 + i * 0u64) }
+    audio.KitBank.with_clips(move clips, move onsets) ?? audio.KitBank.empty()
+}
+
+// ── Title: "Ember" (84 BPM, D minor, 8 bars) ──────────────────────────────────────────────────
+
+priv fn build_title() -> audio.Buffer {
+    let groove = audio.Groove.mpc(84.0, 54.0).with_humanize_ms(2.0).with_seed(7101u64)
+    let grid = groove.grid
+    let loop_bars = 8u32
+    let loop_ns = grid.bars_ns(loop_bars)
+    let total_ns = grid.bars_ns(loop_bars + 2u32)
+    let bar_s = 60.0 / 84.0 * 4.0
+    let loop_frames = audio.ns_to_frame(loop_ns, SR_RENDER)
+    let sc = audio.Score.new(groove, audio.Key.d_minor(), total_ns)
+    sc.master_target(LOOP_TARGET_LUFS, -2.0)
+    sc.space(2.8, 18.0, 0.5, 1.15)
+
+    // Ember motif pluck intro + arpeggio: D4 F4 A4 C5 = degrees 1 3 5 7 (octave 4).
+    let plk = audio.Rack.glass_fm_pluck().bright(0.55).room(0.58).warm(0.58).grit(0.12).punch(0.42)
+    let pats: [str; 8] = [
+        "1...3...5...7...", "5...3...5...3...", "1...3...5...7...", "8...7...5...3...",
+        "1...3...5...7...", "5...7...8...7...", "1...3...5...7...", "8...5...3...1...",
+    ]
+    let vels: [str; 8] = [
+        "7...5...6...8...", "6...5...6...4...", "7...5...6...8...", "8...7...6...5...",
+        "7...5...6...8...", "6...7...8...6...", "7...5...6...8...", "8...6...5...4...",
+    ]
+    for b in 0..8u64 {
+        let bar = (b + 1u64).to_u32()
+        sc.pluck(plk, bar, bar, pats[b], vels[b], 4i32)
+    }
+    // Warm sub bass roots: 2 bars each Dm / Bb / F / C (octave 2 = D2..C3).
+    let sub = audio.Rack.warm_analog_sub().warm(0.8).grit(0.15)
+    sc.bass(sub, 1u32, 2u32, "1~~~~~~~~~~~~~~~", "8", 2i32, 18.0)
+    sc.bass(sub, 3u32, 4u32, "6~~~~~~~~~~~~~~~", "7", 2i32, 18.0)
+    sc.bass(sub, 5u32, 6u32, "3~~~~~~~~~~~~~~~", "7", 2i32, 18.0)
+    sc.bass(sub, 7u32, 8u32, "7~~~~~~~~~~~~~~~", "7", 2i32, 18.0)
+    // Soft analog kit at 84 BPM.
+    let kit_r = audio.Rack.braun_kit().warm(0.68).tight(0.55).room(0.34).bright(0.46).punch(0.5)
+    sc.drums(kit_r, audio.PadRole.Kick, 1u32, 8u32, "x.......x.......", "5.......4.......")
+    sc.drums(kit_r, audio.PadRole.ClosedHat, 1u32, 8u32, "..x...x...x...x.", "..2...3...2...3.")
+    sc.drums(kit_r, audio.PadRole.Rim, 1u32, 8u32, "....x.......x...", "....2.......3...")
+
+    // Analog pads: CS-80 warm pad + Juno string shimmer, 2-bar chords.
+    let pad_base = audio.AnalogPatch.cs80_brass_pad()
+    let pad_patch = audio.AnalogPatch {
+        lpf_cutoff_hz: 680.0
+        amp_attack_ms: 460.0
+        amp_release_ms: 1100.0
+        unison: 2u8
+        gain: 0.36
+        ..pad_base
+    }
+    let pad_notes: Vec<ANote> = []
+    let hold = bar_s * 2.0 - 0.18
+    chord4(mut pad_notes, bar_s * 0.0, hold, 50.0, 57.0, 62.0, 65.0, 0.56)
+    chord4(mut pad_notes, bar_s * 2.0, hold, 46.0, 53.0, 58.0, 62.0, 0.54)
+    chord4(mut pad_notes, bar_s * 4.0, hold, 53.0, 60.0, 65.0, 69.0, 0.55)
+    chord4(mut pad_notes, bar_s * 6.0, hold, 48.0, 55.0, 60.0, 64.0, 0.53)
+    let pad_layer = analog_layer(pad_patch, pad_notes, loop_frames, 2u64, 71011u64, 0.36, 3.0, 120.0)
+    let str_base = audio.AnalogPatch.juno_strings()
+    let str_patch = audio.AnalogPatch {
+        lpf_cutoff_hz: 1250.0
+        amp_attack_ms: 380.0
+        amp_release_ms: 900.0
+        unison: 1u8
+        gain: 0.28
+        ..str_base
+    }
+    let str_notes: Vec<ANote> = []
+    chord3(mut str_notes, bar_s * 0.0 + 0.15, hold, 62.0, 69.0, 74.0, 0.34)
+    chord3(mut str_notes, bar_s * 2.0 + 0.15, hold, 58.0, 65.0, 70.0, 0.32)
+    chord3(mut str_notes, bar_s * 4.0 + 0.15, hold, 65.0, 72.0, 77.0, 0.33)
+    chord3(mut str_notes, bar_s * 6.0 + 0.15, hold, 60.0, 67.0, 72.0, 0.31)
+    let str_layer = analog_layer(str_patch, str_notes, loop_frames, 2u64, 71012u64, 0.42, 3.2, 160.0)
+
+    // Vinyl drift bed through Score.room_air.
+    let vinyl = vinyl_bed(loop_frames, 71013u64)
+    let clips: Vec<audio.Buffer> = []
+    clips.push(vinyl)
+    let kit = bank_for(move clips)
+    sc.room_air(0u64, -17.0)
+
+    let layers: Vec<audio.Buffer> = []
+    layers.push(pad_layer)
+    layers.push(str_layer)
+    finish_loop(sc, kit, layers, loop_ns, total_ns)
+}
+
+// ── Day: airy D Dorian (72 BPM, 9 bars) ───────────────────────────────────────────────────────
+
+priv fn build_day() -> audio.Buffer {
+    let groove = audio.Groove.straight(72.0).with_humanize_ms(3.0).with_seed(7202u64)
+    let grid = groove.grid
+    let loop_bars = 9u32
+    let loop_ns = grid.bars_ns(loop_bars)
+    let total_ns = grid.bars_ns(loop_bars + 2u32)
+    let bar_s = 60.0 / 72.0 * 4.0
+    let loop_frames = audio.ns_to_frame(loop_ns, SR_RENDER)
+    let sc = audio.Score.new(groove, audio.Key.major(2u8), total_ns)
+    sc.master_target(LOOP_TARGET_LUFS, -2.0)
+    sc.space(3.4, 28.0, 0.56, 1.3)
+
+    // Sparse D Dorian plucks (degrees 1,2,4,5,6,8 -> D E G A B D, no F#/C#).
+    let plk = audio.Rack.glass_fm_pluck().bright(0.5).room(0.68).warm(0.68).punch(0.45).grit(0.08)
+    let pats: [str; 9] = [
+        "1.......5.......", "................", "....4.......6...",
+        "2.......5.......", "................", "8...6...4...6...",
+        "5.......2.......", "....4.......8...", "6.......4.......",
+    ]
+    let vels: [str; 9] = [
+        "6.......5.......", "................", "....5.......6...",
+        "5.......4.......", "................", "5...5...4...5...",
+        "5.......4.......", "....5.......5...", "5.......4.......",
+    ]
+    for b in 0..9u64 {
+        let bar = (b + 1u64).to_u32()
+        sc.pluck(plk, bar, bar, pats[b], vels[b], 4i32)
+    }
+    // A few organic nylon plucks.
+    sc.string_plucks(2u32, 2u32, "....4.......1...", "....4.......4...", 4i32, 0.36, 0.30, 0.44)
+    sc.string_plucks(5u32, 5u32, "1.......6.......", "4.......3.......", 4i32, 0.36, 0.30, 0.44)
+    sc.string_plucks(8u32, 8u32, "....2.......5...", "....3.......4...", 4i32, 0.36, 0.30, 0.44)
+
+    // Airy analog pads: CS-80 open chords + Juno shimmer.
+    let pad_base = audio.AnalogPatch.cs80_brass_pad()
+    let pad_patch = audio.AnalogPatch {
+        lpf_cutoff_hz: 920.0
+        amp_attack_ms: 900.0
+        amp_release_ms: 1600.0
+        unison: 2u8
+        gain: 0.32
+        ..pad_base
+    }
+    let pad_notes: Vec<ANote> = []
+    let long = bar_s * 3.0 - 0.35
+    let mid = bar_s * 2.0 - 0.35
+    chord4(mut pad_notes, 0.0, long, 50.0, 57.0, 59.0, 64.0, 0.50)
+    chord4(mut pad_notes, bar_s * 3.0, mid, 43.0, 50.0, 59.0, 62.0, 0.48)
+    chord4(mut pad_notes, bar_s * 5.0, mid, 48.0, 55.0, 62.0, 64.0, 0.47)
+    chord4(mut pad_notes, bar_s * 7.0, mid, 50.0, 57.0, 62.0, 64.0, 0.49)
+    let pad_layer = analog_layer(pad_patch, pad_notes, loop_frames, 2u64, 72021u64, 0.42, 3.4, 140.0)
+    let str_base = audio.AnalogPatch.juno_strings()
+    let str_patch = audio.AnalogPatch {
+        lpf_cutoff_hz: 1900.0
+        amp_attack_ms: 750.0
+        amp_release_ms: 1500.0
+        unison: 1u8
+        gain: 0.29
+        ..str_base
+    }
+    let str_notes: Vec<ANote> = []
+    chord3(mut str_notes, 0.25, long, 64.0, 69.0, 71.0, 0.30)
+    chord3(mut str_notes, bar_s * 3.0 + 0.25, mid, 57.0, 64.0, 67.0, 0.29)
+    chord3(mut str_notes, bar_s * 5.0 + 0.25, mid, 62.0, 67.0, 71.0, 0.28)
+    chord3(mut str_notes, bar_s * 7.0 + 0.25, mid, 64.0, 69.0, 74.0, 0.29)
+    let str_layer = analog_layer(str_patch, str_notes, loop_frames, 2u64, 72022u64, 0.46, 3.4, 180.0)
+
+    // Low wind bed via room_air.
+    let wind = wind_bed(loop_frames, 72023u64)
+    let clips: Vec<audio.Buffer> = []
+    clips.push(wind)
+    let kit = bank_for(move clips)
+    sc.room_air(0u64, -14.0)
+
+    // No drums until the last 4 s: a soft tick enters in bar 9.
+    let kit_r = audio.Rack.braun_kit().warm(0.75).tight(0.5).room(0.3).bright(0.4).punch(0.45)
+    sc.drums(kit_r, audio.PadRole.ClosedHat, 9u32, 9u32, "....x...x...x...", "....1...2...1...")
+    sc.drum_hit(audio.DrumSpec {
+        rack: kit_r
+        role: audio.PadRole.Rim
+        at_ns: grid.bar_step_ns(9u32, 8u32)
+        vel: 0.20
+        pan: .Some(-0.25)
+    })
+
+    let layers: Vec<audio.Buffer> = []
+    layers.push(pad_layer)
+    layers.push(str_layer)
+    finish_loop(sc, kit, layers, loop_ns, total_ns)
+}
+
+// ── Night stems (92 BPM half-time, D minor, 6 bars = ~15.65 s, shared grid) ──────────────────
+
+priv fn build_night_hush() -> audio.Buffer {
+    let groove = audio.Groove.straight(92.0).with_humanize_ms(2.5).with_seed(7303u64)
+    let grid = groove.grid
+    let loop_bars = 6u32
+    let loop_ns = grid.bars_ns(loop_bars)
+    let total_ns = grid.bars_ns(loop_bars + 2u32)
+    let bar_s = 60.0 / 92.0 * 4.0
+    let loop_frames = audio.ns_to_frame(loop_ns, SR_RENDER)
+    let sc = audio.Score.new(groove, audio.Key.d_minor(), total_ns)
+    sc.master_target(LOOP_TARGET_LUFS, -2.0)
+    sc.space(3.4, 30.0, 0.7, 1.3)
+
+    // Low heartbeat kick (lub-dub, half-time feel).
+    let kit_r = audio.Rack.braun_kit().warm(0.82).tight(0.45).room(0.15).bright(0.3).punch(0.5)
+    sc.drums(kit_r, audio.PadRole.Kick, 1u32, 6u32, "x.x.....x.x.....", "7.4.....6.3.....")
+
+    // Distant metallic pings scattered across the 6 bars.
+    let ping_bars: [u32; 6] = [1u32, 2u32, 3u32, 4u32, 5u32, 6u32]
+    let ping_steps: [u32; 6] = [10u32, 4u32, 13u32, 8u32, 2u32, 11u32]
+    let ping_midi: [f32; 6] = [74.0, 69.0, 77.0, 72.0, 76.0, 69.0]
+    let ping_pan: [f32; 6] = [-0.5, 0.45, 0.3, -0.35, 0.5, -0.2]
+    let ping_vel: [f32; 6] = [0.30, 0.24, 0.28, 0.22, 0.26, 0.20]
+    for k in 0..6u64 {
+        sc.modal_hit(audio.ModalSpec {
+            at_ns: grid.bar_step_ns(ping_bars[k], ping_steps[k])
+            midi: ping_midi[k]
+            vel: ping_vel[k]
+            pan: ping_pan[k]
+            material: audio.ModalMaterial.Metal
+            tight: 0.55
+            bright: 0.45
+            room: 0.9
+            seed: .Some(73031u64 + k)
+        })
+    }
+    // A few far-off high bell chimes so the bed keeps some air on small speakers.
+    let bell_bars: [u32; 3] = [1u32, 3u32, 5u32]
+    let bell_steps: [u32; 3] = [2u32, 9u32, 5u32]
+    let bell_midi: [f32; 3] = [81.0, 86.0, 77.0]
+    for k in 0..3u64 {
+        sc.modal_hit(audio.ModalSpec {
+            at_ns: grid.bar_step_ns(bell_bars[k], bell_steps[k])
+            midi: bell_midi[k]
+            vel: 0.20
+            pan: -0.3 + 0.3 * k.to_f32()
+            material: audio.ModalMaterial.Bell
+            tight: 0.62
+            bright: 0.55
+            room: 0.92
+            seed: .Some(73033u64 + k)
+        })
+    }
+    // Distant air bed (wind) at low level.
+    let air = wind_bed(loop_frames, 73034u64)
+    let clips: Vec<audio.Buffer> = []
+    clips.push(air)
+    let kit = bank_for(move clips)
+    sc.room_air(0u64, -26.0)
+
+    // Horror drone: two 3-bar breathing swells with a tritone shadow.
+    let drone = audio.AnalogPatch { unison: 3u8, ..audio.AnalogPatch.horror_drone() }
+    let dn: Vec<ANote> = []
+    let three_bars = bar_s * 3.0 - 0.12
+    dn.push(an(0.0, three_bars, 50.0, 0.60))
+    dn.push(an(0.0, three_bars, 57.0, 0.42))
+    dn.push(an(0.15, three_bars, 63.0, 0.24))
+    dn.push(an(bar_s * 3.0, three_bars, 50.0, 0.58))
+    dn.push(an(bar_s * 3.0, three_bars, 56.0, 0.36))
+    dn.push(an(bar_s * 3.0 + 0.2, three_bars, 63.0, 0.22))
+    let drone_layer = analog_layer(drone, dn, loop_frames, 2u64, 73032u64, 0.32, 3.4, 80.0)
+
+    let layers: Vec<audio.Buffer> = []
+    layers.push(drone_layer)
+    finish_loop(sc, kit, layers, loop_ns, total_ns)
+}
+
+priv fn build_night_pressure() -> audio.Buffer {
+    let groove = audio.Groove.straight(92.0).with_humanize_ms(1.5).with_seed(7304u64)
+    let grid = groove.grid
+    let loop_bars = 6u32
+    let loop_ns = grid.bars_ns(loop_bars)
+    let total_ns = grid.bars_ns(loop_bars + 2u32)
+    let sc = audio.Score.new(groove, audio.Key.d_minor(), total_ns)
+    sc.master_target(LOOP_TARGET_LUFS, -2.0)
+    sc.space(2.2, 14.0, 0.55, 1.1)
+
+    // Reese/saw pulse ostinato on D (octave 2), with F and A turns.
+    let reese_rack = audio.Rack.warm_analog_sub().warm(0.7).grit(0.34).punch(0.72).tight(0.78)
+    let tone = audio.ReeseTone {
+        cutoff_hz: 540.0
+        resonance: 0.32
+        grit: 0.42
+        warm: 0.6
+        detune_cents: 14.0
+        interval_st: 0.0
+        pair_b_mix: 0.0
+        reese_mix: 0.6
+        sub_mix: 1.0
+        env_amt: 1.2
+    }
+    sc.reese(reese_rack, 1u32, 6u32, "1.1.1.3.1.1.1.5.", "8.7.8.7.8.7.9.7.", 2i32, 9.0, tone)
+
+    // Ticking hats and offbeat open hat.
+    let kit_r = audio.Rack.braun_kit().tight(0.85).grit(0.22).room(0.16).bright(0.66).punch(0.62)
+    sc.drums(kit_r, audio.PadRole.ClosedHat, 1u32, 6u32, "xxxxxxxxxxxxxxxx", "3231323132313231")
+    sc.drums(kit_r, audio.PadRole.OpenHat, 1u32, 6u32, "..x...x...x...x.", "..1...2...1...2.")
+
+    // Toms via modal membrane hits (low pitched, moving fill at the end of each 2-bar phrase).
+    for b in 1..=6u32 {
+        let midi_a = 45.0
+        let midi_b = 41.0
+        let pan_a = if (b & 1u32) == 0u32 { -0.28 } else { 0.28 }
+        sc.modal_hit(audio.ModalSpec {
+            at_ns: grid.bar_step_ns(b, 12u32)
+            midi: midi_a
+            vel: 0.50
+            pan: pan_a
+            material: audio.ModalMaterial.Membrane
+            tight: 0.65
+            bright: 0.55
+            room: 0.3
+            seed: .Some(73041u64 + b.to_u64() * 4u64)
+        })
+        sc.modal_hit(audio.ModalSpec {
+            at_ns: grid.bar_step_ns(b, 14u32)
+            midi: midi_b
+            vel: 0.46
+            pan: -pan_a
+            material: audio.ModalMaterial.Membrane
+            tight: 0.65
+            bright: 0.55
+            room: 0.3
+            seed: .Some(73042u64 + b.to_u64() * 4u64)
+        })
+        if b == 3u32 || b == 6u32 {
+            sc.modal_hit(audio.ModalSpec {
+                at_ns: grid.bar_step_ns(b, 15u32)
+                midi: 38.0
+                vel: 0.60
+                pan: 0.0
+                material: audio.ModalMaterial.Membrane
+                tight: 0.65
+                bright: 0.55
+                room: 0.3
+                seed: .Some(73043u64 + b.to_u64())
+            })
+        }
+    }
+
+    // Staccato strings: Karplus-Strong 8th-note stabs on the D minor triad.
+    sc.string_plucks(1u32, 6u32, "1.3.5.3.1.3.5.7.", "6464646464646464", 4i32, 0.22, 0.2, 0.68)
+
+    let layers: Vec<audio.Buffer> = []
+    finish_loop(sc, audio.KitBank.empty(), layers, loop_ns, total_ns)
+}
+
+priv fn build_night_horde() -> audio.Buffer {
+    let groove = audio.Groove.straight(92.0).with_humanize_ms(1.0).with_seed(7305u64)
+    let grid = groove.grid
+    let loop_bars = 6u32
+    let loop_ns = grid.bars_ns(loop_bars)
+    let total_ns = grid.bars_ns(loop_bars + 2u32)
+    let bar_s = 60.0 / 92.0 * 4.0
+    let loop_frames = audio.ns_to_frame(loop_ns, SR_RENDER)
+    let sc = audio.Score.new(groove, audio.Key.d_minor(), total_ns)
+    sc.master_target(LOOP_TARGET_LUFS, -2.0)
+    sc.space(2.4, 12.0, 0.5, 1.15)
+
+    // Full drum kit.
+    let kit_r = audio.Rack.braun_kit().tight(0.82).grit(0.3).room(0.25).bright(0.62).punch(0.85)
+    sc.drums(kit_r, audio.PadRole.Kick, 1u32, 6u32, "x..x..x...x.x...", "9..7..8...8.7...")
+    sc.drums(kit_r, audio.PadRole.Clap, 1u32, 6u32, "....x.......x...", "....8.......8...")
+    sc.drums(kit_r, audio.PadRole.ClosedHat, 1u32, 6u32, "x.x.x.x.x.x.x.x.", "6463746384637463")
+    sc.drums(kit_r, audio.PadRole.OpenHat, 1u32, 6u32, "..x...x...x...x.", "..4...4...4...4.")
+    sc.drums(kit_r, audio.PadRole.Rim, 1u32, 6u32, "..x.....x.x.....", "..3.....3.4.....")
+
+    // CinemaDrum impacts on phrase downbeats.
+    sc.boom(audio.BoomSpec {
+        at_ns: grid.bar_step_ns(1u32, 0u32)
+        midi: 26.0
+        vel: 0.85
+        decay_ms: 880.0
+        punch: 0.85
+        grit: 0.65
+        room: 0.64
+    })
+    sc.boom(audio.BoomSpec {
+        at_ns: grid.bar_step_ns(4u32, 0u32)
+        midi: 26.0
+        vel: 0.70
+        decay_ms: 760.0
+        punch: 0.80
+        grit: 0.62
+        room: 0.6
+    })
+    // Braam every loop (the 6-bar loop is ~15.7 s, standing in for the 8-bar cue).
+    sc.braam(audio.BraamSpec {
+        at_ns: grid.bar_step_ns(1u32, 0u32)
+        dur_ns: 2_400_000_000u64
+        midi: 26.0
+        vel: 0.92
+        swell_ms: 420.0
+        grit: 0.80
+        dissonant_st: 1.0
+        room: 0.7
+    })
+    // Choir pad: Dm / Bb / C, two bars each.
+    let choir_chords: [audio.Chord; 3] = [
+        audio.Chord.from_intervals(50u8, 3i32, 7i32, 12i32, 4u8),
+        audio.Chord.from_intervals(46u8, 4i32, 7i32, 12i32, 4u8),
+        audio.Chord.from_intervals(48u8, 4i32, 7i32, 12i32, 4u8),
+    ]
+    for c in 0..3u64 {
+        let at_ns = grid.bar_step_ns((1u64 + c * 2u64).to_u32(), 0u32)
+        let dur_ns = grid.bars_ns(2u32) - 180_000_000u64
+        sc.vocal_chord_ns(at_ns, dur_ns, choir_chords[c], audio.Vowel.A, audio.Vowel.O, 0.74, 42.0)
+    }
+    // Aggressive FM lead stabs: eerie cluster (root, minor 2nd, fifth).
+    let lead_rack = audio.Rack.glass_fm_pluck().bright(0.86).grit(0.42).punch(0.82).room(0.32).warm(0.38)
+    let stab_steps: [u32; 4] = [0u32, 3u32, 6u32, 11u32]
+    let stab_roots_odd: [f32; 4] = [62.0, 65.0, 62.0, 69.0]
+    let stab_roots_even: [f32; 4] = [60.0, 65.0, 67.0, 62.0]
+    for b in 1..=6u32 {
+        let odd = (b & 1u32) == 1u32
+        for k in 0..4u64 {
+            let root = if odd { stab_roots_odd[k] } else { stab_roots_even[k] }
+            let vel = if k == 0u64 { 0.86 } else { 0.72 }
+            sc.pluck_chord_ns(
+                lead_rack, grid.bar_step_ns(b, stab_steps[k]), audio.Chord.eerie_cluster(root.to_u8()), vel, 5.0,
+            )
+        }
+    }
+    // Analog saw stabs doubling the hook.
+    let lead_base = audio.AnalogPatch.moog_lead_or_bass()
+    let lead_patch = audio.AnalogPatch {
+        lpf_cutoff_hz: 980.0
+        amp_decay_ms: 160.0
+        amp_sustain: 0.45
+        amp_release_ms: 110.0
+        gain: 0.34
+        ..lead_base
+    }
+    let lead_notes: Vec<ANote> = []
+    let step_s = bar_s / 16.0
+    for b in 0..6u64 {
+        let roots: [f32; 4] = if (b & 1u64) == 0u64 {
+            [62.0, 65.0, 62.0, 69.0]
+        } else {
+            [60.0, 65.0, 67.0, 62.0]
+        }
+        for k in 0..4u64 {
+            let at_s = b.to_f32() * bar_s + stab_steps[k].to_f32() * step_s
+            lead_notes.push(an(at_s, 0.13, roots[k], 0.58))
+        }
+    }
+    let lead_layer = analog_layer(lead_patch, lead_notes, loop_frames, 2u64, 73051u64, 0.16, 1.8, 220.0)
+
+    let layers: Vec<audio.Buffer> = []
+    layers.push(lead_layer)
+    finish_loop(sc, audio.KitBank.empty(), layers, loop_ns, total_ns)
+}
+
+priv fn build_boss() -> audio.Buffer {
+    let groove = audio.Groove.straight(92.0).with_humanize_ms(1.0).with_seed(7306u64)
+    let grid = groove.grid
+    let loop_bars = 6u32
+    let loop_ns = grid.bars_ns(loop_bars)
+    let total_ns = grid.bars_ns(loop_bars + 2u32)
+    let bar_s = 60.0 / 92.0 * 4.0
+    let loop_frames = audio.ns_to_frame(loop_ns, SR_RENDER)
+    let sc = audio.Score.new(groove, audio.Key.d_minor(), total_ns)
+    sc.master_target(LOOP_TARGET_LUFS, -2.0)
+    sc.space(2.6, 10.0, 0.5, 1.2)
+
+    // 2x kick (8th-note double-time pulse) + snare/clap + 16th hats.
+    let kit_r = audio.Rack.braun_kit().tight(0.90).grit(0.36).room(0.24).bright(0.66).punch(0.92)
+    sc.drums(kit_r, audio.PadRole.Kick, 1u32, 6u32, "x.x.x.x.x.x.x.x.", "8.5.7.5.8.5.7.6.")
+    sc.drums(kit_r, audio.PadRole.Clap, 1u32, 6u32, "....x.......x...", "....9.......9...")
+    sc.drums(kit_r, audio.PadRole.ClosedHat, 1u32, 6u32, "xxxxxxxxxxxxxxxx", "5453545354535453")
+    sc.drums(kit_r, audio.PadRole.Rim, 1u32, 6u32, "..x...x...x...x.", "..3...3...3...4.")
+    sc.boom(audio.BoomSpec {
+        at_ns: grid.bar_step_ns(1u32, 0u32)
+        midi: 31.0
+        vel: 0.68
+        decay_ms: 740.0
+        punch: 0.90
+        grit: 0.70
+        room: 0.66
+    })
+    sc.boom(audio.BoomSpec {
+        at_ns: grid.bar_step_ns(4u32, 0u32)
+        midi: 31.0
+        vel: 0.58
+        decay_ms: 680.0
+        punch: 0.85
+        grit: 0.68
+        room: 0.62
+    })
+
+    // Distorted braam riff: short staccato growls on the downbeat, offbeat and answer.
+    for b in 1..=6u32 {
+        sc.braam(audio.BraamSpec {
+            at_ns: grid.bar_step_ns(b, 0u32)
+            dur_ns: 620_000_000u64
+            midi: 50.0
+            vel: 0.34
+            swell_ms: 130.0
+            grit: 0.88
+            dissonant_st: 1.0
+            room: 0.62
+        })
+        sc.braam(audio.BraamSpec {
+            at_ns: grid.bar_step_ns(b, 8u32)
+            dur_ns: 240_000_000u64
+            midi: 50.0
+            vel: 0.28
+            swell_ms: 55.0
+            grit: 0.90
+            dissonant_st: 1.0
+            room: 0.55
+        })
+        sc.braam(audio.BraamSpec {
+            at_ns: grid.bar_step_ns(b, 12u32)
+            dur_ns: 300_000_000u64
+            midi: 51.0
+            vel: 0.30
+            swell_ms: 70.0
+            grit: 0.92
+            dissonant_st: 1.0
+            room: 0.58
+        })
+    }
+    // Choir: Dm, Dm(add b2), Bb-ish tritone tension.
+    let choir_chords: [audio.Chord; 3] = [
+        audio.Chord.from_intervals(62u8, 0i32, 3i32, 7i32, 4u8),
+        audio.Chord.from_intervals(62u8, 1i32, 7i32, 12i32, 4u8),
+        audio.Chord.from_intervals(58u8, 0i32, 4i32, 7i32, 4u8),
+    ]
+    let choir_high: [audio.Chord; 3] = [
+        audio.Chord.from_intervals(74u8, 3i32, 7i32, 0i32, 3u8),
+        audio.Chord.from_intervals(74u8, 1i32, 7i32, 0i32, 3u8),
+        audio.Chord.from_intervals(70u8, 4i32, 7i32, 0i32, 3u8),
+    ]
+    for c in 0..3u64 {
+        let at_ns = grid.bar_step_ns((1u64 + c * 2u64).to_u32(), 0u32)
+        let dur_ns = grid.bars_ns(2u32) - 160_000_000u64
+        sc.vocal_chord_ns(at_ns, dur_ns, choir_chords[c], audio.Vowel.O, audio.Vowel.A, 1.04, 38.0)
+        sc.vocal_chord_ns(at_ns + 90_000_000u64, dur_ns - 90_000_000u64, choir_high[c], audio.Vowel.A, audio.Vowel.E, 0.54, 46.0)
+    }
+    // High dissonant FM bell-cluster stabs punching through the low brass.
+    let boss_lead = audio.Rack.glass_fm_pluck().bright(0.9).grit(0.5).punch(0.85).room(0.4).warm(0.35)
+    let stab_bars: [u32; 6] = [1u32, 2u32, 3u32, 4u32, 5u32, 6u32]
+    let stab_steps: [u32; 6] = [0u32, 6u32, 2u32, 10u32, 0u32, 6u32]
+    let stab_roots: [f32; 6] = [74.0, 69.0, 75.0, 70.0, 74.0, 67.0]
+    for k in 0..6u64 {
+        sc.pluck_chord_ns(
+            boss_lead, grid.bar_step_ns(stab_bars[k], stab_steps[k]),
+            audio.Chord.eerie_cluster(stab_roots[k].to_u8()), 0.86, 6.0,
+        )
+    }
+    // Analog low power chords under the riff.
+    let pad_base = audio.AnalogPatch.cs80_brass_pad()
+    let pad_patch = audio.AnalogPatch {
+        lpf_cutoff_hz: 560.0
+        amp_attack_ms: 140.0
+        amp_release_ms: 650.0
+        unison: 2u8
+        sub_level: 0.04
+        gain: 0.36
+        ..pad_base
+    }
+    let pad_notes: Vec<ANote> = []
+    let hold = bar_s * 2.0 - 0.12
+    chord4(mut pad_notes, 0.0, hold, 50.0, 57.0, 62.0, 65.0, 0.50)
+    chord4(mut pad_notes, bar_s * 2.0, hold, 50.0, 57.0, 63.0, 69.0, 0.48)
+    chord4(mut pad_notes, bar_s * 4.0, hold, 50.0, 57.0, 62.0, 69.0, 0.50)
+    let pad_layer = analog_layer(pad_patch, pad_notes, loop_frames, 2u64, 73061u64, 0.25, 2.6, 110.0)
+
+    let layers: Vec<audio.Buffer> = []
+    layers.push(pad_layer)
+    finish_loop(sc, audio.KitBank.empty(), layers, loop_ns, total_ns)
+}
+
+// ── One-shots: Dawn (4.0 s) and Defeat (3.5 s) ────────────────────────────────────────────────
+
+priv fn build_dawn() -> audio.Buffer {
+    let total_ns = 4_000_000_000u64
+    let total_frames = audio.ns_to_frame(total_ns, SR_RENDER)
+    let sc = audio.Score.new(audio.Groove.straight(72.0), audio.Key.major(2u8), total_ns)
+    sc.master_target(ONESHOT_TARGET_LUFS, -2.0)
+    sc.space(2.8, 25.0, 0.45, 1.25)
+
+    // Soft cymbal/air wash and a gentle hat shimmer.
+    sc.riser_ns(audio.Rack.tension_riser().bright(0.52).room(0.6), 200_000_000u64, 3_350_000_000u64, -16.0)
+    sc.drum_hit(audio.DrumSpec {
+        rack: audio.Rack.braun_kit().room(0.55).bright(0.5).warm(0.65)
+        role: audio.PadRole.OpenHat
+        at_ns: audio.ms_to_ns(280.0)
+        vel: 0.22
+        pan: .Some(0.2)
+    })
+
+    // Ember motif bells in D4 F4 A4 C5 (long, short-short, long), modal cast-bell body.
+    let bell_times: [u64; 4] = [330_000_000u64, 1_150_000_000u64, 1_560_000_000u64, 2_060_000_000u64]
+    let bell_midis: [f32; 4] = [62.0, 65.0, 69.0, 72.0]
+    let bell_pans: [f32; 4] = [-0.22, 0.16, -0.10, 0.22]
+    let bell_vels: [f32; 4] = [0.82, 0.74, 0.80, 0.95]
+    for k in 0..4u64 {
+        sc.modal_hit(audio.ModalSpec {
+            at_ns: bell_times[k]
+            midi: bell_midis[k]
+            vel: bell_vels[k]
+            pan: bell_pans[k]
+            material: audio.ModalMaterial.Bell
+            tight: 0.78
+            bright: 0.58
+            room: 0.78
+            seed: .Some(8811u64 + k)
+        })
+    }
+
+    // Analog swells: open D5 pad blooms into a major third (F#4 enters at 1.9 s).
+    let pad_base = audio.AnalogPatch.cs80_brass_pad()
+    let pad_patch = audio.AnalogPatch {
+        lpf_cutoff_hz: 880.0
+        amp_attack_ms: 520.0
+        amp_release_ms: 1400.0
+        unison: 2u8
+        gain: 0.36
+        ..pad_base
+    }
+    let pad_notes: Vec<ANote> = []
+    chord3(mut pad_notes, 0.06, 3.75, 50.0, 57.0, 62.0, 0.62)
+    pad_notes.push(an(1.90, 1.95, 66.0, 0.54))
+    pad_notes.push(an(1.95, 1.90, 69.0, 0.42))
+    pad_notes.push(an(2.0, 1.85, 74.0, 0.36))
+    let pad_layer = analog_layer(pad_patch, pad_notes, total_frames, 1u64, 88021u64, 0.42, 2.8, 130.0)
+    let str_base = audio.AnalogPatch.juno_strings()
+    let str_patch = audio.AnalogPatch {
+        lpf_cutoff_hz: 1500.0
+        amp_attack_ms: 650.0
+        amp_release_ms: 1300.0
+        unison: 1u8
+        gain: 0.26
+        ..str_base
+    }
+    let str_notes: Vec<ANote> = []
+    chord3(mut str_notes, 1.55, 2.25, 62.0, 69.0, 74.0, 0.36)
+    str_notes.push(an(1.9, 1.9, 78.0, 0.28))
+    let str_layer = analog_layer(str_patch, str_notes, total_frames, 1u64, 88022u64, 0.48, 2.8, 170.0)
+
+    let layers: Vec<audio.Buffer> = []
+    layers.push(pad_layer)
+    layers.push(str_layer)
+    finish_oneshot(sc, audio.KitBank.empty(), layers, ONESHOT_TARGET_LUFS)
+}
+
+priv fn build_defeat() -> audio.Buffer {
+    let total_ns = 3_500_000_000u64
+    let total_frames = audio.ns_to_frame(total_ns, SR_RENDER)
+    let sc = audio.Score.new(audio.Groove.straight(72.0), audio.Key.minor(2u8), total_ns)
+    sc.master_target(ONESHOT_TARGET_LUFS, -2.0)
+    sc.space(3.0, 30.0, 0.7, 1.25)
+
+    // Low rumble + two descending low modal bells (D2 then C2).
+    sc.boom(audio.BoomSpec {
+        at_ns: 0u64
+        midi: 28.0
+        vel: 0.55
+        decay_ms: 1400.0
+        punch: 0.15
+        grit: 0.35
+        room: 0.5
+    })
+    sc.modal_hit(audio.ModalSpec {
+        at_ns: audio.ms_to_ns(120.0)
+        midi: 38.0
+        vel: 0.82
+        pan: -0.15
+        material: audio.ModalMaterial.Bell
+        tight: 0.80
+        bright: 0.42
+        room: 0.72
+        seed: .Some(9901u64)
+    })
+    sc.modal_hit(audio.ModalSpec {
+        at_ns: audio.ms_to_ns(1_750.0)
+        midi: 36.0
+        vel: 0.55
+        pan: 0.18
+        material: audio.ModalMaterial.Bell
+        tight: 0.80
+        bright: 0.36
+        room: 0.72
+        seed: .Some(9902u64)
+    })
+
+    // Descending horror-drone line: D3 -> C3 -> Bb2 over a low D2 pedal.
+    let drone = audio.AnalogPatch { unison: 3u8, ..audio.AnalogPatch.horror_drone() }
+    let dn: Vec<ANote> = []
+    dn.push(an(0.0, 3.2, 38.0, 0.50))
+    dn.push(an(0.0, 1.0, 50.0, 0.70))
+    dn.push(an(1.0, 1.05, 48.0, 0.62))
+    dn.push(an(2.0, 1.3, 46.0, 0.55))
+    let drone_layer = analog_layer(drone, dn, total_frames, 1u64, 9903u64, 0.36, 3.0, 80.0)
+
+    // Fire dying out.
+    let fire = fire_bed(total_frames, 9904u64)
+
+    let layers: Vec<audio.Buffer> = []
+    layers.push(drone_layer)
+    layers.push(fire)
+    finish_oneshot(sc, audio.KitBank.empty(), layers, ONESHOT_TARGET_LUFS)
+}
+
+// ── Public bake entry points ───────────────────────────────────────────────────────────────────
+
+/// Renders one music id to its mastered 48 kHz stereo buffer (empty Buffer for unknown ids).
+pub fn render_music_buffer(id: str) -> audio.Buffer {
+    let full = lh.audio.music_file(id)
+    if full == lh.audio.MUS_TITLE { return build_title() }
+    if full == lh.audio.MUS_DAY { return build_day() }
+    if full == lh.audio.MUS_NIGHT_HUSH { return build_night_hush() }
+    if full == lh.audio.MUS_NIGHT_PRESSURE { return build_night_pressure() }
+    if full == lh.audio.MUS_NIGHT_HORDE { return build_night_horde() }
+    if full == lh.audio.MUS_BOSS { return build_boss() }
+    if full == lh.audio.MUS_DAWN { return build_dawn() }
+    if full == lh.audio.MUS_DEFEAT { return build_defeat() }
+    audio.Buffer.silent(SR_RENDER, 0u64)
+}
+
+/// Renders one music id to mono 32 kHz 16-bit WAV bytes (loops resampled seam-preservingly).
+pub fn render_music_wav(id: str) -> Vec<u8> {
+    let full = lh.audio.music_file(id)
+    let buf = render_music_buffer(full)
+    if buf.frames() == 0u64 { return [] }
+    let mono = if lh.audio.is_loop_music(full) {
+        stereo_to_mono_loop(buf, SR_MUSIC)
+    } else {
+        stereo_to_mono(buf, SR_MUSIC)
+    }
+    constrain_peak(mut mono, db_lin(-1.2))
+    wav_mono(mono, SR_MUSIC)
+}

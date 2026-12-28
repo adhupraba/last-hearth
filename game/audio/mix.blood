@@ -40,14 +40,15 @@ pub struct MusicTargets {
     pub boss: f32 = 0.0
 }
 
-/// Targets for the title screen: only `mus_title` (one-shot/stem crossfade handled by the client).
+/// Targets for the title screen: only `mus_title` (the client crossfades from the night stems).
 pub fn title_targets() -> MusicTargets {
     MusicTargets { title: 1.0 }
 }
 
-/// Targets for the gameplay stems from a sim snapshot, without the title-screen override.
+/// Targets for the gameplay stems from a sim snapshot. On the title screen the client uses
+/// `title_targets()` instead.
 ///
-/// - `phase`: `PHASE_DAY | PHASE_NIGHT | PHASE_DAWN | PHASE_DEFEAT`.
+/// - `phase`: `PHASE_DAY | PHASE_NIGHT | PHASE_DAWN | PHASE_DEFEAT` (matches `lh.core.state`).
 /// - `darkness`: 0 day → 1 night smooth blend (Sim.darkness). During DAY it crossfades `day` out
 ///   and the night rule set in so dusk never pops; NIGHT is always full strength ("hush always on").
 /// - `alive_zombies` / `wave_total`: alive share of the current wave (guarded against total 0).
@@ -67,23 +68,6 @@ pub fn music_targets(
     hearth_frac: f32,
     since_hearth_hit: f32,
 ) -> MusicTargets {
-    music_targets_for(
-        phase, darkness, boss_alive, alive_zombies, wave_total, hearth_frac, since_hearth_hit, false,
-    )
-}
-
-/// Same as `music_targets`, with the title-screen flag (when true only `title` is targeted).
-pub fn music_targets_for(
-    phase: u8,
-    darkness: f32,
-    boss_alive: bool,
-    alive_zombies: u16,
-    wave_total: u16,
-    hearth_frac: f32,
-    since_hearth_hit: f32,
-    title_screen: bool,
-) -> MusicTargets {
-    if title_screen { return title_targets() }
     if phase == PHASE_NIGHT {
         return night_targets(boss_alive, alive_zombies, wave_total, hearth_frac, since_hearth_hit)
     }
