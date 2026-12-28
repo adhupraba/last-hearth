@@ -13,6 +13,11 @@ fn game_now(s: App) -> u64 needs { std.sys.Clock } {
     now_ns()
 }
 
+/// Local player index in the current sim (member slot in co-op, 0 solo).
+pub fn self_ix(s: App) -> u8 {
+    if s.coop_mode { s.crew_member } else { 0u8 }
+}
+
 fn hex_col(c: u32) -> ui.Color {
     let r = ((c >> 24) & 255u32).to_u8()
     let g = ((c >> 16) & 255u32).to_u8()
@@ -227,7 +232,7 @@ fn sim_step(mut s: App) needs { std.sys.Fs, std.sys.Env } {
     s.cam.vh = s.view_h
     refresh_cursor(mut s)
 
-    let pr = lh.core.prompt_for(s.sim, 0u8)
+    let pr = lh.core.prompt_for(s.sim, self_ix(s))
     if s.interact_latch && pr.kind != lh.core.PROMPT_REPAIR && pr.kind != lh.core.PROMPT_REVIVE {
         s.interact_latch = false
     }
@@ -420,7 +425,7 @@ fn interact_action(mut s: App) {
         s.build_pad = lh.core.NO_PAD
         return
     }
-    let pr = lh.core.prompt_for(s.sim, 0u8)
+    let pr = lh.core.prompt_for(s.sim, self_ix(s))
     if pr.kind == lh.core.PROMPT_BUILD {
         s.build_open = true
         s.build_pad = pr.pad
@@ -451,7 +456,7 @@ pub fn game_hotkey(mut s: App, hk: u8, mut cmds: ui.Cmds<Msg>) {
     if hk == HK_ABILITY { s.e_ability = true }
     else if hk == HK_INTERACT { interact_action(mut s) }
     else if hk == HK_DODGE { s.e_dodge = true; sfx_play(mut s, lh.audio.SFX_DODGE, 0.6) }
-    else if hk == HK_MEDKIT { if s.sim.players[0].medkits > 0u8 { s.e_medkit = true; sfx_play(mut s, lh.audio.SFX_MEDKIT_USE, 0.7) } }
+    else if hk == HK_MEDKIT { if s.sim.players[self_ix(s).to_u64()].medkits > 0u8 { s.e_medkit = true; sfx_play(mut s, lh.audio.SFX_MEDKIT_USE, 0.7) } }
     else if hk == HK_SWAP { s.e_swap = true }
     else if hk == HK_READY {
         if s.has_sim && s.sim.phase == lh.core.PHASE_DAY { s.e_ready = true }
@@ -487,6 +492,10 @@ pub fn game_resume(mut s: App) {
 
 pub fn game_abandon(mut s: App) {
     if s.screen != SCREEN_GAME { return }
+    if s.coop_mode {
+        coop_leave_now(mut s)
+        return
+    }
     let (sv, ok) = decode_save_or(s.pre_night_save)
     if ok { s.save = sv }
     s.has_sim = false
@@ -570,6 +579,12 @@ fn draw_hud(s: App, mut v: ui.View<Msg>) {
                 v.text("hud_night", "NIGHT ${sim.night}  ·  ${lh.core.map_def(sim.map_id).name}", st_text(mut v, C_BONE, 14.0, ui.FACE_SEMIBOLD))
                 let md = lh.core.modifier_def(sim.modifier)
                 v.text("hud_mod", md.name, st_chip(mut v, night_mod_color(sim.modifier)))
+                if s.coop_mode {
+                    v.text("hud_coop", "CO-OP  ·  CREW ${s.crew_code}  ·  ${coop_member_name(s)}", st_text(mut v, C_AMBER, 11.0, ui.FACE_MONO))
+                }
+                if s.coop_error.len() > 0u64 {
+                    v.text("hud_coop_err", s.coop_error, st_text_a(mut v, C_CRIMSON, 1.0, 11.0, ui.FACE_MEDIUM))
+                }
             }
             v.col("hud_hearth", ui.Box { gap: 4.0, align: .Center, w: .Fixed(360.0) }) { mut v =>
                 let hf = if sim.hearth_max > 0 { sim.hearth_hp.to_f32() / sim.hearth_max.to_f32() } else { 0.0 }
@@ -643,7 +658,7 @@ fn boss_name(sim: lh.core.Sim) -> str {
 fn draw_prompt(s: App, mut v: ui.View<Msg>) {
     let sim = s.sim
     if sim.phase == lh.core.PHASE_DAWN || sim.phase == lh.core.PHASE_DEFEAT { return }
-    let pr = lh.core.prompt_for(sim, 0u8)
+    let pr = lh.core.prompt_for(sim, self_ix(s))
     if pr.kind == lh.core.PROMPT_REVIVE {
         prompt_pill(mut v, "prompt_revive", "E", if s.interact_latch { "Reviving…" } else { "Hold E  ·  Revive" }, C_CRIMSON)
     } else if pr.kind == lh.core.PROMPT_CRATE {
@@ -653,7 +668,7 @@ fn draw_prompt(s: App, mut v: ui.View<Msg>) {
     } else if pr.kind == lh.core.PROMPT_REPAIR {
         prompt_pill(mut v, "prompt_repair", "E", if s.interact_latch { "Repairing…  (E to stop)" } else { "Repair  ·  1 scrap per 6 HP" }, C_AMBER)
     } else if sim.phase == lh.core.PHASE_DAY {
-        if sim.players[0].ready {
+        if sim.players[self_ix(s).to_u64()].ready {
             prompt_pill(mut v, "prompt_ready", "R", "Ready — waiting for dusk", C_AMBER)
         } else {
             prompt_pill(mut v, "prompt_ready", "R", "Ready for dusk", C_BONE_DIM)
@@ -671,7 +686,7 @@ fn prompt_pill(mut v: ui.View<Msg>, key: str, k: str, txt: str, hex: u32) {
 fn build_cost_for(s: App, structure_id: u8) -> u32 {
     let def = lh.core.structure_def(structure_id)
     let cost = def.cost
-    if s.sim.players[0].class_id == lh.core.CLASS_ENGINEER {
+    if s.sim.players[self_ix(s).to_u64()].class_id == lh.core.CLASS_ENGINEER {
         cost = (cost * 85u32) / 100u32
     }
     cost
@@ -713,7 +728,7 @@ fn draw_build_panel(s: App, mut v: ui.View<Msg>) {
 }
 
 fn draw_player_card(s: App, mut v: ui.View<Msg>) {
-    let p = s.sim.players[0]
+    let p = s.sim.players[self_ix(s).to_u64()]
     let cd = lh.core.class_def(p.class_id)
     let wid = if p.using_melee { p.melee.base } else { p.gun.base }
     let wd = lh.core.weapon_def(wid)
@@ -722,7 +737,7 @@ fn draw_player_card(s: App, mut v: ui.View<Msg>) {
     v.col("pc", ui.Box { w: .Fixed(360.0), style: st_hud_panel(mut v), gap: 5.0 }) { mut v =>
         v.row("pc_head", ui.Box { gap: 8.0, align: .Center, w: .Fill }) { mut v =>
             v.rect("pc_cc", ui.Box { w: .Fixed(5.0), h: .Fixed(20.0), style: v.style(ui.Style { bg: .Some(col(cc)), radius: 2.0 }) })
-            v.text("pc_name", "Warden", st_text(mut v, C_BONE, 15.0, ui.FACE_SEMIBOLD))
+            v.text("pc_name", coop_member_name(s), st_text(mut v, C_BONE, 15.0, ui.FACE_SEMIBOLD))
             v.text("pc_cls", "· ${cd.name}", st_text(mut v, C_BONE_DIM, 13.0, ui.FACE_MEDIUM))
             v.spacer("pc_sp1", ui.Sizing.Fill, ui.Sizing.Hug)
             if p.downed {
@@ -768,7 +783,12 @@ fn draw_pause_overlay(s: App, mut v: ui.View<Msg>) {
             hline(mut v, "pause_line", C_LINE)
             v.button_styled("pause_resume", "Resume", st_btn_primary(mut v), Msg.Resume)
             v.button_styled("pause_settings", "Settings", st_btn_secondary(mut v), Msg.GoSettings)
-            v.button_styled("pause_abandon", "Abandon Night", st_btn_danger(mut v), Msg.AbandonNight)
+            if s.coop_mode {
+                v.text("pause_coop_note", "Co-op keeps running on the crew server clock.", st_text_a(mut v, C_BONE_DIM, 0.85, 12.0, ui.FACE_REGULAR))
+                v.button_styled("pause_abandon", "Leave Crew", st_btn_danger(mut v), Msg.CoopLeave)
+            } else {
+                v.button_styled("pause_abandon", "Abandon Night", st_btn_danger(mut v), Msg.AbandonNight)
+            }
         }
     }
 }

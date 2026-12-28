@@ -15,6 +15,14 @@ and the server stays inside the high-level `http` API (WebSocket upgrade is the 
 
 ## 2. Co-op model
 
+> **Implemented 2026-12-28** — final API, wire format and client flow are in [coop.md](coop.md).
+> Deviations from this section: the sync request is **36 bytes** (the field list below sums to
+> 36, not 32); byte 9 (`pad`) is `flags2` with bit 0 = `ready`; rooms advance lazily inside each
+> `/api/sync` request (wall clock, max 4 steps per call, no per-room task); sync replies use only
+> kind 1 (JSON idle/error) or kind 2 (snapshot + per-member event log, so every client receives
+> every event once); action JSON carries `token` as a 16-char hex string; reconnects are manual
+> (Leave + Join same name).
+
 - **Crew**: up to 4 members in one `RunSave`. The crew is the authoritative party save
   (campaign night, bank, unlocks, armory, per-member level/cards/loadouts).
 - **Server**: `lh.server` native binary (`lh.server.main`).
@@ -55,7 +63,7 @@ and the server stays inside the high-level `http` API (WebSocket upgrade is the 
 
 ### Sync (`POST /api/sync`) — one round trip per poll (15 Hz)
 
-Request body (binary, little-endian), 32 bytes fixed:
+Request body (binary, little-endian), 36 bytes fixed (see the 2026-12-28 note above):
 
 ```
 magic u16 = 0x4C48 ("LH")   version u8 = 1   input_flags u8
@@ -146,8 +154,10 @@ The wasm client keeps two byte queues (`Vec<u8>` outbox, inbox). JS owns the soc
   total bytes copied, or 0 when empty. `app.js` allocates a 64 KiB scratch buffer once via
   `exports.blood_alloc`, drains with a loop on every animation tick (and 20 ms interval) and
   dispatches by kind:
-  - `1` = HTTP request: JSON `{id, url, method, body_b64?}` → `fetch` → inbound kind `1` with
-    `{id, status, body_b64}` (used for `/api/sync` and `/api/action`; binary safe via base64).
+  - `1` = HTTP request: JSON `{id, url, method, body_b64?, body_text?, content_type?}` → `fetch`
+    → inbound kind `1` with `{id, status, body_b64, body_text}` (used for `/api/sync` and
+    `/api/action`; `body_text` carries UTF-8 JSON, `body_b64` is binary-safe for sync frames).
+    (2026-12-28: added `body_text`/`content_type`; see [coop.md](coop.md).)
   - `2` = store put: `{key, value}` → `localStorage.setItem`.
   - `3` = store get: `{id, key}` → inbound kind `2` with `{id, value}` (empty string if missing).
   - `4` = audio command: `{cmd: "play"|"stop"|"gain"|"music", id, gain, loop}` → WebAudio.

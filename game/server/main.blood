@@ -1,6 +1,34 @@
 namespace lh.server
 
-pub fn main() -> u8 {
-    dbg("lh.server: placeholder")
-    0
+// Native entry: reads PORT / WEB_DIR / ASSET_DIR / DATA_DIR, serves web/, assets and the
+// co-op API with the high-level `http` package on every IPv4 interface.
+//
+//   cd game && blood build lh.server.main -o ../build/last-hearth-server
+//   PORT=8080 WEB_DIR=../web ASSET_DIR=./assets DATA_DIR=./data ../build/last-hearth-server
+
+fn tick_continue(_ms: u64) -> http.TickAction {
+    http.TickAction.Continue
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let port_s = std.sys.Env.var("PORT") ?? "8080"
+    let pv: u64 = std.num.parse_u64(port_s) ?? 8080u64
+    let port: u16 = if pv > 65535u64 { 8080u16 } else { pv.to_u16() }
+    let web = std.sys.Env.var("WEB_DIR") ?? "../web"
+    let assets = std.sys.Env.var("ASSET_DIR") ?? "./assets"
+    let data = std.sys.Env.var("DATA_DIR") ?? "./data"
+    std.sys.Stdio.eprintln("lh.server listening on http://0.0.0.0:$port  web=$web assets=$assets data=$data")
+    let cfg = ServerConfig { web_dir: web.clone(), asset_dir: assets.clone(), data_dir: data.clone() }
+    provide { std.sys.Host, Coop(move cfg) } {
+        let ok = try {
+            http.serve_with(port, http.ServeOptions { addr: http.ANY_ADDR }, tick_continue)?
+            true
+        } catch {
+            _ => false
+        }
+        if ok { 0u8 } else {
+            std.sys.Stdio.eprintln("lh.server: failed to bind or serve on port $port")
+            1u8
+        }
+    }
 }

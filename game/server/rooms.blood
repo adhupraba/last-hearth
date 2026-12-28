@@ -1,0 +1,752 @@
+namespace lh.server
+
+// Co-op crew rooms: in-memory room state, crew actions and the authoritative night loop.
+// Everything here is called from the http.App layer while it holds the store mutex, so
+// concurrent requests are serialized. Disk writes happen on save-changing actions/dawn.
+
+pub const PHASE_LOBBY: u8 = 0u8
+pub const PHASE_PLAYING: u8 = 1u8
+pub const PHASE_DAWN: u8 = 2u8
+pub const PHASE_DEFEAT: u8 = 3u8
+
+pub const STEP_NS: u64 = 33_333_333u64
+pub const PRESENCE_NS: u64 = 5_000_000_000u64
+pub const MAX_ACTION_BODY: u64 = 16384u64
+pub const EVENT_LOG_CAP: u64 = 4096u64
+pub const MAX_SNAP_EVENTS: u64 = 128u64
+pub const MAX_MEMBERS: u64 = 4u64
+
+@derive(Copy, Eq)
+pub struct Slot {
+    pub token: u64 = 0u64,
+    pub connected: bool = false,
+    pub ready: bool = false,
+    pub last_seen_ns: u64 = 0u64,
+    pub sent_seq: u64 = 0u64,
+}
+
+pub struct Room {
+    pub code: str = "",
+    pub crew: lh.core.RunSave = lh.core.RunSave {},
+    pub crew_before: str = "",
+    pub slots: Vec<Slot> = [],
+    pub phase: u8 = PHASE_LOBBY,
+    pub sim: lh.core.Sim = lh.core.Sim {},
+    pub has_sim: bool = false,
+    pub inputs: [lh.core.Input; 4] = [lh.core.Input {}, lh.core.Input {}, lh.core.Input {}, lh.core.Input {}],
+    pub last_step_ns: u64 = 0u64,
+    pub night_xp: u32 = 0u32,
+    pub offers: [lh.core.Offers; 4] = [
+        lh.core.Offers { a: 255u8, b: 255u8, c: 255u8 },
+        lh.core.Offers { a: 255u8, b: 255u8, c: 255u8 },
+        lh.core.Offers { a: 255u8, b: 255u8, c: 255u8 },
+        lh.core.Offers { a: 255u8, b: 255u8, c: 255u8 },
+    ],
+    pub has_offers: [bool; 4] = [false, false, false, false],
+    pub event_log: Vec<lh.core.Event> = [],
+    pub event_next_seq: u64 = 0u64,
+    pub dawn_kills: u32 = 0u32,
+    pub dawn_xp: u32 = 0u32,
+    pub dawn_scrap: u32 = 0u32,
+    pub dawn_unlock: u8 = 255u8,
+    pub dawn_cleared: bool = false,
+    pub dawn_night: u8 = 1u8,
+    pub dawn_time_s: u32 = 0u32,
+    pub defeat_reason: u8 = 0u8,
+    pub defeat_kills: u32 = 0u32,
+    pub defeat_wave: u8 = 0u8,
+    pub defeat_night: u8 = 1u8,
+}
+
+pub struct Store {
+    pub rooms: Vec<Room> = [],
+    pub data_dir: str = "./data",
+    pub web_dir: str = "../web",
+    pub asset_dir: str = "./assets",
+    pub rng: lh.core.Rng = lh.core.Rng { s: 1u64 },
+}
+
+pub struct ActionOut {
+    pub status: u16 = 200u16,
+    pub body: str = "",
+}
+
+@derive(std.Json)
+pub struct ErrorResp {
+    pub error: str = "",
+}
+
+pub fn err_body(msg: str) -> str {
+    std.json.encode(ErrorResp { error: msg.clone() })
+}
+
+fn out(status: u16, body: str) -> ActionOut {
+    ActionOut { status, body: body.clone() }
+}
+
+fn err_out(status: u16, msg: str) -> ActionOut {
+    out(status, err_body(msg))
+}
+
+pub fn json_bool(b: bool) -> str {
+    if b { "true" } else { "false" }
+}
+
+pub fn phase_str(p: u8) -> str {
+    if p == PHASE_PLAYING { return "playing" }
+    if p == PHASE_DAWN { return "dawn" }
+    if p == PHASE_DEFEAT { return "defeat" }
+    "lobby"
+}
+
+// ---------------------------------------------------------------- store helpers
+
+pub fn next_rand(mut st: Store) -> u64 {
+    st.rng.next_u64()
+}
+
+pub fn next_token(mut st: Store) -> u64 {
+    let guard = 0u32
+    while guard < 16u32 {
+        let t = next_rand(mut st)
+        if t != 0u64 { return t }
+        guard += 1u32
+    }
+    1u64
+}
+
+fn room_index(st: Store, code: str) -> Option<u64> {
+    for i in 0..st.rooms.len() {
+        if st.rooms[i].code == code { return Option.Some(i) }
+    }
+    Option.None
+}
+
+/// Finds a room in memory, or loads its crew file from DATA_DIR/crews/<CODE>.json.
+pub fn ensure_room(mut st: Store, code: str) -> Option<u64> needs { std.sys.Fs } {
+    if !valid_code(code) { return Option.None }
+    let found = room_index(st, code)
+    if found is .Some(ix) { return Option.Some(ix) }
+    let crew_opt = load_crew(st.data_dir, code)
+    if crew_opt is .None { return Option.None }
+    let crew = crew_opt ?? lh.core.RunSave {}
+    let slots: Vec<Slot> = []
+    for _i in 0..crew.members.len() { slots.push(Slot {}) }
+    st.rooms.push(Room { code: code.clone(), crew, slots })
+    Option.Some(st.rooms.len() - 1u64)
+}
+
+fn gen_code(mut st: Store) -> str needs { std.sys.Fs } {
+    let guard = 0u32
+    while guard < 256u32 {
+        let code: str = ""
+        for _i in 0..4u64 {
+            let r = next_rand(mut st)
+            let ix = (r & 31u64).to_u8()
+            let b = code_char_at(ix)
+            let one = std.text.from_scalar(b.to_u32())
+            code.push(one)
+        }
+        if valid_code(code) && !crew_file_exists(st.data_dir, code) && room_index(st, code) is .None {
+            return code
+        }
+        guard += 1u32
+    }
+    ""
+}
+
+pub fn clean_name(raw: str) -> str {
+    let out = ""
+    let count = 0u32
+    for c in raw.trim().chars() {
+        if c < 32u32 || c == 127u32 { continue }
+        if count >= 16u32 { break }
+        out.push(std.text.from_scalar(c))
+        count += 1u32
+    }
+    if out.len() == 0u64 { return "Warden" }
+    out
+}
+
+fn crew_resp_json(code: str, member: u8, token: u64, crew: lh.core.RunSave) -> str {
+    "{\"ok\":true,\"code\":\"$code\",\"member\":$member,\"token\":\"${hex_u64(token)}\",\"crew\":${lh.core.save_encode(crew)}}"
+}
+
+fn crew_only_json(crew: lh.core.RunSave) -> str {
+    "{\"ok\":true,\"crew\":${lh.core.save_encode(crew)}}"
+}
+
+fn pick_resp_json(offers: lh.core.Offers, crew: lh.core.RunSave) -> str {
+    "{\"ok\":true,\"offers\":[${offers.a},${offers.b},${offers.c}],\"crew\":${lh.core.save_encode(crew)}}"
+}
+
+// ---------------------------------------------------------------- action request parsing
+
+pub struct ActionReq {
+    pub action: str = "",
+    pub name: str = "",
+    pub difficulty: u64 = 1u64,
+    pub code: str = "",
+    pub member: u64 = 0u64,
+    pub token: u64 = 0u64,
+    pub class_id: u64 = 0u64,
+    pub gun: u64 = 0u64,
+    pub melee: u64 = 0u64,
+    pub on: bool = false,
+    pub choice: u64 = 0u64,
+}
+
+fn parse_token_field(c: std.json.Cursor) -> u64 fails { std.json.Bad } {
+    match c.opt_field("token")? {
+        .None => 0u64,
+        .Some(t) => match t.kind()? {
+            .Str => parse_hex_u64(t.as_str() ?? "") ?? 0u64,
+            .Number => t.as_u64() ?? 0u64,
+            _ => 0u64,
+        },
+    }
+}
+
+fn parse_req(c: std.json.Cursor) -> ActionReq fails { std.json.Bad } {
+    let r = ActionReq {}
+    r.action = c.str_or("action", "")?
+    r.name = c.str_or("name", "")?
+    r.difficulty = c.u64_or("difficulty", 1u64)?
+    r.code = c.str_or("code", "")?
+    r.member = c.u64_or("member", 0u64)?
+    r.token = parse_token_field(c)?
+    r.class_id = c.u64_or("class_id", 0u64)?
+    r.gun = c.u64_or("gun", 0u64)?
+    r.melee = c.u64_or("melee", 0u64)?
+    r.on = c.bool_or("on", false)?
+    r.choice = c.u64_or("choice", 0u64)?
+    r
+}
+
+pub fn handle_action(mut st: Store, bytes: [u8], now_ns: u64) -> ActionOut needs { std.sys.Fs } {
+    if bytes.len() > MAX_ACTION_BODY { return err_out(413u16, "body too large") }
+    if bytes.len() == 0u64 { return err_out(400u16, "empty body") }
+    let c = std.json.Cursor.new(bytes)
+    let parsed: Option<ActionReq> = try { Option.Some(parse_req(c)?) } catch { std.json.Bad { .. } => Option.None }
+    let .Some(req) = parsed else { return err_out(400u16, "bad json") }
+    let action = req.action.clone()
+    if action == "create" { return do_create(mut st, req, now_ns) }
+    if action == "join" { return do_join(mut st, req, now_ns) }
+    if action == "lobby" { return do_lobby(mut st, req, now_ns) }
+    if action == "loadout" { return do_loadout(mut st, req, now_ns) }
+    if action == "ready" { return do_ready(mut st, req, now_ns) }
+    if action == "start" { return do_start(mut st, req, now_ns) }
+    if action == "pick_card" { return do_pick_card(mut st, req, now_ns) }
+    if action == "next" { return do_next(mut st, req, now_ns) }
+    if action == "retry" { return do_retry(mut st, req, now_ns) }
+    if action == "leave" { return do_leave(mut st, req, now_ns) }
+    err_out(400u16, "unknown action")
+}
+
+// ---------------------------------------------------------------- room auth / presence
+
+fn auth_member(room: Room, member: u64, token: u64) -> bool {
+    if member >= room.slots.len() { return false }
+    if token == 0u64 { return false }
+    room.slots[member].token == token
+}
+
+fn touch(mut room: Room, member: u64, now: u64) {
+    if member < room.slots.len() {
+        room.slots[member].connected = true
+        room.slots[member].last_seen_ns = now
+    }
+}
+
+/// Drops members idle for > 5 s to neutral (no input) and not-ready.
+pub fn refresh_presence(mut room: Room, now: u64) {
+    for i in 0..room.slots.len() {
+        if !room.slots[i].connected { continue }
+        let seen = room.slots[i].last_seen_ns
+        if now > seen && now - seen > PRESENCE_NS {
+            room.slots[i].connected = false
+            room.slots[i].ready = false
+            if i < 4u64 { room.inputs[i] = lh.core.Input {} }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- actions
+
+fn do_create(mut st: Store, req: ActionReq, now: u64) -> ActionOut needs { std.sys.Fs } {
+    let name = clean_name(req.name)
+    let diff = if req.difficulty == 0u64 { lh.core.DIFF_RECRUIT } else if req.difficulty == 2u64 { lh.core.DIFF_NIGHTMARE } else { lh.core.DIFF_WARDEN }
+    let code = gen_code(mut st)
+    if code.len() != 4u64 { return err_out(500u16, "could not allocate crew code") }
+    let seed = next_rand(mut st) | 1u64
+    let crew = lh.core.new_save(name, diff, seed)
+    let token = next_token(mut st)
+    let body = crew_resp_json(code, 0u8, token, crew)
+    let _ = save_crew(st.data_dir, code, crew)
+    let slots: Vec<Slot> = []
+    slots.push(Slot { token, connected: true, ready: false, last_seen_ns: now, sent_seq: 0u64 })
+    st.rooms.push(Room { code: code.clone(), crew, slots })
+    out(200u16, body)
+}
+
+fn do_join(mut st: Store, req: ActionReq, now: u64) -> ActionOut needs { std.sys.Fs } {
+    let code = normalize_code(req.code)
+    if !valid_code(code) { return err_out(400u16, "bad crew code") }
+    let found = ensure_room(mut st, code)
+    let .Some(ri) = found else { return err_out(404u16, "no such crew") }
+    refresh_presence(mut st.rooms[ri], now)
+    let name = clean_name(req.name)
+    let n = st.rooms[ri].crew.members.len()
+    let same: i64 = -1
+    for i in 0..n {
+        if st.rooms[ri].crew.members[i].name == name { same = i.to_i64() }
+    }
+    if same >= 0 {
+        let si = same.to_u64()
+        if st.rooms[ri].slots[si].connected && st.rooms[ri].slots[si].token != 0u64 {
+            return err_out(409u16, "name already in use")
+        }
+        let token = next_token(mut st)
+        let seq = st.rooms[ri].event_next_seq
+        st.rooms[ri].slots[si] = Slot { token, connected: true, ready: false, last_seen_ns: now, sent_seq: seq }
+        let _ = save_crew(st.data_dir, code, st.rooms[ri].crew)
+        return out(200u16, crew_resp_json(code, si.to_u8(), token, st.rooms[ri].crew))
+    }
+    let free: i64 = -1
+    for i in 0..n {
+        if free < 0 && st.rooms[ri].slots[i].token == 0u64 { free = i.to_i64() }
+    }
+    if free >= 0 {
+        let si = free.to_u64()
+        let mem = lh.core.Member { name: name.clone(), class_id: lh.core.CLASS_VANGUARD }
+        let (g, me) = lh.core.default_loadout(st.rooms[ri].crew, lh.core.CLASS_VANGUARD)
+        mem.equipped_gun = g
+        mem.equipped_melee = me
+        st.rooms[ri].crew.members[si] = mem
+        let token = next_token(mut st)
+        let seq = st.rooms[ri].event_next_seq
+        st.rooms[ri].slots[si] = Slot { token, connected: true, ready: false, last_seen_ns: now, sent_seq: seq }
+        let _ = save_crew(st.data_dir, code, st.rooms[ri].crew)
+        return out(200u16, crew_resp_json(code, si.to_u8(), token, st.rooms[ri].crew))
+    }
+    if n >= MAX_MEMBERS { return err_out(409u16, "crew full") }
+    let ix = lh.core.add_member(mut st.rooms[ri].crew, name, lh.core.CLASS_VANGUARD)
+    let token = next_token(mut st)
+    st.rooms[ri].slots.push(Slot { token, connected: true, ready: false, last_seen_ns: now, sent_seq: 0u64 })
+    let _ = save_crew(st.data_dir, code, st.rooms[ri].crew)
+    out(200u16, crew_resp_json(code, ix.to_u8(), token, st.rooms[ri].crew))
+}
+
+pub fn lobby_json(room: Room) -> str {
+    let members = "["
+    let n = room.crew.members.len()
+    for i in 0..n {
+        if i > 0u64 { members.push(",") }
+        let mem = room.crew.members[i]
+        let sl = room.slots[i]
+        members.push("{\"name\":${std.json.encode(mem.name)},\"class_id\":${mem.class_id},\"level\":${mem.level},\"ready\":${json_bool(sl.ready)},\"connected\":${json_bool(sl.connected)}}")
+    }
+    members.push("]")
+    "{\"ok\":true,\"code\":\"${room.code}\",\"phase\":\"${phase_str(room.phase)}\",\"night\":${room.crew.campaign_night},\"members\":$members,\"crew\":${lh.core.save_encode(room.crew)}}"
+}
+
+pub fn idle_json(room: Room) -> str {
+    let offers = "["
+    for i in 0..4u64 {
+        if i > 0u64 { offers.push(",") }
+        let o = room.offers[i]
+        if room.has_offers[i] {
+            offers.push("{\"a\":${o.a},\"b\":${o.b},\"c\":${o.c}}")
+        } else {
+            offers.push("{\"a\":255,\"b\":255,\"c\":255}")
+        }
+    }
+    offers.push("]")
+    let dawn = "{\"night\":${room.dawn_night},\"kills\":${room.dawn_kills},\"xp\":${room.dawn_xp},\"scrap\":${room.dawn_scrap},\"unlock\":${room.dawn_unlock},\"cleared\":${json_bool(room.dawn_cleared)},\"time_s\":${room.dawn_time_s}}"
+    let defeat = "{\"reason\":${room.defeat_reason},\"kills\":${room.defeat_kills},\"wave\":${room.defeat_wave},\"night\":${room.defeat_night}}"
+    "{\"phase\":\"${phase_str(room.phase)}\",\"night\":${room.crew.campaign_night},\"offers\":$offers,\"crew\":${lh.core.save_encode(room.crew)},\"dawn\":$dawn,\"defeat\":$defeat}"
+}
+
+fn do_lobby(mut st: Store, req: ActionReq, now: u64) -> ActionOut needs { std.sys.Fs } {
+    let code = normalize_code(req.code)
+    if !valid_code(code) { return err_out(400u16, "bad crew code") }
+    let found = ensure_room(mut st, code)
+    let .Some(ri) = found else { return err_out(404u16, "no such crew") }
+    if !auth_member(st.rooms[ri], req.member, req.token) { return err_out(401u16, "bad token") }
+    touch(mut st.rooms[ri], req.member, now)
+    refresh_presence(mut st.rooms[ri], now)
+    out(200u16, lobby_json(st.rooms[ri]))
+}
+
+fn do_loadout(mut st: Store, req: ActionReq, now: u64) -> ActionOut needs { std.sys.Fs } {
+    let code = normalize_code(req.code)
+    let found = ensure_room(mut st, code)
+    let .Some(ri) = found else { return err_out(404u16, "no such crew") }
+    if !auth_member(st.rooms[ri], req.member, req.token) { return err_out(401u16, "bad token") }
+    touch(mut st.rooms[ri], req.member, now)
+    if st.rooms[ri].phase != PHASE_LOBBY { return err_out(412u16, "loadout is lobby only") }
+    if req.class_id >= lh.core.NUM_CLASSES.to_u64() { return err_out(400u16, "bad class") }
+    let armory_n = st.rooms[ri].crew.armory.len()
+    if req.gun >= armory_n || req.melee >= armory_n { return err_out(400u16, "bad weapon index") }
+    let gd = lh.core.weapon_def(st.rooms[ri].crew.armory[req.gun].base)
+    let md = lh.core.weapon_def(st.rooms[ri].crew.armory[req.melee].base)
+    if gd.kind == lh.core.WKIND_MELEE { return err_out(400u16, "gun slot must be a gun") }
+    if md.kind != lh.core.WKIND_MELEE { return err_out(400u16, "melee slot must be melee") }
+    let m = req.member
+    st.rooms[ri].crew.members[m].class_id = req.class_id.to_u8()
+    st.rooms[ri].crew.members[m].equipped_gun = req.gun.to_u16()
+    st.rooms[ri].crew.members[m].equipped_melee = req.melee.to_u16()
+    let _ = save_crew(st.data_dir, code, st.rooms[ri].crew)
+    out(200u16, crew_only_json(st.rooms[ri].crew))
+}
+
+fn do_ready(mut st: Store, req: ActionReq, now: u64) -> ActionOut needs { std.sys.Fs } {
+    let code = normalize_code(req.code)
+    let found = ensure_room(mut st, code)
+    let .Some(ri) = found else { return err_out(404u16, "no such crew") }
+    if !auth_member(st.rooms[ri], req.member, req.token) { return err_out(401u16, "bad token") }
+    touch(mut st.rooms[ri], req.member, now)
+    if st.rooms[ri].phase != PHASE_LOBBY { return err_out(412u16, "ready is lobby only") }
+    st.rooms[ri].slots[req.member].ready = req.on
+    out(200u16, "{\"ok\":true}")
+}
+
+fn do_start(mut st: Store, req: ActionReq, now: u64) -> ActionOut needs { std.sys.Fs } {
+    let code = normalize_code(req.code)
+    let found = ensure_room(mut st, code)
+    let .Some(ri) = found else { return err_out(404u16, "no such crew") }
+    if !auth_member(st.rooms[ri], req.member, req.token) { return err_out(401u16, "bad token") }
+    touch(mut st.rooms[ri], req.member, now)
+    refresh_presence(mut st.rooms[ri], now)
+    if req.member != 0u64 { return err_out(403u16, "host only") }
+    if st.rooms[ri].phase != PHASE_LOBBY { return err_out(412u16, "already playing") }
+    let connected = 0u32
+    let unready = false
+    for i in 0..st.rooms[ri].slots.len() {
+        if st.rooms[ri].slots[i].connected {
+            connected += 1u32
+            if !st.rooms[ri].slots[i].ready { unready = true }
+        }
+    }
+    if connected == 0u32 { return err_out(412u16, "no crew connected") }
+    if connected > 1u32 && unready { return err_out(412u16, "crew not ready") }
+    let count = st.rooms[ri].crew.members.len()
+    if count == 0u64 || count > 4u64 { return err_out(412u16, "bad crew roster") }
+    let party: [lh.core.PlayerSetup; 4] = [lh.core.PlayerSetup {}, lh.core.PlayerSetup {}, lh.core.PlayerSetup {}, lh.core.PlayerSetup {}]
+    for i in 0..count { party[i] = lh.core.make_setup(st.rooms[ri].crew, i) }
+    let night = st.rooms[ri].crew.campaign_night
+    let map_id = lh.core.map_for_night(night)
+    let modifier = lh.core.modifier_for_night(night)
+    let seed = st.rooms[ri].crew.seed ^ (night.to_u64().wrapping_mul(0x9E3779B97F4A7C15u64))
+    let sim = lh.core.new_night(map_id, night, st.rooms[ri].crew.difficulty, modifier, seed, party, count.to_u8(), st.rooms[ri].crew.scrap_bank)
+    let bases = lh.core.available_bases(st.rooms[ri].crew)
+    lh.core.set_available_bases(mut sim, bases.view_of())
+    st.rooms[ri].crew_before = lh.core.save_encode(st.rooms[ri].crew)
+    st.rooms[ri].sim = sim
+    st.rooms[ri].has_sim = true
+    st.rooms[ri].phase = PHASE_PLAYING
+    st.rooms[ri].last_step_ns = now
+    st.rooms[ri].night_xp = 0u32
+    st.rooms[ri].event_log.clear()
+    st.rooms[ri].event_next_seq = 0u64
+    for i in 0..4u64 {
+        st.rooms[ri].inputs[i] = lh.core.Input {}
+        st.rooms[ri].has_offers[i] = false
+        st.rooms[ri].offers[i] = lh.core.Offers { a: 255u8, b: 255u8, c: 255u8 }
+    }
+    for i in 0..st.rooms[ri].slots.len() {
+        st.rooms[ri].slots[i].ready = false
+        st.rooms[ri].slots[i].sent_seq = 0u64
+    }
+    out(200u16, "{\"ok\":true}")
+}
+
+fn fresh_offers(crew: lh.core.RunSave, ix: u64) -> lh.core.Offers {
+    let level = if ix < crew.members.len() { crew.members[ix].level.to_u64() } else { 1u64 }
+    let seed = crew.seed ^ (crew.campaign_night.to_u64().wrapping_mul(0x9E37u64)) ^ (level.wrapping_mul(7919u64))
+    let rng = lh.core.rng_new(seed)
+    let rr = rng
+    lh.core.draw_offers(crew, ix, mut rr)
+}
+
+fn do_pick_card(mut st: Store, req: ActionReq, now: u64) -> ActionOut needs { std.sys.Fs } {
+    let code = normalize_code(req.code)
+    let found = ensure_room(mut st, code)
+    let .Some(ri) = found else { return err_out(404u16, "no such crew") }
+    if !auth_member(st.rooms[ri], req.member, req.token) { return err_out(401u16, "bad token") }
+    touch(mut st.rooms[ri], req.member, now)
+    if st.rooms[ri].phase != PHASE_DAWN { return err_out(412u16, "no card picks now") }
+    let m = req.member
+    if m >= st.rooms[ri].crew.members.len() { return err_out(400u16, "bad member") }
+    if st.rooms[ri].crew.members[m].pending_picks == 0u8 { return err_out(412u16, "no pending picks") }
+    if !st.rooms[ri].has_offers[m] { return err_out(412u16, "no offers") }
+    if req.choice > 2u64 { return err_out(400u16, "bad choice") }
+    let card = lh.core.offer_at(st.rooms[ri].offers[m], req.choice.to_u8())
+    if card == 255u8 { return err_out(400u16, "empty offer") }
+    if !lh.core.apply_card(mut st.rooms[ri].crew, m, card) { return err_out(400u16, "card not applicable") }
+    if st.rooms[ri].crew.members[m].pending_picks > 0u8 {
+        st.rooms[ri].offers[m] = fresh_offers(st.rooms[ri].crew, m)
+        st.rooms[ri].has_offers[m] = true
+    } else {
+        st.rooms[ri].offers[m] = lh.core.Offers { a: 255u8, b: 255u8, c: 255u8 }
+        st.rooms[ri].has_offers[m] = false
+    }
+    let _ = save_crew(st.data_dir, code, st.rooms[ri].crew)
+    out(200u16, pick_resp_json(st.rooms[ri].offers[m], st.rooms[ri].crew))
+}
+
+fn reset_room_for_lobby(mut room: Room) {
+    room.phase = PHASE_LOBBY
+    room.has_sim = false
+    room.sim = lh.core.Sim {}
+    room.night_xp = 0u32
+    room.event_log.clear()
+    room.event_next_seq = 0u64
+    for i in 0..4u64 {
+        room.inputs[i] = lh.core.Input {}
+        room.has_offers[i] = false
+        room.offers[i] = lh.core.Offers { a: 255u8, b: 255u8, c: 255u8 }
+    }
+    for i in 0..room.slots.len() {
+        room.slots[i].ready = false
+        room.slots[i].sent_seq = 0u64
+    }
+}
+
+fn do_next(mut st: Store, req: ActionReq, now: u64) -> ActionOut needs { std.sys.Fs } {
+    let code = normalize_code(req.code)
+    let found = ensure_room(mut st, code)
+    let .Some(ri) = found else { return err_out(404u16, "no such crew") }
+    if !auth_member(st.rooms[ri], req.member, req.token) { return err_out(401u16, "bad token") }
+    touch(mut st.rooms[ri], req.member, now)
+    if req.member != 0u64 { return err_out(403u16, "host only") }
+    if st.rooms[ri].phase != PHASE_DAWN { return err_out(412u16, "next is dawn only") }
+    for i in 0..st.rooms[ri].crew.members.len() {
+        if st.rooms[ri].crew.members[i].pending_picks > 0u8 {
+            return err_out(412u16, "card picks pending")
+        }
+    }
+    reset_room_for_lobby(mut st.rooms[ri])
+    let _ = save_crew(st.data_dir, code, st.rooms[ri].crew)
+    out(200u16, "{\"ok\":true}")
+}
+
+fn do_retry(mut st: Store, req: ActionReq, now: u64) -> ActionOut needs { std.sys.Fs } {
+    let code = normalize_code(req.code)
+    let found = ensure_room(mut st, code)
+    let .Some(ri) = found else { return err_out(404u16, "no such crew") }
+    if !auth_member(st.rooms[ri], req.member, req.token) { return err_out(401u16, "bad token") }
+    touch(mut st.rooms[ri], req.member, now)
+    if req.member != 0u64 { return err_out(403u16, "host only") }
+    if st.rooms[ri].phase != PHASE_DEFEAT { return err_out(412u16, "retry is defeat only") }
+    if st.rooms[ri].crew_before.len() > 0u64 {
+        let decoded: Option<lh.core.RunSave> = try { Option.Some(lh.core.save_decode(st.rooms[ri].crew_before)?) } catch { _ => Option.None }
+        if decoded is .Some(sv) { st.rooms[ri].crew = sv }
+    }
+    reset_room_for_lobby(mut st.rooms[ri])
+    let _ = save_crew(st.data_dir, code, st.rooms[ri].crew)
+    out(200u16, "{\"ok\":true}")
+}
+
+fn do_leave(mut st: Store, req: ActionReq, now: u64) -> ActionOut needs { std.sys.Fs } {
+    let code = normalize_code(req.code)
+    let found = ensure_room(mut st, code)
+    let .Some(ri) = found else { return err_out(404u16, "no such crew") }
+    if !auth_member(st.rooms[ri], req.member, req.token) { return err_out(401u16, "bad token") }
+    let m = req.member
+    st.rooms[ri].slots[m].token = 0u64
+    st.rooms[ri].slots[m].connected = false
+    st.rooms[ri].slots[m].ready = false
+    st.rooms[ri].slots[m].last_seen_ns = 0u64
+    if m < 4u64 { st.rooms[ri].inputs[m] = lh.core.Input {} }
+    out(200u16, "{\"ok\":true}")
+}
+
+// ---------------------------------------------------------------- sim loop / progression
+
+fn append_event(mut room: Room, ev: lh.core.Event) {
+    room.event_log.push(ev)
+    room.event_next_seq += 1u64
+    if room.event_log.len() > EVENT_LOG_CAP {
+        let n = room.event_log.len()
+        for i in 1..n { room.event_log[i - 1u64] = room.event_log[i] }
+        let popped = room.event_log.pop() ?? lh.core.Event.Dawn
+        let _ = popped
+    }
+}
+
+fn fill_member_events(mut room: Room, member: u64) {
+    let total = room.event_next_seq
+    let logn = room.event_log.len()
+    let base = total - logn
+    let sent = room.slots[member].sent_seq
+    let taken = 0u64
+    let last_seq = sent
+    for k in 0..logn {
+        let seq = base + k
+        if seq >= sent {
+            if taken >= MAX_SNAP_EVENTS { break }
+            room.sim.events.push(room.event_log[k])
+            taken += 1u64
+            last_seq = seq + 1u64
+        }
+    }
+    if taken > 0u64 {
+        room.slots[member].sent_seq = last_seq
+    } else if sent < base {
+        room.slots[member].sent_seq = base
+    }
+}
+
+fn finish_dawn(mut room: Room, data_dir: str) needs { std.sys.Fs } {
+    let night = room.sim.night
+    let xp_total = room.night_xp + 15u32 + 5u32 * night.to_u32()
+    room.dawn_night = night
+    room.dawn_kills = room.sim.kills
+    room.dawn_time_s = room.sim.tick / 30u32
+    room.dawn_scrap = room.sim.scrap_earned
+    room.dawn_xp = xp_total
+    room.dawn_unlock = 255u8
+    room.dawn_cleared = false
+    room.crew.scrap_bank = room.sim.scrap
+    room.crew.stats.kills += room.sim.kills
+    room.crew.stats.nights_cleared += 1u32
+    room.crew.stats.scrap_earned += room.sim.scrap_earned
+    let n = room.crew.members.len()
+    for i in 0..n {
+        let _ = lh.core.apply_xp(mut room.crew, i, xp_total)
+    }
+    if night <= 12u8 {
+        if night == room.crew.campaign_night {
+            if lh.core.unlock_for_clear(mut room.crew, night) is .Some(base) {
+                room.dawn_unlock = base
+            }
+            if night + 1u8 > room.crew.campaign_night { room.crew.campaign_night = night + 1u8 }
+            if room.crew.campaign_night > room.crew.best_night_reached { room.crew.best_night_reached = room.crew.campaign_night }
+            if night == 12u8 {
+                room.crew.endless_unlocked = true
+                room.dawn_cleared = true
+            }
+        }
+    } else {
+        let score = night.to_u32() * 100u32 + room.crew.stats.kills
+        if score > room.crew.endless_best { room.crew.endless_best = score }
+        if night > room.crew.best_night_reached { room.crew.best_night_reached = night }
+    }
+    for i in 0..4u64 {
+        room.has_offers[i] = false
+        room.offers[i] = lh.core.Offers { a: 255u8, b: 255u8, c: 255u8 }
+    }
+    for i in 0..n {
+        if room.crew.members[i].pending_picks > 0u8 {
+            room.offers[i] = fresh_offers(room.crew, i)
+            room.has_offers[i] = true
+        }
+    }
+    room.phase = PHASE_DAWN
+    room.has_sim = false
+    room.sim = lh.core.Sim {}
+    room.event_log.clear()
+    room.event_next_seq = 0u64
+    for i in 0..room.slots.len() {
+        room.slots[i].ready = false
+        room.slots[i].sent_seq = 0u64
+    }
+    let _ = save_crew(data_dir, room.code, room.crew)
+}
+
+fn finish_defeat(mut room: Room) {
+    room.defeat_reason = room.sim.defeat_reason
+    room.defeat_kills = room.sim.kills
+    let w = room.sim.wave.wave + 1u8
+    room.defeat_wave = if w > lh.core.WAVE_COUNT { lh.core.WAVE_COUNT } else { w }
+    room.defeat_night = room.sim.night
+    if room.crew_before.len() > 0u64 {
+        let decoded: Option<lh.core.RunSave> = try { Option.Some(lh.core.save_decode(room.crew_before)?) } catch { _ => Option.None }
+        if decoded is .Some(sv) { room.crew = sv }
+    }
+    room.phase = PHASE_DEFEAT
+    room.has_sim = false
+    room.sim = lh.core.Sim {}
+    room.night_xp = 0u32
+    room.event_log.clear()
+    room.event_next_seq = 0u64
+    for i in 0..4u64 {
+        room.has_offers[i] = false
+        room.offers[i] = lh.core.Offers { a: 255u8, b: 255u8, c: 255u8 }
+    }
+    for i in 0..room.slots.len() {
+        room.slots[i].ready = false
+        room.slots[i].sent_seq = 0u64
+    }
+}
+
+/// Handles one binary sync request and returns the complete framed response bytes
+/// (8-byte header + payload). Never traps on bad input.
+pub fn handle_sync(mut st: Store, bytes: [u8], now_ns: u64) -> Vec<u8> needs { std.sys.Fs } {
+    if bytes.len() != SYNC_REQ_LEN { return json_frame(0u32, err_body("bad sync length")) }
+    let parsed = decode_sync_request(bytes)
+    let .Some(si) = parsed else { return json_frame(0u32, err_body("bad sync request")) }
+    let code = si.code.clone()
+    if !valid_code(code) { return json_frame(0u32, err_body("bad crew code")) }
+    let found = ensure_room(mut st, code)
+    let .Some(ri) = found else { return json_frame(0u32, err_body("no such crew")) }
+    if !auth_member(st.rooms[ri], si.member.to_u64(), si.token) {
+        return json_frame(0u32, err_body("bad token"))
+    }
+    let m = si.member.to_u64()
+    touch(mut st.rooms[ri], m, now_ns)
+    refresh_presence(mut st.rooms[ri], now_ns)
+    let dd = st.data_dir.clone()
+    if st.rooms[ri].phase != PHASE_PLAYING || !st.rooms[ri].has_sim {
+        return json_frame(0u32, idle_json(st.rooms[ri]))
+    }
+    // store this member's input (edges last one tick; cleared after each step)
+    st.rooms[ri].inputs[m] = sync_to_input(si)
+    if now_ns > st.rooms[ri].last_step_ns + 8u64 * STEP_NS {
+        st.rooms[ri].last_step_ns = now_ns - STEP_NS
+    }
+    let steps = 0u32
+    while now_ns >= st.rooms[ri].last_step_ns + STEP_NS && steps < 4u32 {
+        let arr: [lh.core.Input; 4] = [lh.core.Input {}, lh.core.Input {}, lh.core.Input {}, lh.core.Input {}]
+        let slots_n = st.rooms[ri].slots.len()
+        let pc = st.rooms[ri].sim.player_count.to_u64()
+        for i in 0..4u64 {
+            if i < slots_n && i < pc && st.rooms[ri].slots[i].connected {
+                arr[i] = st.rooms[ri].inputs[i]
+            }
+        }
+        lh.core.step(mut st.rooms[ri].sim, arr)
+        for i in 0..4u64 { clear_input_edges(mut st.rooms[ri].inputs[i]) }
+        let evn = st.rooms[ri].sim.events.len()
+        for k in 0..evn {
+            let ev = st.rooms[ri].sim.events[k]
+            match ev {
+                .ZombieDied { xp, .. } => { st.rooms[ri].night_xp += xp.to_u32() }
+                .WeaponDropped { weapon, tier, affix_a, affix_b } => {
+                    let _ = lh.core.armory_add(mut st.rooms[ri].crew, lh.core.WeaponInst { base: weapon, tier, affix_a, affix_b })
+                }
+                _ => {}
+            }
+            append_event(mut st.rooms[ri], ev)
+        }
+        st.rooms[ri].sim.events.clear()
+        st.rooms[ri].last_step_ns += STEP_NS
+        steps += 1u32
+        if st.rooms[ri].sim.outcome != lh.core.OUTCOME_RUNNING { break }
+    }
+    let outcome = st.rooms[ri].sim.outcome
+    if outcome == lh.core.OUTCOME_DAWN {
+        finish_dawn(mut st.rooms[ri], dd)
+        return json_frame(0u32, idle_json(st.rooms[ri]))
+    }
+    if outcome == lh.core.OUTCOME_DEFEAT_HEARTH || outcome == lh.core.OUTCOME_DEFEAT_CREW {
+        finish_defeat(mut st.rooms[ri])
+        return json_frame(0u32, idle_json(st.rooms[ri]))
+    }
+    fill_member_events(mut st.rooms[ri], m)
+    let tick = st.rooms[ri].sim.tick
+    let snap = lh.core.encode_snapshot(st.rooms[ri].sim)
+    st.rooms[ri].sim.events.clear()
+    sync_frame(RESP_KIND_SNAPSHOT, tick, snap.view_of())
+}

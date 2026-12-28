@@ -1,0 +1,43 @@
+namespace lh.server
+
+// Static file serving helpers: safe relative path validation, MIME types and reads.
+
+/// True only for a plain relative path of ASCII letters, digits, `.`, `_`, `-` and `/`
+/// with no `..`, no empty segments, no leading or trailing slash and no `%` escapes.
+pub fn safe_rel_path(rel: str) -> bool {
+    let n = rel.len()
+    if n == 0u64 || n > 256u64 { return false }
+    if rel.byte(0u64) == '/' { return false }
+    let prev_slash = true
+    for i in 0..n {
+        let b = rel.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-' || b == '/'
+        if !ok { return false }
+        if b == '.' && i + 1u64 < n && rel.byte(i + 1u64) == '.' { return false }
+        if b == '/' && prev_slash { return false }
+        prev_slash = b == '/'
+    }
+    if prev_slash { return false }
+    true
+}
+
+pub fn mime_for(path: str) -> str {
+    if path.ends_with(".html") { return "text/html; charset=utf-8" }
+    if path.ends_with(".js") || path.ends_with(".mjs") { return "text/javascript; charset=utf-8" }
+    if path.ends_with(".wasm") { return "application/wasm" }
+    if path.ends_with(".wav") { return "audio/wav" }
+    if path.ends_with(".png") { return "image/png" }
+    if path.ends_with(".css") { return "text/css; charset=utf-8" }
+    if path.ends_with(".json") { return "application/json" }
+    if path.ends_with(".svg") { return "image/svg+xml" }
+    if path.ends_with(".ico") { return "image/x-icon" }
+    if path.ends_with(".txt") || path.ends_with(".md") { return "text/plain; charset=utf-8" }
+    "application/octet-stream"
+}
+
+pub fn read_under(root: str, rel: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if !safe_rel_path(rel) { return Option.None }
+    let path = "$root/$rel"
+    let data: Vec<u8> = try { std.sys.Fs.read(path)? } catch { _ => return Option.None }
+    Option.Some(data)
+}

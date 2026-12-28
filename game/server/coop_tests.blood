@@ -1,0 +1,606 @@
+namespace lh.server
+
+// Server unit tests: crew actions, sync wire decode, lazy sim stepping, dawn progression,
+// card picks, defeat rollback, static path safety and the http.App layer over loopback.
+
+fn test_store(dir: str) -> Store {
+    Store {
+        data_dir: dir.clone(),
+        web_dir: "$dir/web",
+        asset_dir: "$dir/assets",
+        rng: lh.core.Rng { s: 0x1234_5678u64 },
+    }
+}
+
+fn do_act(mut st: Store, json: str, now: u64) -> ActionOut needs { std.sys.Fs } {
+    let b = std.bytes.of_str(json)
+    handle_action(mut st, b.view_of(), now)
+}
+
+fn field_u64(body: str, key: str) -> u64 {
+    let b = std.bytes.of_str(body)
+    let c = std.json.Cursor.new(b.view_of())
+    try { c.u64_or(key, 0u64)? } catch { _ => 0u64 }
+}
+
+fn field_str(body: str, key: str) -> str {
+    let b = std.bytes.of_str(body)
+    let c = std.json.Cursor.new(b.view_of())
+    try { c.str_or(key, "")? } catch { _ => "" }
+}
+
+fn field_bool(body: str, key: str) -> bool {
+    let b = std.bytes.of_str(body)
+    let c = std.json.Cursor.new(b.view_of())
+    try { c.bool_or(key, false)? } catch { _ => false }
+}
+
+fn token_of(body: str) -> u64 {
+    parse_hex_u64(field_str(body, "token")) ?? 0u64
+}
+
+fn member_of(body: str) -> u8 {
+    field_u64(body, "member").to_u8()
+}
+
+fn code_of(body: str) -> str {
+    field_str(body, "code")
+}
+
+fn sync_req(code: str, member: u8, token: u64) -> SyncInput {
+    SyncInput { code: code.clone(), member, token, flags: 0u8, ready: false, build_choice: 0u8, build_pad: 255u8, aim_x: 28.0, aim_z: 24.0, fire_target: 0u32, last_tick: 0u32 }
+}
+
+fn do_sync(mut st: Store, si: SyncInput, now: u64) -> Vec<u8> needs { std.sys.Fs } {
+    let b = encode_sync_request(si)
+    handle_sync(mut st, b.view_of(), now)
+}
+
+fn frame_kind(frame: [u8]) -> u8 { frame[3u64] }
+
+fn frame_tick(frame: [u8]) -> u32 { read_u32_le(frame, 4u64) }
+
+fn frame_json(frame: [u8]) -> str {
+    let n = frame.len()
+    if n <= 8u64 { return "" }
+    try { std.text.from_utf8_slice(frame[8u64..n])? } catch { _ => "" }
+}
+
+fn snapshot_bytes(frame: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 8u64..frame.len() { out.push_byte(frame[i]) }
+    out
+}
+
+fn set_ready_both(mut st: Store, code: str, ta: u64, tb: u64, now: u64) needs { std.sys.Fs } {
+    let ra = do_act(mut st, "{\"action\":\"ready\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\",\"on\":true}", now)
+    assert ra.status == 200u16
+    let rb = do_act(mut st, "{\"action\":\"ready\",\"code\":\"$code\",\"member\":1,\"token\":\"${hex_u64(tb)}\",\"on\":true}", now)
+    assert rb.status == 200u16
+}
+
+test "crew create join loadout ready start flow" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("lh-crew-")?
+        defer td.close_quiet()
+        let dir = td.path().clone()
+        let st = test_store(dir)
+        let t = 1_000_000_000_000u64
+        let cr = do_act(mut st, "{\"action\":\"create\",\"name\":\"Warden\",\"difficulty\":1}", t)
+        assert cr.status == 200u16
+        let code = code_of(cr.body)
+        assert valid_code(code)
+        assert member_of(cr.body) == 0u8
+        let ta = token_of(cr.body)
+        assert ta != 0u64
+        assert crew_file_exists(dir, code)
+        assert load_crew(dir, code) is .Some(_)
+
+        // join takes slot 1, duplicate connected name is refused
+        let jn = do_act(mut st, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"Tess\"}", t)
+        assert jn.status == 200u16
+        assert member_of(jn.body) == 1u8
+        let tb = token_of(jn.body)
+        assert tb != ta
+        let dup = do_act(mut st, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"Tess\"}", t)
+        assert dup.status == 409u16
+        assert field_str(dup.body, "error").len() > 0u64
+
+        // third member fills slot 2; bad code and unknown code are refused
+        let j3 = do_act(mut st, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"Rook\"}", t)
+        assert j3.status == 200u16 && member_of(j3.body) == 2u8
+        let tc = token_of(j3.body)
+        assert do_act(mut st, "{\"action\":\"join\",\"code\":\"..\",\"name\":\"X\"}", t).status == 400u16
+        assert do_act(mut st, "{\"action\":\"join\",\"code\":\"ZZZZ\",\"name\":\"X\"}", t).status == 404u16
+
+        // lobby lists three members, all connected
+        let lb = do_act(mut st, "{\"action\":\"lobby\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\"}", t)
+        assert lb.status == 200u16
+        assert field_str(lb.body, "phase") == "lobby"
+        assert field_u64(lb.body, "night") == 1u64
+        assert st.rooms[0].slots.len() == 3u64
+        assert st.rooms[0].slots[1].connected
+        // bad token is refused
+        assert do_act(mut st, "{\"action\":\"lobby\",\"code\":\"$code\",\"member\":0,\"token\":\"deadbeef\"}", t).status == 401u16
+
+        // loadout: Tess -> Ranger with the rifle (index 5) and crowbar (3)
+        let lo = do_act(mut st, "{\"action\":\"loadout\",\"code\":\"$code\",\"member\":1,\"token\":\"${hex_u64(tb)}\",\"class_id\":1,\"gun\":5,\"melee\":3}", t)
+        assert lo.status == 200u16
+        assert st.rooms[0].crew.members[1].class_id == 1u8
+        assert st.rooms[0].crew.members[1].equipped_gun == 5u16
+        // melee index in the gun slot is rejected
+        let badlo = do_act(mut st, "{\"action\":\"loadout\",\"code\":\"$code\",\"member\":1,\"token\":\"${hex_u64(tb)}\",\"class_id\":1,\"gun\":3,\"melee\":3}", t)
+        assert badlo.status == 400u16
+
+        // start: host only, and refused while a connected member is unready
+        let r1 = do_act(mut st, "{\"action\":\"ready\",\"code\":\"$code\",\"member\":1,\"token\":\"${hex_u64(tb)}\",\"on\":true}", t)
+        assert r1.status == 200u16
+        assert do_act(mut st, "{\"action\":\"ready\",\"code\":\"$code\",\"member\":2,\"token\":\"${hex_u64(tc)}\",\"on\":true}", t).status == 200u16
+        assert do_act(mut st, "{\"action\":\"start\",\"code\":\"$code\",\"member\":1,\"token\":\"${hex_u64(tb)}\"}", t).status == 403u16
+        assert do_act(mut st, "{\"action\":\"start\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\"}", t).status == 412u16
+        assert do_act(mut st, "{\"action\":\"ready\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\",\"on\":true}", t).status == 200u16
+        let go = do_act(mut st, "{\"action\":\"start\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\"}", t)
+        assert go.status == 200u16
+        assert st.rooms[0].phase == PHASE_PLAYING
+        assert st.rooms[0].sim.player_count == 3u8
+        assert st.rooms[0].sim.players[1].class_id == 1u8
+        assert st.rooms[0].sim.night == 1u8
+        assert st.rooms[0].crew_before.len() > 0u64
+        // lobby reflects playing; a second start is refused
+        let lb2 = do_act(mut st, "{\"action\":\"lobby\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\"}", t)
+        assert field_str(lb2.body, "phase") == "playing"
+        assert do_act(mut st, "{\"action\":\"start\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\"}", t).status == 412u16
+    }
+}
+
+test "sync request decodes and rejects malformed frames" {
+    let si = SyncInput {
+        code: "ABCD", member: 2u8, token: 0x0123_4567_89AB_CDEFu64,
+        flags: FLAG_WALK | FLAG_FIRE | FLAG_ABILITY | FLAG_INTERACT_PRESSED | FLAG_INTERACT_HELD | FLAG_DODGE | FLAG_MEDKIT | FLAG_SWAP,
+        ready: true, build_choice: 3u8, build_pad: 7u8, aim_x: 28.5, aim_z: 24.25, fire_target: 42u32, last_tick: 99u32,
+    }
+    let bytes = encode_sync_request(si)
+    assert bytes.len() == 36u64
+    assert bytes[0u64] == 0x48u8 && bytes[1u64] == 0x4Cu8
+    let back = decode_sync_request(bytes.view_of()) ?? SyncInput {}
+    assert back.code == "ABCD"
+    assert back.member == 2u8
+    assert back.token == 0x0123_4567_89AB_CDEFu64
+    assert back.flags == si.flags
+    assert back.ready
+    assert back.build_choice == 3u8 && back.build_pad == 7u8
+    assert std.f32.abs(back.aim_x - 28.5) < 0.0001
+    assert std.f32.abs(back.aim_z - 24.25) < 0.0001
+    assert back.fire_target == 42u32 && back.last_tick == 99u32
+
+    // input mapping and edge clearing
+    let inp = sync_to_input(back)
+    assert inp.walk && inp.fire && inp.ability && inp.interact_pressed && inp.interact_held && inp.dodge && inp.medkit && inp.swap && inp.ready
+    assert inp.build_choice == 3u8 && inp.build_pad == 7u8
+    clear_input_edges(mut inp)
+    assert inp.walk && inp.fire && inp.interact_held
+    assert !inp.ability && !inp.interact_pressed && !inp.dodge && !inp.medkit && !inp.swap && !inp.ready
+    assert inp.build_choice == 0u8 && inp.build_pad == 255u8
+
+    // bad magic / version / length
+    let bad1 = encode_sync_request(si)
+    bad1[0u64] = 0u8
+    assert decode_sync_request(bad1.view_of()) is .None
+    let bad2 = encode_sync_request(si)
+    bad2[2u64] = 2u8
+    assert decode_sync_request(bad2.view_of()) is .None
+    let short: Vec<u8> = []
+    for i in 0..35u64 { short.push_byte(bytes[i]) }
+    assert decode_sync_request(short.view_of()) is .None
+    assert decode_sync_request([]) is .None
+    let long = encode_sync_request(si)
+    long.push_byte(0u8)
+    assert decode_sync_request(long.view_of()) is .None
+
+    // hex token round trip
+    assert hex_u64(0x0123_4567_89AB_CDEFu64) == "0123456789abcdef"
+    assert parse_hex_u64("0123456789abcdef") is .Some(v) && v == 0x0123_4567_89AB_CDEFu64
+    assert parse_hex_u64("xyz") is .None
+    assert parse_hex_u64("") is .None
+}
+
+test "sync steps lazily and returns snapshots" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("lh-sync-")?
+        defer td.close_quiet()
+        let st = test_store(td.path().clone())
+        let t0 = 1_000_000_000_000u64
+        let cr = do_act(mut st, "{\"action\":\"create\",\"name\":\"Warden\",\"difficulty\":1}", t0)
+        let code = code_of(cr.body)
+        let ta = token_of(cr.body)
+        let jn = do_act(mut st, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"Tess\"}", t0)
+        let tb = token_of(jn.body)
+        set_ready_both(mut st, code, ta, tb, t0)
+        assert do_act(mut st, "{\"action\":\"start\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\"}", t0).status == 200u16
+
+        // 1) immediate sync: no time elapsed -> no step, snapshot at tick 0
+        let f0 = do_sync(mut st, sync_req(code, 0u8, ta), t0)
+        assert frame_kind(f0) == RESP_KIND_SNAPSHOT
+        assert frame_tick(f0) == 0u32
+        let snap0 = snapshot_bytes(f0)
+        let sim0 = lh.core.decode_snapshot(snap0.view_of()) ?? lh.core.Sim {}
+        assert sim0.tick == 0u32 && sim0.player_count == 2u8
+
+        // 2) 100 ms later: 3 steps (33.3 ms each) land in one call
+        let f1 = do_sync(mut st, sync_req(code, 0u8, ta), t0 + 100_000_000u64)
+        assert frame_kind(f1) == RESP_KIND_SNAPSHOT
+        assert frame_tick(f1) == 3u32
+        let sim1 = lh.core.decode_snapshot(snapshot_bytes(f1).view_of()) ?? lh.core.Sim {}
+        assert sim1.tick == 3u32
+        assert st.rooms[0].sim.tick == 3u32
+
+        // 3) one more step window -> tick 4
+        let f2 = do_sync(mut st, sync_req(code, 0u8, ta), t0 + 133_333_334u64)
+        assert frame_tick(f2) == 4u32
+
+        // 4) member 1 never synced: after >5 s they become disconnected, their input is neutral
+        let f3 = do_sync(mut st, sync_req(code, 0u8, ta), t0 + 7_000_000_000u64)
+        assert frame_kind(f3) == RESP_KIND_SNAPSHOT
+        assert !st.rooms[0].slots[1].connected
+        assert st.rooms[0].slots[0].connected
+
+        // 5) errors never trap: short body, bad token, unknown crew
+        let bad = handle_sync(mut st, [1u8, 2u8, 3u8], t0)
+        assert frame_kind(bad) == RESP_KIND_JSON
+        assert field_str(frame_json(bad), "error").len() > 0u64
+        let badtok = do_sync(mut st, sync_req(code, 0u8, ta ^ 1u64), t0)
+        assert frame_kind(badtok) == RESP_KIND_JSON
+        assert field_str(frame_json(badtok), "error").len() > 0u64
+        let badcrew = do_sync(mut st, sync_req("ZZZZ", 0u8, ta), t0)
+        assert frame_kind(badcrew) == RESP_KIND_JSON
+        assert field_str(frame_json(badcrew), "error").len() > 0u64
+    }
+}
+
+test "dawn banks rewards xp unlocks advances campaign and offers card picks" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("lh-dawn-")?
+        defer td.close_quiet()
+        let dir = td.path().clone()
+        let st = test_store(dir.clone())
+        let t0 = 1_000_000_000_000u64
+        let cr = do_act(mut st, "{\"action\":\"create\",\"name\":\"Warden\",\"difficulty\":1}", t0)
+        let code = code_of(cr.body)
+        let ta = token_of(cr.body)
+        let jn = do_act(mut st, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"Tess\"}", t0)
+        let tb = token_of(jn.body)
+        // jump the crew to night 3 so the clear unlocks the Flamer (UNLOCK_FLAMER_NIGHT)
+        st.rooms[0].crew.campaign_night = 3u8
+        set_ready_both(mut st, code, ta, tb, t0)
+        assert do_act(mut st, "{\"action\":\"start\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\"}", t0).status == 200u16
+        assert st.rooms[0].sim.night == 3u8
+        assert st.rooms[0].sim.player_count == 2u8
+
+        // script the sim's final state instead of playing a whole night
+        st.rooms[0].night_xp = 42u32
+        st.rooms[0].sim.kills = 12u32
+        st.rooms[0].sim.scrap = 180u32
+        st.rooms[0].sim.scrap_earned = 55u32
+        st.rooms[0].sim.tick = 900u32
+        st.rooms[0].sim.outcome = lh.core.OUTCOME_DAWN
+
+        let f = do_sync(mut st, sync_req(code, 0u8, ta), t0 + 100_000_000u64)
+        assert frame_kind(f) == RESP_KIND_JSON
+        let js = frame_json(f)
+        assert field_str(js, "phase") == "dawn"
+        assert st.rooms[0].phase == PHASE_DAWN
+        let crew = st.rooms[0].crew
+        assert crew.scrap_bank == 180u32
+        assert crew.campaign_night == 4u8
+        assert crew.best_night_reached == 4u8
+        assert crew.stats.kills == 12u32
+        assert crew.stats.nights_cleared == 1u32
+        assert crew.stats.scrap_earned == 55u32
+        assert st.rooms[0].dawn_unlock == lh.core.W_FLAMER
+        assert lh.core.armory_has_base(crew, lh.core.W_FLAMER)
+        assert st.rooms[0].dawn_kills == 12u32
+        assert st.rooms[0].dawn_xp == 42u32 + 15u32 + 5u32 * 3u32
+        assert st.rooms[0].dawn_scrap == 55u32
+        assert st.rooms[0].dawn_night == 3u8
+        // both members got the same xp: 72 -> level 2 with one pending pick
+        assert crew.members[0].level == crew.members[1].level
+        assert crew.members[0].pending_picks == crew.members[1].pending_picks
+        assert crew.members[0].level >= 2u8 && crew.members[0].pending_picks >= 1u8
+        assert st.rooms[0].has_offers[0] && st.rooms[0].offers[0].a != 255u8
+        assert st.rooms[0].has_offers[1] && st.rooms[0].offers[1].b != 255u8
+        // persisted to disk
+        let on_disk = load_crew(dir, code) ?? lh.core.RunSave {}
+        assert on_disk.campaign_night == 4u8 && on_disk.scrap_bank == 180u32
+
+        // card picks: host picks until clean, but next is blocked while Tess still has picks
+        let guard = 0u32
+        while st.rooms[0].crew.members[0].pending_picks > 0u8 && guard < 10u32 {
+            let pr = do_act(mut st, "{\"action\":\"pick_card\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\",\"choice\":0}", t0)
+            assert pr.status == 200u16
+            guard += 1u32
+        }
+        assert st.rooms[0].crew.members[0].pending_picks == 0u8
+        assert !st.rooms[0].has_offers[0]
+        assert st.rooms[0].offers[0].a == 255u8
+        // bad choice / bad phase validation
+        assert do_act(mut st, "{\"action\":\"pick_card\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\",\"choice\":3}", t0).status == 412u16
+        // next before Tess picks -> 412
+        assert do_act(mut st, "{\"action\":\"next\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\"}", t0).status == 412u16
+        let guard2 = 0u32
+        while st.rooms[0].crew.members[1].pending_picks > 0u8 && guard2 < 10u32 {
+            let pr = do_act(mut st, "{\"action\":\"pick_card\",\"code\":\"$code\",\"member\":1,\"token\":\"${hex_u64(tb)}\",\"choice\":0}", t0)
+            assert pr.status == 200u16
+            guard2 += 1u32
+        }
+        assert st.rooms[0].crew.members[1].pending_picks == 0u8
+        // persisted: cards saved on disk
+        let saved_cards = load_crew(dir, code) ?? lh.core.RunSave {}
+        assert saved_cards.members[0].cards.len() >= 1u64 && saved_cards.members[1].cards.len() >= 1u64
+        // non-host cannot advance; host can, back to lobby with ready cleared
+        assert do_act(mut st, "{\"action\":\"next\",\"code\":\"$code\",\"member\":1,\"token\":\"${hex_u64(tb)}\"}", t0).status == 403u16
+        let nx = do_act(mut st, "{\"action\":\"next\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\"}", t0)
+        assert nx.status == 200u16
+        assert st.rooms[0].phase == PHASE_LOBBY
+        assert !st.rooms[0].has_sim
+        for i in 0..2u64 { assert !st.rooms[0].slots[i].ready }
+        // next is dawn-only now
+        assert do_act(mut st, "{\"action\":\"next\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\"}", t0).status == 412u16
+    }
+}
+
+test "defeat rolls crew back and retry returns to lobby" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("lh-defeat-")?
+        defer td.close_quiet()
+        let st = test_store(td.path().clone())
+        let t0 = 1_000_000_000_000u64
+        let cr = do_act(mut st, "{\"action\":\"create\",\"name\":\"Warden\",\"difficulty\":1}", t0)
+        let code = code_of(cr.body)
+        let ta = token_of(cr.body)
+        let jn = do_act(mut st, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"Tess\"}", t0)
+        let tb = token_of(jn.body)
+        set_ready_both(mut st, code, ta, tb, t0)
+        assert do_act(mut st, "{\"action\":\"start\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\"}", t0).status == 200u16
+        let armory_before = st.rooms[0].crew.armory.len()
+
+        // dirty in-memory crew (a weapon dropped) and end the night in defeat
+        let _ = lh.core.armory_add(mut st.rooms[0].crew, lh.core.WeaponInst { base: lh.core.W_RIFLE })
+        st.rooms[0].crew.scrap_bank = 777u32
+        st.rooms[0].sim.kills = 7u32
+        st.rooms[0].sim.wave.wave = 1u8
+        st.rooms[0].sim.tick = 600u32
+        st.rooms[0].sim.defeat_reason = lh.core.DEFEAT_HEARTH
+        st.rooms[0].sim.outcome = lh.core.OUTCOME_DEFEAT_HEARTH
+
+        let f = do_sync(mut st, sync_req(code, 0u8, ta), t0 + 100_000_000u64)
+        assert frame_kind(f) == RESP_KIND_JSON
+        assert field_str(frame_json(f), "phase") == "defeat"
+        assert st.rooms[0].phase == PHASE_DEFEAT
+        let crew = st.rooms[0].crew
+        assert crew.scrap_bank == 80u32
+        assert crew.campaign_night == 1u8
+        assert crew.armory.len() == armory_before
+        assert crew.stats.kills == 0u32
+        assert st.rooms[0].defeat_kills == 7u32
+        assert st.rooms[0].defeat_wave == 2u8
+        assert st.rooms[0].defeat_reason == lh.core.DEFEAT_HEARTH
+        // disk still holds the pre-night crew (defeat persists nothing)
+        let on_disk = load_crew(td.path().clone(), code) ?? lh.core.RunSave {}
+        assert on_disk.scrap_bank == 80u32 && on_disk.armory.len() == armory_before
+
+        // retry: host only; refused during playing/lobby
+        assert do_act(mut st, "{\"action\":\"retry\",\"code\":\"$code\",\"member\":1,\"token\":\"${hex_u64(tb)}\"}", t0).status == 403u16
+        let rt = do_act(mut st, "{\"action\":\"retry\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\"}", t0)
+        assert rt.status == 200u16
+        assert st.rooms[0].phase == PHASE_LOBBY
+        assert !st.rooms[0].has_sim
+        assert !st.rooms[0].slots[0].ready && !st.rooms[0].slots[1].ready
+        assert do_act(mut st, "{\"action\":\"retry\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\"}", t0).status == 412u16
+        // Tess is still connected and unready, so a solo host cannot start yet
+        assert do_act(mut st, "{\"action\":\"ready\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\",\"on\":true}", t0).status == 200u16
+        assert do_act(mut st, "{\"action\":\"start\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\"}", t0).status == 412u16
+        // once both are ready the host can retry the same night
+        assert do_act(mut st, "{\"action\":\"ready\",\"code\":\"$code\",\"member\":1,\"token\":\"${hex_u64(tb)}\",\"on\":true}", t0).status == 200u16
+        assert do_act(mut st, "{\"action\":\"start\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\"}", t0).status == 200u16
+        assert st.rooms[0].sim.night == 1u8
+    }
+}
+
+test "leave frees a slot and join reclaims disconnected names" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("lh-leave-")?
+        defer td.close_quiet()
+        let st = test_store(td.path().clone())
+        let t0 = 1_000_000_000_000u64
+        let cr = do_act(mut st, "{\"action\":\"create\",\"name\":\"Warden\",\"difficulty\":1}", t0)
+        let code = code_of(cr.body)
+        let ta = token_of(cr.body)
+        let jn = do_act(mut st, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"Tess\"}", t0)
+        let tb = token_of(jn.body)
+        // leave Tess -> token freed
+        let lv = do_act(mut st, "{\"action\":\"leave\",\"code\":\"$code\",\"member\":1,\"token\":\"${hex_u64(tb)}\"}", t0)
+        assert lv.status == 200u16
+        assert st.rooms[0].slots[1].token == 0u64
+        assert !st.rooms[0].slots[1].connected
+        // a new member takes the freed slot 1 with a fresh class default loadout
+        let jn2 = do_act(mut st, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"Rook\"}", t0)
+        assert jn2.status == 200u16 && member_of(jn2.body) == 1u8
+        assert st.rooms[0].crew.members[1].name == "Rook"
+        assert st.rooms[0].slots.len() == 2u64
+        // a member idle > 5 s can be reclaimed by the same name and gets a fresh token
+        let t1 = t0 + 6_000_000_000u64
+        let lb = do_act(mut st, "{\"action\":\"lobby\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\"}", t1)
+        assert lb.status == 200u16
+        assert !st.rooms[0].slots[1].connected
+        let tc = token_of(jn2.body)
+        let rec = do_act(mut st, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"Rook\"}", t1)
+        assert rec.status == 200u16 && member_of(rec.body) == 1u8
+        assert token_of(rec.body) != tc
+        assert st.rooms[0].slots[1].connected
+        // a lone connected host may start without toggling ready (solo-test allow)
+        assert do_act(mut st, "{\"action\":\"leave\",\"code\":\"$code\",\"member\":1,\"token\":\"${hex_u64(token_of(rec.body))}\"}", t1).status == 200u16
+        assert do_act(mut st, "{\"action\":\"start\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\"}", t1).status == 200u16
+        assert st.rooms[0].phase == PHASE_PLAYING
+        // reset to lobby via a scripted dawn for the capacity check
+        st.rooms[0].sim.outcome = lh.core.OUTCOME_DAWN
+        let _ = do_sync(mut st, sync_req(code, 0u8, ta), t1 + 100_000_000u64)
+        assert st.rooms[0].phase == PHASE_DAWN
+        assert do_act(mut st, "{\"action\":\"next\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\"}", t1 + 200_000_000u64).status == 200u16
+        // four members max: fill 2 and 3, fifth is refused
+        assert do_act(mut st, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"M3\"}", t1 + 200_000_000u64).status == 200u16
+        assert do_act(mut st, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"M4\"}", t1 + 200_000_000u64).status == 200u16
+        assert do_act(mut st, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"M5\"}", t1 + 200_000_000u64).status == 200u16
+        assert st.rooms[0].crew.members.len() == 4u64
+        assert do_act(mut st, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"M6\"}", t1 + 200_000_000u64).status == 409u16
+    }
+}
+
+test "static path validation rejects traversal and maps mime types" {
+    assert safe_rel_path("index.html")
+    assert safe_rel_path("vendor/blood-ui/host.js")
+    assert safe_rel_path("audio/mus_day.wav")
+    assert !safe_rel_path("")
+    assert !safe_rel_path("/etc/passwd")
+    assert !safe_rel_path("../secret.txt")
+    assert !safe_rel_path("a/../../b")
+    assert !safe_rel_path("a//b")
+    assert !safe_rel_path("a/")
+    assert !safe_rel_path("%2e%2e/x")
+    assert !safe_rel_path("a\\b")
+    assert !safe_rel_path("a..b")
+    assert !safe_rel_path("a/b?x=1")
+    assert mime_for("index.html").starts_with("text/html")
+    assert mime_for("app.js").starts_with("text/javascript")
+    assert mime_for("last-hearth.wasm") == "application/wasm"
+    assert mime_for("assets/audio/mus_day.wav") == "audio/wav"
+    assert mime_for("shot.png") == "image/png"
+    assert mime_for("x.json") == "application/json"
+    assert mime_for("blob.bin") == "application/octet-stream"
+}
+
+fn resp_text(move r: http.Response) -> str {
+    let raw: [u8] = http.Body.as_bytes(r.body)
+    try { std.text.from_utf8_slice(raw)? } catch { _ => "" }
+}
+
+test "http layer serves static files, assets and the co-op API" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("lh-http-")?
+        defer td.close_quiet()
+        let base = td.path().clone()
+        std.sys.Fs.make_dir_all("$base/web/vendor")?
+        std.sys.Fs.make_dir_all("$base/assets/audio")?
+        std.sys.Fs.make_dir_all("$base/data")?
+        std.sys.write_text("$base/web/index.html", "<html>HEARTH</html>")?
+        std.sys.write_text("$base/web/app.js", "console.log(1)")?
+        std.sys.write_text("$base/assets/audio/beep.wav", "RIFF")?
+        std.sys.write_text("$base/web/hidden.txt", "web-copy")?
+        let cfg = ServerConfig { web_dir: "$base/web", asset_dir: "$base/assets", data_dir: "$base/data" }
+        provide { Coop(move cfg) } {
+            let r0 = http.call(http.Method.Get, "/")
+            assert r0.status == 200u16
+            assert r0.content_type.starts_with("text/html")
+            assert resp_text(move r0) == "<html>HEARTH</html>"
+
+            let r1 = http.call(http.Method.Get, "/app.js")
+            assert r1.status == 200u16
+            assert r1.content_type.starts_with("text/javascript")
+
+            // /assets/* falls through to ASSET_DIR when web/assets has no file
+            let r2 = http.call(http.Method.Get, "/assets/audio/beep.wav")
+            assert r2.status == 200u16
+            assert r2.content_type == "audio/wav"
+
+            let r3 = http.call(http.Method.Get, "/missing.txt")
+            assert r3.status == 404u16
+            assert field_str(resp_text(move r3), "error").len() > 0u64
+
+            // traversal attempts never return 200
+            let r4 = http.call(http.Method.Get, "/..%2fweb/hidden.txt")
+            assert r4.status != 200u16
+            let r5 = http.call(http.Method.Get, "/../../etc/passwd")
+            assert r5.status != 200u16
+            let r6 = http.call(http.Method.Get, "/assets/../web/hidden.txt")
+            assert r6.status != 200u16
+
+            // wrong method -> JSON 405
+            let r7 = http.call(http.Method.Put, "/api/action", "Content-Type: application/json", "{}")
+            assert r7.status == 405u16
+            assert field_str(resp_text(move r7), "error").len() > 0u64
+
+            // action over HTTP: create returns JSON with crew + code + token
+            let cr = http.call(http.Method.Post, "/api/action", "Content-Type: application/json", "{\"action\":\"create\",\"name\":\"Warden\",\"difficulty\":1}")
+            assert cr.status == 200u16
+            assert cr.content_type == "application/json"
+            let cr_txt = resp_text(move cr)
+            assert field_bool(cr_txt, "ok")
+            let code = code_of(cr_txt)
+            assert valid_code(code)
+            assert token_of(cr_txt) != 0u64
+            // bad body -> 400 JSON, server keeps serving
+            let bad = http.call(http.Method.Post, "/api/action", "Content-Type: application/json", "{not json")
+            assert bad.status == 400u16
+            // sync with garbage -> HTTP 200 framed kind 1 error JSON
+            let sy = http.call(http.Method.Post, "/api/sync", "Content-Type: application/octet-stream", "xx")
+            assert sy.status == 200u16
+            let raw: [u8] = http.Body.as_bytes(sy.body)
+            assert raw.len() > 8u64 && raw[3u64] == RESP_KIND_JSON
+            assert read_u16_le(raw, 0u64) == SYNC_MAGIC
+        }
+    }
+}
+
+test "events are delivered once to every member" {
+    let room = Room { code: "ABCD" }
+    room.slots.push(Slot { token: 1u64, connected: true })
+    room.slots.push(Slot { token: 2u64, connected: true })
+    append_event(mut room, lh.core.Event.ScrapGained { amount: 5u16 })
+    append_event(mut room, lh.core.Event.ScrapGained { amount: 7u16 })
+    assert room.event_next_seq == 2u64
+    // member 0 receives both once
+    fill_member_events(mut room, 0u64)
+    assert room.sim.events.len() == 2u64
+    assert room.slots[0].sent_seq == 2u64
+    room.sim.events.clear()
+    fill_member_events(mut room, 0u64)
+    assert room.sim.events.len() == 0u64
+    // member 1 still gets both; member 2 (never synced) gets the backlog
+    fill_member_events(mut room, 1u64)
+    assert room.sim.events.len() == 2u64
+    assert room.slots[1].sent_seq == 2u64
+    room.sim.events.clear()
+    let room2 = Room { code: "WXYZ" }
+    room2.slots.push(Slot { token: 3u64, connected: true })
+    append_event(mut room2, lh.core.Event.Dawn)
+    fill_member_events(mut room2, 0u64)
+    assert room2.sim.events.len() == 1u64 && room2.slots[0].sent_seq == 1u64
+}
+
+test "crew reloads from disk after a restart and reclaims the host slot" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("lh-reload-")?
+        defer td.close_quiet()
+        let dir = td.path().clone()
+        let st = test_store(dir)
+        let t0 = 1_000_000_000_000u64
+        let cr = do_act(mut st, "{\"action\":\"create\",\"name\":\"Warden\",\"difficulty\":1}", t0)
+        let code = code_of(cr.body)
+        let jn = do_act(mut st, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"Tess\"}", t0)
+        assert jn.status == 200u16
+        // fresh store = server restart (rooms are in-memory only, crew file survives)
+        let st2 = test_store(dir)
+        // old token no longer authorizes (tokens are per-process)
+        let stale = do_act(mut st2, "{\"action\":\"lobby\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(token_of(cr.body))}\"}", t0)
+        assert stale.status == 401u16
+        // same name reclaims slot 0 with a fresh token
+        let back = do_act(mut st2, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"Warden\"}", t0)
+        assert back.status == 200u16 && member_of(back.body) == 0u8
+        let ta2 = token_of(back.body)
+        assert ta2 != token_of(cr.body)
+        assert st2.rooms[0].crew.members.len() == 2u64
+        let lb = do_act(mut st2, "{\"action\":\"lobby\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta2)}\"}", t0)
+        assert lb.status == 200u16
+        assert st2.rooms[0].slots[0].connected
+        assert !st2.rooms[0].slots[1].connected
+    }
+}

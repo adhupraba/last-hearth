@@ -400,15 +400,34 @@ pub fn draw_dawn(s: App, mut v: ui.View<Msg>) {
                 hline(mut v, "dawn_line", C_LINE)
                 v.text("dawn_lvlup", "LEVEL UP — choose an upgrade", st_text(mut v, C_AMBER, 16.0, ui.FACE_SEMIBOLD))
                 draw_offer_cards(s, mut v)
-                v.text("dawn_pick_hint", "Click a card or press 1 – 3.", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_REGULAR))
+                if s.coop_mode {
+                    v.text("dawn_pick_hint", "Click a card or press 1 – 3  ·  choosing for ${coop_member_name(s)}.", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_REGULAR))
+                } else {
+                    v.text("dawn_pick_hint", "Click a card or press 1 – 3.", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_REGULAR))
+                }
             } else {
                 hline(mut v, "dawn_line2", C_LINE)
-                v.row("dawn_actions", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
-                    v.button_styled("dawn_camp", "Return to Camp", st_btn_secondary(mut v), Msg.ReturnToCampaign)
-                    if !s.dawn_cleared_campaign {
-                        v.button_styled("dawn_next", "Next Night", st_btn_primary(mut v), Msg.NextNight)
+                if s.coop_mode {
+                    v.row("dawn_actions", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                        if s.crew_member == 0u8 {
+                            v.button_styled("dawn_next", "Next Night", st_btn_primary(mut v), Msg.CoopNext)
+                        } else {
+                            v.text("dawn_wait_host", "Waiting for host…", st_text(mut v, C_AMBER, 14.0, ui.FACE_MEDIUM))
+                        }
+                        v.button_styled("dawn_leave", "Leave Crew", st_btn_danger(mut v), Msg.CoopLeave)
+                    }
+                    v.text("dawn_crew_hint", "CREW ${s.crew_code}  ·  cards picked in the crew save.", st_text_a(mut v, C_BONE_DIM, 0.8, 12.0, ui.FACE_REGULAR))
+                } else {
+                    v.row("dawn_actions", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.button_styled("dawn_camp", "Return to Camp", st_btn_secondary(mut v), Msg.ReturnToCampaign)
+                        if !s.dawn_cleared_campaign {
+                            v.button_styled("dawn_next", "Next Night", st_btn_primary(mut v), Msg.NextNight)
+                        }
                     }
                 }
+            }
+            if s.coop_mode && s.coop_error.len() > 0u64 {
+                v.text("dawn_coop_err", s.coop_error, st_text(mut v, C_CRIMSON, 13.0, ui.FACE_MEDIUM))
             }
         }
     }
@@ -430,9 +449,23 @@ pub fn draw_defeat(s: App, mut v: ui.View<Msg>) {
             v.text("defeat_stats", "Night ${s.defeat_night}  ·  Wave ${s.defeat_wave}/3  ·  Kills ${s.defeat_kills}", st_text(mut v, C_BONE_DIM, 14.0, ui.FACE_REGULAR))
             v.text("defeat_note", "The bank and your Warden are restored to where the night began.", st_text(mut v, C_BONE_DIM, 13.0, ui.FACE_REGULAR))
             hline(mut v, "defeat_line", C_LINE)
-            v.row("defeat_actions", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
-                v.button_styled("defeat_title", "Return to Title", st_btn_secondary(mut v), Msg.GoTitle)
-                v.button_styled("defeat_retry", "Retry Night", st_btn_primary(mut v), Msg.RetryNight)
+            if s.coop_mode {
+                if s.coop_error.len() > 0u64 {
+                    v.text("defeat_coop_err", s.coop_error, st_text(mut v, C_CRIMSON, 13.0, ui.FACE_MEDIUM))
+                }
+                v.row("defeat_actions", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    if s.crew_member == 0u8 {
+                        v.button_styled("defeat_retry", "Retry Night", st_btn_primary(mut v), Msg.CoopRetry)
+                    } else {
+                        v.text("defeat_wait_host", "Waiting for host…", st_text(mut v, C_AMBER, 14.0, ui.FACE_MEDIUM))
+                    }
+                    v.button_styled("defeat_leave", "Leave Crew", st_btn_danger(mut v), Msg.CoopLeave)
+                }
+            } else {
+                v.row("defeat_actions", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.button_styled("defeat_title", "Return to Title", st_btn_secondary(mut v), Msg.GoTitle)
+                    v.button_styled("defeat_retry", "Retry Night", st_btn_primary(mut v), Msg.RetryNight)
+                }
             }
         }
     }
@@ -566,17 +599,151 @@ pub fn draw_settings(s: App, mut v: ui.View<Msg>) {
     }
 }
 
+fn str_at(st: str, i: u64) -> str {
+    let out: str = ""
+    if i < st.len() { out.push(st[i..i + 1u64]) }
+    out
+}
+
+fn st_btn_code<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(col(C_PANEL_HI)),
+        hover_bg: .Some(col(0x253145)),
+        pressed_bg: .Some(col(0x2E3C53)),
+        border: .Some(col(C_LINE)),
+        border_w: 1.0,
+        color: .Some(col(C_AMBER)),
+        radius: 8.0,
+        pad: ui.Insets.xy(16.0, 10.0),
+        font: ui.Font.sized(18.0, ui.FACE_MONO),
+    })
+}
+
 pub fn draw_lobby(s: App, mut v: ui.View<Msg>) {
-    v.col("lobby_wrap", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(32.0), justify: .Center, align: .Center }) { mut v =>
-        v.col("lobby_panel", ui.Box { w: .Fixed(680.0), style: st_panel(mut v), gap: 12.0, pad: ui.Insets.all(26.0) }) { mut v =>
-            v.text("lobby_title", "CO-OP  ·  CREW", st_text(mut v, C_BONE, 26.0, ui.FACE_BOLD))
-            v.text_box("lobby_msg", if s.status_line.len() > 0u64 { s.status_line } else { "Co-op crews arrive with the crew server: share a 4-letter code, play the same campaign, drop in and out." }, ui.Sizing.Fill, ui.Sizing.Hug, st_text(mut v, C_BONE_DIM, 14.0, ui.FACE_REGULAR))
-            hline(mut v, "lobby_line", C_LINE)
-            v.text("lobby_solo_h", "PLAY SOLO NOW", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_SEMIBOLD))
-            v.row("lobby_solo_btns", ui.Box { gap: 10.0 }) { mut v =>
-                v.button_styled("lobby_story", "Story", st_btn_primary(mut v), Msg.GoCreateOrCampaign)
-                v.button_styled("lobby_back", "Back", st_btn_secondary(mut v), Msg.Back)
+    if s.coop_mode { draw_coop_crew(s, mut v) } else { draw_coop_join(s, mut v) }
+}
+
+fn draw_coop_join(s: App, mut v: ui.View<Msg>) {
+    v.col("coop_join_wrap", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(32.0), justify: .Center, align: .Center }) { mut v =>
+        v.col("coop_join_panel", ui.Box { w: .Fixed(760.0), style: st_panel(mut v), gap: 12.0, pad: ui.Insets.all(26.0) }) { mut v =>
+            v.text("coop_title", "CO-OP  ·  CREW", st_text(mut v, C_BONE, 28.0, ui.FACE_BOLD))
+            v.text_box("coop_sub", "Hold the same campaign with up to four Wardens. Create a crew and share its 4-letter code, or join a crew with a code you were given.", ui.Sizing.Fill, ui.Sizing.Hug, st_text(mut v, C_BONE_DIM, 14.0, ui.FACE_REGULAR))
+            v.row("coop_diff_row", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("coop_diff_l", "Difficulty", st_text(mut v, C_BONE, 14.0, ui.FACE_MEDIUM))
+                v.row("coop_diff_b", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    for i in 0..3u64 {
+                        let d = i.to_u8()
+                        let info = difficulty_info(d)
+                        let sel = s.difficulty_pick == d
+                        let stl = if sel { st_btn_primary(mut v) } else { st_btn_secondary(mut v) }
+                        v.button_styled("coop_diff_${i}", info.name, stl, Msg.PickDifficulty(d))
+                    }
+                }
             }
+            v.row("coop_create_row", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.button_styled("coop_name", "Name: ${coop_name_at(s.join_try)}  ⇄", st_btn_secondary(mut v), Msg.CoopNameCycle)
+                v.button_styled("coop_create", "Create Crew", st_btn_primary(mut v), Msg.CoopCreate)
+            }
+            hline(mut v, "coop_join_line", C_LINE)
+            v.text("coop_join_h", "JOIN A CREW", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_SEMIBOLD))
+            v.row("coop_code_row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                for i in 0..4u64 {
+                    let ix = i.to_u8()
+                    let ch = str_at(s.join_code, i)
+                    let lbl = "Code ${i + 1u64}: $ch"
+                    v.button_styled("coop_code_${i}", lbl, st_btn_code(mut v), Msg.CoopCodeCycle(ix))
+                }
+                v.button_styled("coop_join", "Join Crew", st_btn_primary(mut v), Msg.CoopJoin)
+            }
+            if s.coop_busy { v.text("coop_busy", "Talking to the crew server…", st_text(mut v, C_AMBER, 13.0, ui.FACE_MEDIUM)) }
+            if s.coop_error.len() > 0u64 { v.text("coop_err", s.coop_error, st_text(mut v, C_CRIMSON, 13.0, ui.FACE_MEDIUM)) }
+            if s.status_line.len() > 0u64 { v.text("coop_status", s.status_line, st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_REGULAR)) }
+            hline(mut v, "coop_line2", C_LINE)
+            v.row("coop_back_row", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.button_styled("coop_back", "Back", st_btn_secondary(mut v), Msg.Back)
+                v.text("coop_solo_hint", "Solo play lives on the title screen.", st_text_a(mut v, C_BONE_DIM, 0.8, 12.0, ui.FACE_REGULAR))
+            }
+        }
+    }
+}
+
+fn coop_my_class(s: App) -> lh.core.ClassDef {
+    let mi = s.crew_member.to_u64()
+    if mi < s.save.members.len() { return lh.core.class_def(s.save.members[mi].class_id) }
+    lh.core.class_def(0u8)
+}
+
+fn coop_my_ready(s: App) -> bool {
+    let mi = s.crew_member.to_u64()
+    if mi < s.crew_members.len() { return s.crew_members[mi].ready }
+    false
+}
+
+fn draw_coop_crew(s: App, mut v: ui.View<Msg>) {
+    let mycls = coop_my_class(s)
+    let my_ready = coop_my_ready(s)
+    let can_start = coop_all_connected_ready(s)
+    v.col("crew_wrap", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(32.0), justify: .Center, align: .Center }) { mut v =>
+        v.col("crew_panel", ui.Box { w: .Fixed(780.0), style: st_panel(mut v), gap: 12.0, pad: ui.Insets.all(26.0) }) { mut v =>
+            v.row("crew_head", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.col("crew_head_l", ui.Box { gap: 2.0 }) { mut v =>
+                    v.text("crew_title", "CREW  ·  ${s.crew_code}", st_text(mut v, C_BONE, 28.0, ui.FACE_BOLD))
+                    v.text("crew_sub", "Share this code with your crew.  Night ${s.crew_night}  ·  ${difficulty_info(s.save.difficulty).name}", st_text(mut v, C_BONE_DIM, 13.0, ui.FACE_REGULAR))
+                }
+                v.button_styled("crew_leave", "Leave Crew", st_btn_danger(mut v), Msg.CoopLeave)
+            }
+            hline(mut v, "crew_line", C_LINE)
+            for i in 0..4u64 {
+                let ix = i
+                if ix < s.crew_members.len() {
+                    let m = s.crew_members[ix]
+                    let cd = lh.core.class_def(m.class_id)
+                    let is_you = ix == s.crew_member.to_u64()
+                    let style = if is_you { st_panel_hi(mut v) } else { st_panel_plain(mut v) }
+                    let suffix = if is_you { "  (you)" } else { "" }
+                    v.row("crew_m_${i}", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, style, pad: ui.Insets.xy(12.0, 8.0), gap: 10.0 }) { mut v =>
+                        v.row("crew_m_l_${i}", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            v.rect("crew_m_cc_${i}", ui.Box { w: .Fixed(5.0), h: .Fixed(18.0), style: v.style(ui.Style { bg: .Some(col(cd.color)), radius: 2.0 }) })
+                            v.text("crew_m_name_${i}", "${m.name}$suffix", st_text(mut v, C_BONE, 15.0, ui.FACE_SEMIBOLD))
+                            v.text("crew_m_cls_${i}", "${cd.name}  ·  Lv ${m.level}", st_text(mut v, C_BONE_DIM, 13.0, ui.FACE_MEDIUM))
+                        }
+                        v.row("crew_m_r_${i}", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            if m.connected {
+                                v.text("crew_m_conn_${i}", "connected", st_text(mut v, C_HEAL, 12.0, ui.FACE_MEDIUM))
+                                if m.ready {
+                                    v.text("crew_m_ready_${i}", "READY", st_chip(mut v, C_AMBER))
+                                } else {
+                                    v.text("crew_m_ready_${i}", "not ready", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_MEDIUM))
+                                }
+                            } else {
+                                v.text("crew_m_conn_${i}", "offline", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_MEDIUM))
+                            }
+                        }
+                    }
+                } else {
+                    v.row("crew_m_${i}", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, style: st_panel_plain(mut v), pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                        v.text("crew_m_open_${i}", "Open slot", st_text(mut v, C_BONE_DIM, 13.0, ui.FACE_REGULAR))
+                    }
+                }
+            }
+            hline(mut v, "crew_line2", C_LINE)
+            v.row("crew_actions", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                v.row("crew_actions_l", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    v.button_styled("crew_class", "Class: ${mycls.name}  ⇄", st_btn_secondary(mut v), Msg.CoopClassCycle)
+                    let rlabel = if my_ready { "Not Ready" } else { "Ready" }
+                    let rstyle = if my_ready { st_btn_secondary(mut v) } else { st_btn_primary(mut v) }
+                    v.button_styled("crew_ready", rlabel, rstyle, Msg.CoopReady)
+                }
+                if s.crew_member == 0u8 {
+                    let sstyle = if can_start { st_btn_primary(mut v) } else { st_btn_secondary(mut v) }
+                    v.button_styled("crew_start", "Start Night", sstyle, Msg.CoopStart)
+                } else {
+                    v.text("crew_wait_host", "Waiting for host…", st_text(mut v, C_AMBER, 14.0, ui.FACE_MEDIUM))
+                }
+            }
+            v.text("crew_load_line", "${mycls.name} — ${mycls.ability_name}: ${mycls.ability_desc}", st_text_a(mut v, C_BONE_DIM, 0.9, 12.0, ui.FACE_REGULAR))
+            if s.coop_busy { v.text("crew_busy", "Talking to the crew server…", st_text(mut v, C_AMBER, 13.0, ui.FACE_MEDIUM)) }
+            if s.coop_error.len() > 0u64 { v.text("crew_err", s.coop_error, st_text(mut v, C_CRIMSON, 13.0, ui.FACE_MEDIUM)) }
         }
     }
 }

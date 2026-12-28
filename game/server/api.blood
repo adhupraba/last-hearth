@@ -1,0 +1,122 @@
+namespace lh.server
+
+// http.App layer: static web/assets serving + POST /api/action + POST /api/sync.
+// One Shared<Mutex<Store>> holds every room; each request runs a short mutex critical
+// section, which serializes concurrent actions/syncs across clients.
+
+pub struct ServerConfig {
+    pub web_dir: str = "../web",
+    pub asset_dir: str = "./assets",
+    pub data_dir: str = "./data",
+}
+
+fn wall_now() -> u64 needs { std.sys.Clock } {
+    let v = std.time.wall_ns()
+    if v < 0 { return 0u64 }
+    v.to_u64()
+}
+
+fn json_resp(status: u16, move body: str) -> http.Response {
+    let r = http.Response.text(status, move body)
+    r.with_content_type("application/json")
+}
+
+fn not_found() -> http.Response {
+    json_resp(404u16, move err_body("not found"))
+}
+
+fn file_resp(move data: Vec<u8>, rel: str) -> http.Response {
+    let r = http.Response.bytes(200u16, move data)
+    r.with_content_type(mime_for(rel)).with_header("Cache-Control", "no-store")
+}
+
+fn initial_seed() -> u64 needs { std.sys.Random, std.sys.Clock } {
+    let rb: Vec<u8> = std.sys.Random.bytes(8u64) ?? []
+    let s = 1u64
+    if rb.len() >= 8u64 { s = read_u64_le(rb, 0u64) }
+    let now_ns = std.sys.Clock.now()
+    (s ^ now_ns) | 1u64
+}
+
+fn new_store(cfg: ServerConfig, seed: u64) -> std.sync.Shared<std.sync.Mutex<Store>> {
+    std.sync.Shared.new_mutex<Store>(Store {
+        rooms: [],
+        data_dir: cfg.data_dir.clone(),
+        web_dir: cfg.web_dir.clone(),
+        asset_dir: cfg.asset_dir.clone(),
+        rng: lh.core.Rng { s: seed },
+    })
+}
+
+pub layer Coop(move cfg: ServerConfig): http.App needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let seed: u64 = initial_seed()
+    let store: std.sync.Shared<std.sync.Mutex<Store>> = new_store(cfg, seed)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Post, "/api/action", 0u32)?
+        b.add(http.Method.Post, "/api/sync", 1u32)?
+        b.add(http.Method.Get, "/assets/*path", 2u32)?
+        b.add(http.Method.Get, "/*path", 3u32)?
+        b.add(http.Method.Get, "/", 4u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(ans) {
+            if ans.status == 405u16 { return json_resp(405u16, move err_body("method not allowed")) }
+            return not_found()
+        }
+        let rid = req.route_id()
+        let now = wall_now()
+        if rid == 0u32 {
+            let body = std.bytes.Bytes.new()
+            body.push_bytes(req.body_bytes())
+            let resp = std.sync.Shared.with_mutex<Store, ActionOut>(store, |mut st: Store| -> ActionOut {
+                handle_action(mut st, body.view_of(), now)
+            })
+            return json_resp(resp.status, move resp.body)
+        }
+        if rid == 1u32 {
+            let body = std.bytes.Bytes.new()
+            body.push_bytes(req.body_bytes())
+            let out = std.sync.Shared.with_mutex<Store, Vec<u8>>(store, |mut st: Store| -> Vec<u8> {
+                handle_sync(mut st, body.view_of(), now)
+            })
+            return http.Response.bytes(200u16, out)
+        }
+        let stcfg = std.sync.Shared.with_mutex<Store, (str, str)>(store, |mut st: Store| -> (str, str) {
+            (st.web_dir.clone(), st.asset_dir.clone())
+        })
+        let web_dir = stcfg.0
+        let asset_dir = stcfg.1
+        if rid == 4u32 {
+            let data_opt = read_under(web_dir, "index.html")
+            if data_opt is .Some(data) { return file_resp(move data, "index.html") }
+            return not_found()
+        }
+        let raw = req.param(0u64) ?? ""
+        let rel_opt = strip_leading_slash(raw)
+        let .Some(rel) = rel_opt else { return not_found() }
+        if !safe_rel_path(rel) { return not_found() }
+        if rid == 2u32 {
+            // /assets/* -> WEB_DIR/assets/<rel> first, then ASSET_DIR/<rel>.
+            let first = read_under("$web_dir/assets", rel)
+            if first is .Some(data) { return file_resp(move data, rel) }
+            let second = read_under(asset_dir, rel)
+            if second is .Some(data) { return file_resp(move data, rel) }
+            return not_found()
+        }
+        let found = read_under(web_dir, rel)
+        if found is .Some(data) { return file_resp(move data, rel) }
+        not_found()
+    }
+}
+
+fn strip_leading_slash(raw: str) -> Option<str> {
+    if raw.len() == 0u64 { return Option.None }
+    if raw.byte(0u64) == '/' {
+        let out: str = ""
+        out.push(raw[1u64..raw.len()])
+        return Option.Some(out)
+    }
+    Option.Some(raw.clone())
+}

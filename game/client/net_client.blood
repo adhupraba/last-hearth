@@ -1,0 +1,937 @@
+namespace lh.client
+
+// Co-op net client: HTTP JSON actions + binary sync frames over the host bridge
+// (web/app.js kind 1 frames). Browser-first; native builds report co-op unsupported.
+
+pub const COOP_CODE_CHARS: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+pub const COOP_PHASE_LOBBY: u8 = 0u8
+pub const COOP_PHASE_PLAYING: u8 = 1u8
+pub const COOP_PHASE_DAWN: u8 = 2u8
+pub const COOP_PHASE_DEFEAT: u8 = 3u8
+
+pub const ACT_NONE: u8 = 0u8
+pub const ACT_CREATE: u8 = 1u8
+pub const ACT_JOIN: u8 = 2u8
+pub const ACT_LOADOUT: u8 = 3u8
+pub const ACT_READY: u8 = 4u8
+pub const ACT_START: u8 = 5u8
+pub const ACT_PICK: u8 = 6u8
+pub const ACT_NEXT: u8 = 7u8
+pub const ACT_RETRY: u8 = 8u8
+
+pub const NET_SYNC_MAGIC: u16 = 0x4C48u16
+pub const NET_SYNC_VERSION: u8 = 1u8
+pub const NET_SYNC_REQ_LEN: u64 = 36u64
+pub const NET_KIND_JSON: u8 = 1u8
+pub const NET_KIND_SNAPSHOT: u8 = 2u8
+
+pub const NET_FLAG_WALK: u8 = 1u8
+pub const NET_FLAG_FIRE: u8 = 2u8
+pub const NET_FLAG_ABILITY: u8 = 4u8
+pub const NET_FLAG_INTERACT_PRESSED: u8 = 8u8
+pub const NET_FLAG_INTERACT_HELD: u8 = 16u8
+pub const NET_FLAG_DODGE: u8 = 32u8
+pub const NET_FLAG_MEDKIT: u8 = 64u8
+pub const NET_FLAG_SWAP: u8 = 128u8
+pub const NET_FLAG2_READY: u8 = 1u8
+
+// ---------------------------------------------------------------- wire structs (JSON)
+
+@derive(std.Json)
+pub struct HttpReq {
+    pub id: str = "",
+    pub url: str = "",
+    pub method: str = "POST",
+    pub body_b64: str = "",
+    pub body_text: str = "",
+    pub content_type: str = "",
+}
+
+@derive(std.Json)
+pub struct HttpReply {
+    pub id: str = "",
+    pub status: u16 = 0u16,
+    pub body_b64: str = "",
+    pub body_text: str = "",
+}
+
+@derive(std.Json, Copy, Eq)
+pub struct CoopOffers {
+    pub a: u8 = 255u8,
+    pub b: u8 = 255u8,
+    pub c: u8 = 255u8,
+}
+
+@derive(std.Json)
+pub struct CoopMember {
+    pub name: str = "",
+    pub class_id: u8 = 0u8,
+    pub level: u8 = 1u8,
+    pub ready: bool = false,
+    pub connected: bool = false,
+}
+
+@derive(std.Json)
+pub struct CrewReply {
+    pub ok: bool = false,
+    pub code: str = "",
+    pub member: u8 = 0u8,
+    pub token: str = "",
+    pub crew: lh.core.RunSave = lh.core.RunSave {},
+}
+
+@derive(std.Json)
+pub struct CrewOnlyReply {
+    pub ok: bool = false,
+    pub crew: lh.core.RunSave = lh.core.RunSave {},
+}
+
+@derive(std.Json)
+pub struct PickReply {
+    pub ok: bool = false,
+    pub offers: CoopOffers = CoopOffers {},
+    pub crew: lh.core.RunSave = lh.core.RunSave {},
+}
+
+@derive(std.Json)
+pub struct OkReply {
+    pub ok: bool = false,
+}
+
+@derive(std.Json)
+pub struct LobbyReply {
+    pub ok: bool = false,
+    pub code: str = "",
+    pub phase: str = "",
+    pub night: u8 = 1u8,
+    pub members: Vec<CoopMember> = [],
+    pub crew: lh.core.RunSave = lh.core.RunSave {},
+}
+
+@derive(std.Json, Copy)
+pub struct CoopDawnMsg {
+    pub night: u8 = 1u8,
+    pub kills: u32 = 0u32,
+    pub xp: u32 = 0u32,
+    pub scrap: u32 = 0u32,
+    pub unlock: u8 = 255u8,
+    pub cleared: bool = false,
+    pub time_s: u32 = 0u32,
+}
+
+@derive(std.Json, Copy)
+pub struct CoopDefeatMsg {
+    pub reason: u8 = 0u8,
+    pub kills: u32 = 0u32,
+    pub wave: u8 = 0u8,
+    pub night: u8 = 1u8,
+}
+
+@derive(std.Json)
+pub struct SyncIdleMsg {
+    pub phase: str = "",
+    pub night: u8 = 1u8,
+    pub offers: Vec<CoopOffers> = [],
+    pub crew: lh.core.RunSave = lh.core.RunSave {},
+    pub dawn: CoopDawnMsg = CoopDawnMsg {},
+    pub defeat: CoopDefeatMsg = CoopDefeatMsg {},
+}
+
+@derive(std.Json)
+pub struct ErrorMsg {
+    pub error: str = "",
+}
+
+// ---------------------------------------------------------------- base64
+
+pub fn b64_encode(bytes: [u8]) -> str {
+    let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let out = ""
+    let n = bytes.len()
+    let i = 0u64
+    while i + 3u64 <= n {
+        let v = (bytes[i].to_u32() << 16) | (bytes[i + 1u64].to_u32() << 8) | bytes[i + 2u64].to_u32()
+        let a = ((v >> 18) & 63u32).to_u64()
+        let b = ((v >> 12) & 63u32).to_u64()
+        let c = ((v >> 6) & 63u32).to_u64()
+        let d = (v & 63u32).to_u64()
+        out.push(alpha[a..a + 1u64])
+        out.push(alpha[b..b + 1u64])
+        out.push(alpha[c..c + 1u64])
+        out.push(alpha[d..d + 1u64])
+        i += 3u64
+    }
+    let rem = n - i
+    if rem == 1u64 {
+        let v = bytes[i].to_u32() << 16
+        let a = ((v >> 18) & 63u32).to_u64()
+        let b = ((v >> 12) & 63u32).to_u64()
+        out.push(alpha[a..a + 1u64])
+        out.push(alpha[b..b + 1u64])
+        out.push("==")
+    } else if rem == 2u64 {
+        let v = (bytes[i].to_u32() << 16) | (bytes[i + 1u64].to_u32() << 8)
+        let a = ((v >> 18) & 63u32).to_u64()
+        let b = ((v >> 12) & 63u32).to_u64()
+        let c = ((v >> 6) & 63u32).to_u64()
+        out.push(alpha[a..a + 1u64])
+        out.push(alpha[b..b + 1u64])
+        out.push(alpha[c..c + 1u64])
+        out.push("=")
+    }
+    out
+}
+
+fn b64_val(ch: u8) -> u8 {
+    if ch >= 'A' && ch <= 'Z' { return ch - 'A' }
+    if ch >= 'a' && ch <= 'z' { return ch - 'a' + 26u8 }
+    if ch >= '0' && ch <= '9' { return ch - '0' + 52u8 }
+    if ch == '+' { return 62u8 }
+    if ch == '/' { return 63u8 }
+    255u8
+}
+
+pub fn b64_decode(text: str) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let n = text.len()
+    if n == 0u64 { return Option.Some(out) }
+    if n % 4u64 != 0u64 { return Option.None }
+    let i = 0u64
+    while i < n {
+        let c0 = text.byte(i)
+        let c1 = text.byte(i + 1u64)
+        let c2 = text.byte(i + 2u64)
+        let c3 = text.byte(i + 3u64)
+        let v0 = b64_val(c0)
+        let v1 = b64_val(c1)
+        if v0 == 255u8 || v1 == 255u8 { return Option.None }
+        let pad2 = c2 == '='
+        let pad3 = c3 == '='
+        let v2 = if pad2 { 0u8 } else { b64_val(c2) }
+        let v3 = if pad3 { 0u8 } else { b64_val(c3) }
+        if (!pad2 && v2 == 255u8) || (!pad3 && v3 == 255u8) { return Option.None }
+        if pad2 && !pad3 { return Option.None }
+        if (pad2 || pad3) && i + 4u64 != n { return Option.None }
+        let acc = (v0.to_u32() << 18) | (v1.to_u32() << 12) | (v2.to_u32() << 6) | v3.to_u32()
+        out.push_byte(((acc >> 16) & 255u32).to_u8())
+        if !pad2 { out.push_byte(((acc >> 8) & 255u32).to_u8()) }
+        if !pad3 { out.push_byte((acc & 255u32).to_u8()) }
+        i += 4u64
+    }
+    Option.Some(out)
+}
+
+// ---------------------------------------------------------------- tokens / codes / names
+
+pub fn hex_u64(v: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let shift = 60i32
+    while shift >= 0 {
+        let nib = (v >> shift.to_u64()) & 15u64
+        out.push(digits[nib..nib + 1u64])
+        shift -= 4
+    }
+    out
+}
+
+pub fn parse_hex_u64(s: str) -> Option<u64> {
+    if s.len() == 0u64 || s.len() > 16u64 { return Option.None }
+    let v = 0u64
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let d = 0u64
+        if b >= '0' && b <= '9' { d = (b - '0').to_u64() }
+        else if b >= 'a' && b <= 'f' { d = (b - 'a').to_u64() + 10u64 }
+        else if b >= 'A' && b <= 'F' { d = (b - 'A').to_u64() + 10u64 }
+        else { return Option.None }
+        v = (v << 4u64) | d
+    }
+    Option.Some(v)
+}
+
+pub fn coop_name_at(i: u8) -> str {
+    let ix = i % 6u8
+    if ix == 1u8 { return "Tess" }
+    if ix == 2u8 { return "Rook" }
+    if ix == 3u8 { return "Mara" }
+    if ix == 4u8 { return "Pell" }
+    if ix == 5u8 { return "Juno" }
+    "Warden"
+}
+
+pub fn coop_code_cycle_char(ch: u8) -> u8 {
+    let at = 0u64
+    let found = false
+    for i in 0..COOP_CODE_CHARS.len() {
+        if COOP_CODE_CHARS.byte(i) == ch { at = i; found = true }
+    }
+    if !found { return COOP_CODE_CHARS.byte(0u64) }
+    let next = (at + 1u64) % COOP_CODE_CHARS.len()
+    COOP_CODE_CHARS.byte(next)
+}
+
+// ---------------------------------------------------------------- sync wire (client copy)
+
+pub fn net_read_u16_le(b: [u8], at: u64) -> u16 {
+    b[at].to_u16() | (b[at + 1u64].to_u16() << 8u16)
+}
+
+pub fn net_read_u32_le(b: [u8], at: u64) -> u32 {
+    b[at].to_u32()
+        | (b[at + 1u64].to_u32() << 8u32)
+        | (b[at + 2u64].to_u32() << 16u32)
+        | (b[at + 3u64].to_u32() << 24u32)
+}
+
+/// Builds the 36-byte sync request (layout documented in 03_engineering/output/coop.md).
+pub fn encode_sync_bytes(
+    code: str, member: u8, token: u64, flags: u8, ready: bool,
+    build_choice: u8, build_pad: u8, aim_x: f32, aim_z: f32, fire_target: u32, last_tick: u32,
+) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(NET_SYNC_REQ_LEN)
+    out.push_u16_le(NET_SYNC_MAGIC)
+    out.push_byte(NET_SYNC_VERSION)
+    out.push_byte(flags)
+    for i in 0..4u64 {
+        if i < code.len() { out.push_byte(code.byte(i)) } else { out.push_byte('A') }
+    }
+    out.push_byte(member)
+    out.push_byte(if ready { NET_FLAG2_READY } else { 0u8 })
+    out.push_byte(build_choice)
+    out.push_byte(build_pad)
+    out.push_u64_le(token)
+    out.push_u32_le(aim_x.to_bits())
+    out.push_u32_le(aim_z.to_bits())
+    out.push_u32_le(fire_target)
+    out.push_u32_le(last_tick)
+    out
+}
+
+// ---------------------------------------------------------------- http pushing
+
+fn http_url(s: App, path: str) -> str {
+    if s.server_url.len() > 0u64 { "${s.server_url}$path" } else { path.clone() }
+}
+
+fn push_http_json(mut s: App, id: str, path: str, body: str) {
+    if !s.web_mode { return }
+    let req = HttpReq {
+        id: id.clone(),
+        url: http_url(s, path),
+        method: "POST",
+        body_text: body.clone(),
+        content_type: "application/json",
+    }
+    let enc = std.json.encode(req)
+    push_bridge_json(mut s, 1u8, enc)
+}
+
+fn push_http_bin(mut s: App, id: str, path: str, bytes: [u8], ct: str) {
+    if !s.web_mode { return }
+    let req = HttpReq {
+        id: id.clone(),
+        url: http_url(s, path),
+        method: "POST",
+        body_b64: b64_encode(bytes),
+        content_type: ct.clone(),
+    }
+    let enc = std.json.encode(req)
+    push_bridge_json(mut s, 1u8, enc)
+}
+
+fn coop_need_web(mut s: App) -> bool {
+    if s.web_mode { return true }
+    s.coop_error = "Co-op needs the crew server (browser build)."
+    false
+}
+
+fn auth_fields(s: App) -> str {
+    "\"code\":\"${s.crew_code}\",\"member\":${s.crew_member},\"token\":\"${hex_u64(s.crew_token)}\""
+}
+
+fn begin_action(mut s: App, kind: u8) {
+    s.net_seq += 1u32
+    let id = "act-${s.net_seq}"
+    s.pending_action_kind = kind
+    s.pending_action_id = id.clone()
+    s.coop_busy = true
+    s.coop_error = ""
+    push_http_json(mut s, id, "/api/action", s.pending_body.clone())
+}
+
+pub fn coop_send_create(mut s: App) {
+    if !coop_need_web(mut s) { return }
+    s.pending_body = "{\"action\":\"create\",\"name\":\"Warden\",\"difficulty\":${s.difficulty_pick}}"
+    begin_action(mut s, ACT_CREATE)
+}
+
+pub fn coop_send_join(mut s: App) {
+    if !coop_need_web(mut s) { return }
+    let nm = coop_name_at(s.join_try)
+    s.pending_body = "{\"action\":\"join\",\"code\":\"${s.join_code}\",\"name\":\"$nm\"}"
+    begin_action(mut s, ACT_JOIN)
+}
+
+pub fn coop_send_loadout(mut s: App, class_id: u8, gun: u16, melee: u16) {
+    if !coop_need_web(mut s) { return }
+    s.pending_body = "{\"action\":\"loadout\",${auth_fields(s)},\"class_id\":${class_id},\"gun\":${gun},\"melee\":${melee}}"
+    begin_action(mut s, ACT_LOADOUT)
+}
+
+pub fn coop_send_ready(mut s: App, on: bool) {
+    if !coop_need_web(mut s) { return }
+    s.pending_body = "{\"action\":\"ready\",${auth_fields(s)},\"on\":${if on { "true" } else { "false" }}}"
+    begin_action(mut s, ACT_READY)
+}
+
+pub fn coop_send_start(mut s: App) {
+    if !coop_need_web(mut s) { return }
+    s.pending_body = "{\"action\":\"start\",${auth_fields(s)}}"
+    begin_action(mut s, ACT_START)
+}
+
+pub fn coop_send_pick(mut s: App, choice: u8) {
+    if !coop_need_web(mut s) { return }
+    s.pending_body = "{\"action\":\"pick_card\",${auth_fields(s)},\"choice\":${choice}}"
+    begin_action(mut s, ACT_PICK)
+}
+
+pub fn coop_send_next(mut s: App) {
+    if !coop_need_web(mut s) { return }
+    s.pending_body = "{\"action\":\"next\",${auth_fields(s)}}"
+    begin_action(mut s, ACT_NEXT)
+}
+
+pub fn coop_send_retry(mut s: App) {
+    if !coop_need_web(mut s) { return }
+    s.pending_body = "{\"action\":\"retry\",${auth_fields(s)}}"
+    begin_action(mut s, ACT_RETRY)
+}
+
+pub fn coop_send_leave(mut s: App) {
+    if !s.web_mode || !s.coop_mode { return }
+    s.net_seq += 1u32
+    let id = "leave-${s.net_seq}"
+    let body = "{\"action\":\"leave\",${auth_fields(s)}}"
+    push_http_json(mut s, id, "/api/action", body)
+}
+
+pub fn coop_send_lobby(mut s: App) {
+    if !s.web_mode || !s.coop_mode || s.lobby_inflight { return }
+    s.net_seq += 1u32
+    let id = "lobby-${s.net_seq}"
+    s.lobby_inflight = true
+    let body = "{\"action\":\"lobby\",${auth_fields(s)}}"
+    push_http_json(mut s, id, "/api/action", body)
+}
+
+pub fn net_input_flags(s: App) -> u8 {
+    let f = 0u8
+    if s.has_sim {
+        if s.walk_hold && s.pointer_down && !s.fire_hold { f = f | NET_FLAG_WALK }
+        if s.fire_hold && s.pointer_down { f = f | NET_FLAG_FIRE }
+    }
+    if s.e_ability { f = f | NET_FLAG_ABILITY }
+    if s.e_interact { f = f | NET_FLAG_INTERACT_PRESSED }
+    if s.interact_latch { f = f | NET_FLAG_INTERACT_HELD }
+    if s.e_dodge { f = f | NET_FLAG_DODGE }
+    if s.e_medkit { f = f | NET_FLAG_MEDKIT }
+    if s.e_swap { f = f | NET_FLAG_SWAP }
+    f
+}
+
+/// Sends one sync poll and clears the local one-tick edge flags.
+pub fn coop_send_sync(mut s: App) {
+    if !s.web_mode || !s.coop_mode || s.sync_inflight { return }
+    let flags = net_input_flags(s)
+    let ft = 0u32
+    if s.has_sim && s.fire_hold && s.pointer_down {
+        ft = lh.core.pick_target(s.sim, s.cursor_wx, s.cursor_wz, 0.6)
+    }
+    let choice = if s.e_build_choice >= 1u8 && s.e_build_choice <= 6u8 { s.e_build_choice } else { 0u8 }
+    let pad = s.e_build_pad
+    let bytes = encode_sync_bytes(
+        s.crew_code, s.crew_member, s.crew_token, flags, s.e_ready,
+        choice, pad, s.cursor_wx, s.cursor_wz, ft, s.last_snapshot_tick,
+    )
+    s.net_seq += 1u32
+    let id = "sync-${s.net_seq}"
+    s.sync_inflight = true
+    push_http_bin(mut s, id, "/api/sync", bytes.view_of(), "application/octet-stream")
+    // edge flags are one-shot; held state (pointer/fire/walk/interact_latch) stays
+    s.e_ability = false
+    s.e_interact = false
+    s.e_dodge = false
+    s.e_medkit = false
+    s.e_swap = false
+    s.e_ready = false
+    s.e_build_choice = 0u8
+    s.e_build_pad = lh.core.NO_PAD
+}
+
+// ---------------------------------------------------------------- reply routing
+
+fn json_error_field(text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(b.view_of())
+    try { c.str_or("error", "")? } catch { _ => "" }
+}
+
+fn offers_for(offers: Vec<CoopOffers>, member: u8) -> [u8; 3] {
+    let i = member.to_u64()
+    if i < offers.len() {
+        let o = offers[i]
+        return [o.a, o.b, o.c]
+    }
+    [255, 255, 255]
+}
+
+pub fn route_http_reply(mut s: App, move r: HttpReply) {
+    if r.id.starts_with("sync-") {
+        handle_sync_reply(mut s, move r)
+    } else if r.id.starts_with("lobby-") {
+        handle_lobby_reply(mut s, move r)
+    } else if r.id.starts_with("act-") {
+        handle_action_reply(mut s, move r)
+    }
+    // "leave-" replies are fire-and-forget
+}
+
+fn handle_lobby_reply(mut s: App, move r: HttpReply) {
+    s.lobby_inflight = false
+    if !s.coop_mode { return }
+    if r.status != 200u16 {
+        if r.status == 0u16 { s.coop_error = "Crew server unreachable — retrying…" }
+        else {
+            let e = json_error_field(r.body_text)
+            s.coop_error = if e.len() > 0u64 { e } else { "Crew request failed (${r.status})" }
+        }
+        return
+    }
+    let rep: Option<LobbyReply> = try { Option.Some<LobbyReply>(std.json.decode<LobbyReply>(r.body_text)?) } catch { _ => Option.None }
+    let .Some(lr) = rep else { return }
+    apply_lobby_reply(mut s, move lr)
+}
+
+fn apply_lobby_reply(mut s: App, move rep: LobbyReply) {
+    s.save = rep.crew
+    s.crew_night = rep.night
+    s.crew_members = rep.members
+    if rep.phase == "playing" {
+        s.crew_phase = COOP_PHASE_PLAYING
+        s.coop_error = ""
+        s.coop_busy = false
+        if s.screen != SCREEN_GAME { enter_coop_game(mut s) }
+        return
+    }
+    if rep.phase == "lobby" {
+        s.crew_phase = COOP_PHASE_LOBBY
+        s.coop_error = ""
+    }
+}
+
+fn handle_action_reply(mut s: App, move r: HttpReply) {
+    let kind = s.pending_action_kind
+    if kind == ACT_NONE { return }
+    s.pending_action_kind = ACT_NONE
+    s.pending_action_id = ""
+    s.coop_busy = false
+    if r.status != 200u16 {
+        s.coop_last_ok = false
+        if r.status == 0u16 {
+            s.coop_error = "Crew server unreachable — retrying…"
+        } else {
+            let e = json_error_field(r.body_text)
+            s.coop_error = if e.len() > 0u64 { e } else { "Crew request failed (${r.status})" }
+            if kind == ACT_JOIN && s.coop_error == "name already in use" && s.join_try < 5u8 {
+                s.join_try += 1u8
+                s.coop_error = ""
+                coop_send_join(mut s)
+            }
+        }
+        return
+    }
+    s.coop_last_ok = true
+    s.coop_error = ""
+    if kind == ACT_CREATE || kind == ACT_JOIN {
+        let dec: Option<CrewReply> = try { Option.Some<CrewReply>(std.json.decode<CrewReply>(r.body_text)?) } catch { _ => Option.None }
+        let .Some(rep) = dec else { s.coop_error = "Bad crew reply"; return }
+        if !rep.ok || rep.code.len() != 4u64 { s.coop_error = "Bad crew reply"; return }
+        if !s.coop_mode {
+            s.solo_had_save = s.has_save
+            s.solo_backup = if s.has_save { lh.core.save_encode(s.save) } else { "" }
+            s.solo_saved_backup = true
+        }
+        s.coop_mode = true
+        s.crew_code = rep.code
+        s.crew_member = rep.member
+        s.crew_token = parse_hex_u64(rep.token) ?? 0u64
+        s.crew_phase = COOP_PHASE_LOBBY
+        s.crew_night = rep.crew.campaign_night
+        s.save = rep.crew
+        s.crew_members = []
+        s.offers = [255, 255, 255]
+        s.has_sim = false
+        s.has_snapshot = false
+        s.last_snapshot_tick = 0u32
+        s.lobby_inflight = false
+        s.last_lobby_send_ns = 0u64
+        s.screen = SCREEN_LOBBY
+        s.coop_busy = false
+        coop_send_lobby(mut s)
+    } else if kind == ACT_LOADOUT {
+        let dec: Option<CrewOnlyReply> = try { Option.Some<CrewOnlyReply>(std.json.decode<CrewOnlyReply>(r.body_text)?) } catch { _ => Option.None }
+        if dec is .Some(rep) {
+            s.save = rep.crew
+            let mi = s.crew_member.to_u64()
+            if mi < s.crew_members.len() && mi < s.save.members.len() {
+                s.crew_members[mi].class_id = s.save.members[mi].class_id
+            }
+        }
+    } else if kind == ACT_READY || kind == ACT_START {
+        s.last_lobby_send_ns = 0u64
+        if !s.lobby_inflight { coop_send_lobby(mut s) }
+    } else if kind == ACT_PICK {
+        let dec: Option<PickReply> = try { Option.Some<PickReply>(std.json.decode<PickReply>(r.body_text)?) } catch { _ => Option.None }
+        if dec is .Some(rep) {
+            s.save = rep.crew
+            let mi = s.crew_member.to_u64()
+            if mi < s.save.members.len() && s.save.members[mi].pending_picks == 0u8 {
+                s.offers = [255, 255, 255]
+            } else {
+                s.offers = [rep.offers.a, rep.offers.b, rep.offers.c]
+            }
+        }
+    } else if kind == ACT_NEXT || kind == ACT_RETRY {
+        s.crew_phase = COOP_PHASE_LOBBY
+        s.offers = [255, 255, 255]
+        s.has_sim = false
+        s.has_snapshot = false
+        s.last_snapshot_tick = 0u32
+        s.paused = false
+        s.build_open = false
+        s.screen = SCREEN_LOBBY
+        s.last_lobby_send_ns = 0u64
+        if !s.lobby_inflight { coop_send_lobby(mut s) }
+    }
+}
+
+fn handle_sync_reply(mut s: App, move r: HttpReply) {
+    s.sync_inflight = false
+    if !s.coop_mode { return }
+    if r.status != 200u16 {
+        if r.status == 0u16 { s.coop_error = "Crew server unreachable — retrying…" }
+        else {
+            let e = json_error_field(r.body_text)
+            s.coop_error = if e.len() > 0u64 { e } else { "Crew request failed (${r.status})" }
+        }
+        return
+    }
+    let dec = b64_decode(r.body_b64)
+    let .Some(bytes) = dec else { return }
+    if bytes.len() < 8u64 { return }
+    if net_read_u16_le(bytes, 0u64) != NET_SYNC_MAGIC || bytes[2u64] != NET_SYNC_VERSION { return }
+    let kind = bytes[3u64]
+    let tick = net_read_u32_le(bytes, 4u64)
+    let n = bytes.len()
+    if kind == NET_KIND_SNAPSHOT {
+        let payload = bytes[8u64..n]
+        let snap: Option<lh.core.Sim> = try { Option.Some<lh.core.Sim>(lh.core.decode_snapshot(payload)?) } catch { _ => Option.None }
+        let .Some(sim) = snap else { return }
+        apply_coop_snapshot(mut s, move sim, tick)
+    } else if kind == NET_KIND_JSON {
+        let text: Option<str> = try { Option.Some<str>(std.text.from_utf8_slice(bytes[8u64..n])?) } catch { _ => Option.None }
+        let .Some(txt) = text else { return }
+        let err = json_error_field(txt)
+        if err.len() > 0u64 {
+            s.coop_error = err
+            return
+        }
+        let msg: Option<SyncIdleMsg> = try { Option.Some<SyncIdleMsg>(std.json.decode<SyncIdleMsg>(txt)?) } catch { _ => Option.None }
+        let .Some(m) = msg else { return }
+        apply_sync_idle(mut s, move m)
+    }
+}
+
+fn apply_coop_snapshot(mut s: App, move sim: lh.core.Sim, tick: u32) {
+    if s.has_snapshot && tick < s.last_snapshot_tick { return }
+    let first = !s.has_snapshot
+    s.sim = sim
+    s.has_sim = true
+    s.has_snapshot = true
+    s.last_snapshot_tick = tick
+    if s.terrain_map != s.sim.map_id {
+        s.terrain = lh.render.build_terrain(lh.core.map_def(s.sim.map_id))
+        s.terrain_map = s.sim.map_id
+    }
+    if first {
+        s.fx = lh.render.FxState {}
+        s.cam = lh.render.Camera { cx: s.sim.hearth_x, cz: s.sim.hearth_z, zoom: lh.render.default_zoom(s.view_w, s.view_h), vw: s.view_w, vh: s.view_h }
+        s.cursor_wx = s.sim.hearth_x
+        s.cursor_wz = s.sim.hearth_z
+        s.acc_ns = 0u64
+    }
+    coop_consume_events(mut s)
+    s.coop_error = ""
+}
+
+fn coop_consume_events(mut s: App) {
+    let n = s.sim.events.len()
+    if n == 0u64 { return }
+    s.audio_clock += 1u32
+    s.hearth_hit_age += 0.0333333
+    audio_events(mut s)
+    lh.render.fx_apply_events(mut s.fx, s.sim.events)
+    s.sim.events.clear()
+}
+
+fn apply_sync_idle(mut s: App, move m: SyncIdleMsg) {
+    s.save = m.crew
+    s.crew_night = m.night
+    if m.phase == "dawn" {
+        s.crew_phase = COOP_PHASE_DAWN
+        s.dawn_night = m.dawn.night
+        s.dawn_kills = m.dawn.kills
+        s.dawn_xp = m.dawn.xp
+        s.dawn_scrap = m.dawn.scrap
+        s.dawn_unlock = m.dawn.unlock
+        s.dawn_cleared_campaign = m.dawn.cleared
+        s.dawn_time_s = m.dawn.time_s
+        s.offer_member = s.crew_member.to_u64()
+        s.offers = offers_for(m.offers, s.crew_member)
+        let mi = s.crew_member.to_u64()
+        if mi < s.save.members.len() && s.save.members[mi].pending_picks == 0u8 {
+            s.offers = [255, 255, 255]
+        }
+        if s.screen != SCREEN_DAWN {
+            s.has_sim = false
+            s.paused = false
+            s.build_open = false
+            s.pointer_down = false
+            s.fire_hold = false
+            s.walk_hold = false
+            s.screen = SCREEN_DAWN
+            audio_play_dawn(mut s)
+        }
+        s.coop_error = ""
+    } else if m.phase == "defeat" {
+        s.crew_phase = COOP_PHASE_DEFEAT
+        s.defeat_reason = m.defeat.reason
+        s.defeat_kills = m.defeat.kills
+        s.defeat_wave = m.defeat.wave
+        s.defeat_night = m.defeat.night
+        s.offers = [255, 255, 255]
+        s.offer_member = s.crew_member.to_u64()
+        if s.screen != SCREEN_DEFEAT {
+            s.has_sim = false
+            s.paused = false
+            s.build_open = false
+            s.pointer_down = false
+            s.fire_hold = false
+            s.walk_hold = false
+            s.screen = SCREEN_DEFEAT
+            audio_play_defeat(mut s)
+        }
+        s.coop_error = ""
+    } else if m.phase == "lobby" {
+        s.crew_phase = COOP_PHASE_LOBBY
+        s.offers = [255, 255, 255]
+        if s.screen == SCREEN_GAME || s.screen == SCREEN_DAWN || s.screen == SCREEN_DEFEAT {
+            s.has_sim = false
+            s.has_snapshot = false
+            s.last_snapshot_tick = 0u32
+            s.paused = false
+            s.build_open = false
+            s.screen = SCREEN_LOBBY
+            s.last_lobby_send_ns = 0u64
+        }
+        s.coop_error = ""
+    } else if m.phase == "playing" {
+        s.crew_phase = COOP_PHASE_PLAYING
+        if s.screen != SCREEN_GAME { enter_coop_game(mut s) }
+        s.coop_error = ""
+    }
+}
+
+// ---------------------------------------------------------------- local flow helpers
+
+pub fn enter_coop_game(mut s: App) {
+    s.screen = SCREEN_GAME
+    s.has_sim = false
+    s.has_snapshot = false
+    s.last_snapshot_tick = 0u32
+    s.paused = false
+    s.build_open = false
+    s.build_pad = lh.core.NO_PAD
+    s.pointer_down = false
+    s.fire_hold = false
+    s.walk_hold = false
+    s.interact_latch = false
+    s.e_ability = false
+    s.e_interact = false
+    s.e_dodge = false
+    s.e_medkit = false
+    s.e_swap = false
+    s.e_ready = false
+    s.e_build_choice = 0u8
+    s.e_build_pad = lh.core.NO_PAD
+    s.fx = lh.render.FxState {}
+    s.cam = lh.render.Camera { cx: 28.0, cz: 24.0, zoom: lh.render.default_zoom(s.view_w, s.view_h), vw: s.view_w, vh: s.view_h }
+    s.cursor_sx = s.view_w * 0.5
+    s.cursor_sy = s.view_h * 0.5
+    s.cursor_wx = 28.0
+    s.cursor_wz = 24.0
+    s.last_now_ns = 0u64
+    s.last_sync_send_ns = 0u64
+    s.sync_inflight = false
+    s.coop_busy = false
+    s.coop_error = ""
+    s.lobby_inflight = false
+}
+
+/// Restores the solo save backup and clears every co-op field (after Leave / from game).
+pub fn coop_local_exit(mut s: App) {
+    if s.solo_saved_backup {
+        if s.solo_had_save {
+            let (sv, ok) = decode_save_or(s.solo_backup)
+            if ok {
+                s.save = sv
+                s.has_save = true
+                s.difficulty_pick = s.save.difficulty
+                s.night_pick = if s.save.campaign_night > 12u8 { 12u8 } else { s.save.campaign_night }
+            }
+        } else {
+            s.save = lh.core.RunSave {}
+            s.has_save = false
+        }
+    }
+    s.solo_saved_backup = false
+    s.solo_backup = ""
+    s.coop_mode = false
+    s.crew_code = ""
+    s.crew_member = 0u8
+    s.crew_token = 0u64
+    s.crew_phase = COOP_PHASE_LOBBY
+    s.crew_night = 1u8
+    s.crew_members = []
+    s.coop_busy = false
+    s.lobby_inflight = false
+    s.sync_inflight = false
+    s.pending_action_kind = ACT_NONE
+    s.pending_action_id = ""
+    s.pending_body = ""
+    s.has_sim = false
+    s.has_snapshot = false
+    s.last_snapshot_tick = 0u32
+    s.offers = [255, 255, 255]
+    s.offer_member = 0u64
+    s.paused = false
+    s.build_open = false
+    s.pointer_down = false
+    s.fire_hold = false
+    s.walk_hold = false
+    s.interact_latch = false
+    s.coop_error = ""
+    s.screen = SCREEN_LOBBY
+    s.last_lobby_send_ns = 0u64
+    s.last_sync_send_ns = 0u64
+}
+
+pub fn coop_leave_now(mut s: App) {
+    if s.coop_mode { coop_send_leave(mut s) }
+    coop_local_exit(mut s)
+}
+
+/// Saved helper: the local input flags for the current frame (tests + sync).
+pub fn coop_self_member(s: App) -> u8 {
+    if s.coop_mode { s.crew_member } else { 0u8 }
+}
+
+pub fn coop_member_name(s: App) -> str {
+    let i = s.crew_member.to_u64()
+    if i < s.crew_members.len() { return s.crew_members[i].name.clone() }
+    if i < s.save.members.len() { return s.save.members[i].name.clone() }
+    "Warden"
+}
+
+pub fn coop_phase_name(p: u8) -> str {
+    if p == COOP_PHASE_PLAYING { return "playing" }
+    if p == COOP_PHASE_DAWN { return "dawn" }
+    if p == COOP_PHASE_DEFEAT { return "defeat" }
+    "lobby"
+}
+
+pub fn coop_all_connected_ready(s: App) -> bool {
+    let connected = 0u32
+    let unready = false
+    for i in 0..s.crew_members.len() {
+        let m = s.crew_members[i]
+        if m.connected {
+            connected += 1u32
+            if !m.ready { unready = true }
+        }
+    }
+    if connected == 0u32 { return false }
+    if connected == 1u32 { return true }
+    !unready
+}
+
+// ---------------------------------------------------------------- tick drivers
+
+pub fn coop_idle_tick(mut s: App, now: u64) {
+    if !s.coop_mode || !s.web_mode { return }
+    if s.screen == SCREEN_LOBBY && s.crew_phase == COOP_PHASE_LOBBY {
+        if !s.lobby_inflight && (s.last_lobby_send_ns == 0u64 || now >= s.last_lobby_send_ns + 500_000_000u64) {
+            s.last_lobby_send_ns = now
+            coop_send_lobby(mut s)
+        }
+    }
+    if s.screen == SCREEN_DAWN || s.screen == SCREEN_DEFEAT {
+        if !s.sync_inflight && (s.last_sync_send_ns == 0u64 || now >= s.last_sync_send_ns + 400_000_000u64) {
+            s.last_sync_send_ns = now
+            coop_send_sync(mut s)
+        }
+    }
+}
+
+fn coop_net_tick(mut s: App, now: u64) {
+    if !s.web_mode || !s.coop_mode { return }
+    if s.sync_inflight {
+        if s.last_sync_send_ns != 0u64 && now > s.last_sync_send_ns + 2_000_000_000u64 { s.sync_inflight = false }
+        if s.sync_inflight { return }
+    }
+    if s.last_sync_send_ns == 0u64 || now >= s.last_sync_send_ns + 40_000_000u64 {
+        s.last_sync_send_ns = now
+        coop_send_sync(mut s)
+    }
+}
+
+/// Remote-mode game tick: no local sim steps; polls /api/sync at ~25 Hz, steps fx/camera/audio.
+pub fn coop_game_tick(mut s: App, now_hint: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
+    let now = game_now(s)
+    if s.last_now_ns == 0u64 || now <= s.last_now_ns {
+        s.last_now_ns = now
+        coop_net_tick(mut s, now)
+        s.tick_running = true
+        cmds.after(std.time.millis(15), Msg.Tick(0u64))
+        return
+    }
+    let dt_ns = now - s.last_now_ns
+    if dt_ns > 150_000_000u64 { dt_ns = 150_000_000u64 }
+    s.last_now_ns = now
+    if dt_ns > 0u64 {
+        let fps = 1_000_000_000.0 / dt_ns.to_f32()
+        s.fps_value = s.fps_value * 0.9 + fps * 0.1
+    }
+    let dt_s = dt_ns.to_f32() / 1_000_000_000.0
+    coop_net_tick(mut s, now)
+    if s.has_sim && !s.paused {
+        lh.render.fx_step(mut s.fx, dt_s, s.sim)
+        update_camera(mut s, dt_s)
+    }
+    audio_music_tick(mut s, dt_s)
+    s.tick_running = true
+    cmds.after(std.time.millis(15), Msg.Tick(0u64))
+}
