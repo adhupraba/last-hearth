@@ -1,0 +1,159 @@
+# Rendering — 2.5D vector diorama in Blood
+
+The world is drawn as coloured triangles through the `ui` renderer's triangle plane; menus and
+HUD are ordinary `ui` widgets drawn on top. `lh.render` is pure (caps: []): it turns a `Sim`
+into a `Frame` of triangles in screen pixels; `lh.client` converts each to `ui.engine.TriInst`
+and feeds them to `v.tris`. Audio/feel effects that are screen-space (vignette) are `ui` nodes.
+
+## 1. Camera (`lh.render.camera`)
+
+```blood
+pub const PITCH_SIN: f32 = 0.8192
+pub const PITCH_COS: f32 = 0.5736
+pub const YAW_SIN: f32 = 0.4695
+pub const YAW_COS: f32 = 0.8829
+
+pub struct Camera { cx: f32, cz: f32, zoom: f32, vw: f32, vh: f32, shake_x: f32, shake_z: f32 }
+pub struct P2 { x: f32, y: f32 }
+
+pub fn default_zoom(vw: f32, vh: f32) -> f32
+pub fn project(c: Camera, x: f32, y: f32, z: f32) -> P2
+pub fn unproject_ground(c: Camera, sx: f32, sy: f32) -> P2      // world x,z at y = 0
+pub fn depth(c: Camera, x: f32, z: f32) -> f32                   // rz, larger = nearer
+pub fn clamp_camera(cx: f32, cz: f32, zoom: f32, vw: f32, vh: f32, bounds_x: f32, bounds_z: f32) -> (f32, f32)
+```
+
+Projection math is fixed by `02_direction/output/art_direction.md §1` (must match exactly).
+`shake_x/shake_z` are added to `cx/cz` in world metres (≈ pixels/zoom), from `FxState`.
+
+## 2. Frame types (`lh.render.frame`)
+
+```blood
+pub struct Tri { ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32,
+                 ca: u32, cb: u32, cc: u32 }   // u32 = 0xRRGGBBAA straight-alpha sRGB
+pub struct Frame { tris: Vec<Tri> }
+pub fn build_frame(sim: Sim, cam: Camera, fx: &FxState, terrain: &TerrainCache) -> Frame
+```
+
+- Colour packing helpers: `rgb(hex, alpha) -> u32`; shading `shade(col: u32, k: f32) -> u32`
+  (multiplies RGB, keeps alpha); mixing `mix(a, b, t)`.
+- Vertex colour `0xRRGGBBAA` is sRGB, straight alpha. The client converts to `ui.engine.TriInst`
+  linear **premultiplied** half-floats (`ink_a/b/c`): sRGB → linear via the standard IEC curve,
+  rgb × alpha, alpha as-is, written with `std.f16`/`std.simd.f16x4` (exact helper name confirmed
+  by the web/native spike; see `conventions.md`).
+- No `Map` iteration; everything is indexed vectors. `@budget(max_heap_allocs: 0)` on
+  projection and triangle emit helpers.
+
+## 3. Static terrain and props (cached per map)
+
+- `TerrainCache { map_id: u8, tris: Vec<Tri> }` built once by `build_terrain(map: MapDef, vw, vh)`?
+  No — cache in **world-local metres projected only at draw**? Projection needs camera, so cache
+  world-space geometry instead: `TerrainCache` holds pre-shaded, world-space triangle lists
+  (x, z, y, colour) grouped by kind, and `build_frame` projects them. For v1 simplicity:
+  terrain triangles are projected each frame from compact `WorldTri { ax,az,ay, bx,bz,by, cx,cz,cy,
+  color }` arrays (1120 terrain + ~480 prop + ~140 structure tris ≈ 1.7k projections/frame, cheap).
+- **Ground:** 2 m cells (`GROUND_CELL = 2.0`), 28 × 20 = 560 cells = 1120 tris. Base colour from
+  biome `ground`/`ground_hi`; variation from `noise` seeded by map id (cheap value hash, ±6%).
+- **Decals (flat, y = 0.02):** roads/lots from `MapDef.roads` rects (as two triangles each),
+  lane arrows/dashes, cracks, puddles, grass tufts (tiny tris), blood stains. Emitted right after
+  terrain, before standing things.
+- **Props:** every `MapDef.props` (houses, containers, cars, trees, tents, poles) has a world
+  footprint + height; emitted as boxes or tree shapes (see art direction) and sorted with
+  standing entities by `rz` (max corner depth of footprint). Precompute per-prop triangle list
+  once per map into `PropMesh` arrays.
+- **Pads:** 14 rings at y = 0.03: 12-gon outline (12 thin quads = 24 tris, or 12 tris for a
+  filled faint disc when empty). Empty pad: `line` colour at 35% alpha; highlighted when the
+  local player is within 2.2 m (`amber` @ 70%); occupied pads draw no ring.
+
+## 4. Standing layer (world → projected, sorted by depth)
+
+`build_frame` collects `StandItem { depth: f32, kind, index }` for props, structures, crates,
+zombies, players, downed players, corpses — sorts ascending depth (stable by id tiebreak) — then
+emits each item's triangles. Implementation may instead build an array of "draw closures" — in
+Blood use an enum of (kind, index) and a match.
+
+### Box emitter (structures, crates, props, cars, tents)
+`emit_box(out, cam, x, z, half_w, half_d, height, col_front, col_top, col_side, light)`:
+- 8 corners; project bottom and top quads; test each face's 2D winding (clockwise = front-facing);
+  emit top + visible sides (with yaw 28°: front (z+) and one side (x− or x+)). Shade per face from
+  the lighting model in art direction §3 (`light` computed once per structure position, cheap).
+- Footprint sits on `rz` of its centre for sorting. HP bar (only when damaged): tiny two-quad bar
+  floating 0.5 m above the top, drawn in the FX/overlay pass (always visible, not occluded).
+
+### Billboard emitters (units)
+All units are upright triangles in screen space: project ground point → `(sx, sy)`; scale
+`u = zoom`; height in px = `height_m · zoom · 0.92`; lateral px = `lateral_m · zoom`.
+Each template emits 8–16 tris from local `(lx, ly)` coordinates (lx = lateral fraction of width,
+ly = height fraction 0..1, origin at feet centre). Templates (see art direction §4):
+`emit_player`, `emit_zombie(kind)`, `emit_boss`, `emit_crate`, `emit_shadow(radius, alpha)`.
+Per-unit shade: `k = light_at(x, z)`; flash white when `fx.flash(id) > 0`; elite/boss rim tris in
+`elite_rim`. Walk animation: limb offsets from `sin(sim.tick * freq + phase)` where phase comes
+from entity id — deterministic, no per-entity fx state needed.
+
+## 5. FX and overlays (`lh.render.fx`)
+
+`FxState` (client-owned, advanced each UI frame with dt and sim events): particles, tracers,
+rings, slashes, flashes, decals, screen shake, flame tongues. Pure data; `fx_step(mut fx, events,
+dt)`, `fx_apply_events(mut fx, events)`, `fx_shake(fx) -> (f32, f32)`.
+
+| Effect | Trigger | Rendering |
+|---|---|---|
+| Tracer | `Shot` (non-flamer/launcher) | thin quad from muzzle to hit/max range, 0.05 s, 60% alpha |
+| Muzzle star | `Shot`/`Melee` | 3 tris at muzzle, 0.06 s |
+| Slash arc | `Melee` | 5-tri arc in front, 0.12 s, class tint |
+| Flame cone | flamer firing (state) | 3–6 flickering tris between muzzle and 8 m, ember/amber |
+| Pellet fan | shotgun shot | 7 tracers |
+| Grenade | launcher firing + projectile in sim | triangle projectile + landing ring |
+| Explosion | `Explosion` | 8-tri expanding ring + 10 ember shards, 0.3 s |
+| Acid pool | sim pools | 16-gon `acid` @ 35%, bubbles |
+| Hit burst | `Hit` | 3–5 small tris; crit adds 4-point spark; structure hit adds sparks |
+| Blood stain | `ZombieDied` | 3 dark-red decal tris, 6 s, max 40 decals |
+| Hearth pulse | `HearthHit` | expanding crimson ring, 0.4 s; camera shake 3 px |
+| Shock chain | coil fire event | 3 short violet zigzag tris between targets, 0.12 s |
+| Boss slam | boss attack | ring + shake 6 px |
+| Spawn embers | night ambient | 24 drifting ember tris around the Hearth and edges |
+
+Hard caps: 400 particles, 60 decals, 80 tracers (drop oldest). Particle update is allocation-free
+(`Vec` reused, truncate).
+
+## 6. Conversion to `ui.TriInst` (client)
+
+```blood
+// lh.client.game_view
+pub fn mesh_to_ui(frame: Frame) -> Vec<ui.engine.TriInst>
+```
+
+- `TriInst { a: simd<f32,2>, b, c, ink_a: simd<f16,4>, ink_b, ink_c, meta }`. Set `meta` to
+  `[NO_CLIP, flags|TRI_BAND_MASK?, 0, 0]` — use the constants in `ui.engine` (see
+  `pkg/ui/gpu/abi.blood`); simplest valid value is clip `NO_CLIP` and band 0. Triangles are
+  emitted in painter order (no per-tri sort by `ui`).
+- Convert colour: `srgb_to_linear(c)`, premultiply, `f32 → f16`.
+- The world container is a full-window `ui` box; call `v.tris(instances)` inside it, then draw
+  HUD overlay nodes after it (normal `ui` layout). `ui` preserves declaration order, so world
+  triangles stay below HUD panels.
+- Tests in `lh.client` cover conversion and a headless `v.tris` frame (`ui.Scene` + `FakeShell`)
+  asserting the tri count.
+
+## 7. Budgets and verification
+
+- Worst-case frame: terrain 1120 + decals 250 + props ~500 + structures 14×12=170 + zombie
+  billboards 350×12=4200 + players 4×16=64 + shadows 370×4=1480? → **shadows must be cheap**:
+  use a single ellipse quad (2 tris) per unit; 370×2 = 740. FX ≤ 400. Total ≈ 7,100 — trim the
+  unit template to 9 tris (350×9=3150) → total ≈ 6,000. Target ≤ 6,500.
+- `render` tests assert: projection↔unprojection round-trip error < 0.01 m; `build_frame` on a
+  peak synthetic state ≤ 6,500 tris; no NaN/Inf pixels from off-map units; far units are drawn
+  before near ones (depth monotonic check on a sample); terrain cache stable.
+- Performance is measured in the client benchmark test (200 iterations of `build_frame` in
+  native) and in the browser playtest (FPS overlay + `performance.now` around step/render when
+  debug flag set).
+
+## 8. UI shell integration notes
+
+- HUD/menus/overlays are normal `ui` nodes per `02_direction/output/ux_direction.md`; theme
+  colours come from `lh.client.theme` tokens (matching the palette hex table).
+- The world viewport listens for pointer input via `v.on_input` (`Move`, `Down`, `Up`, `Cancel`,
+  `Key`), using `ui.InputEvent` coordinates. UI buttons/dialogs are declared later so they hit-
+  test above the world.
+- Frame loop: self-scheduled `Tick` message every 16 ms (`cmds.after(std.time.millis(16), .Tick)`)
+  drives fixed-step sim + fx + redraw. On wasm the `ui.web` host sleeps until the `after`
+  deadline (`wakeup.at`), so idle menu screens cost nothing.

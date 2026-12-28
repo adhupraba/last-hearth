@@ -1,0 +1,27 @@
+# worktrees live inside this checkout on purpose, never committed
+.worktrees/
+
+# build outputs
+build/
+dist/
+out/
+target/
+*.wasm
+*.o
+*.so
+*.dylib
+*.dll
+*.exe
+*.a
+
+# tooling / local
+node_modules/
+.DS_Store
+*.log
+*.tmp
+.blood-store/
+.blood-cache/
+blood-store/
+web/vendor/.cache/
+05_playtest/screenshots/
+.playwright/
