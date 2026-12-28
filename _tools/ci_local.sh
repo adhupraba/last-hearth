@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Local CI matrix for LAST HEARTH. Run from the repo root on `main`.
+#   bash _tools/ci_local.sh [--quick]
+# Logs everything to 05_playtest/output/verify.log and prints a pass/fail table.
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+export PATH="$HOME/.blood/bin:$PATH"
+LOG="$ROOT/05_playtest/output/verify.log"
+mkdir -p "$ROOT/05_playtest/output" "$ROOT/build"
+: > "$LOG"
+FAILS=0
+QUICK=0
+[ "${1:-}" = "--quick" ] && QUICK=1
+
+step() {
+  local name="$1"; shift
+  echo "" | tee -a "$LOG"
+  echo "=== $name ===" | tee -a "$LOG"
+  if "$@" >>"$LOG" 2>&1; then
+    echo "PASS  $name"
+  else
+    echo "FAIL  $name"
+    FAILS=$((FAILS+1))
+  fi
+}
+
+step "docs links" python3 -I _tools/links.py
+step "blood check" bash -c 'cd game && blood check'
+step "blood test" bash -c 'cd game && blood test'
+if [ -f _tools/build_web.sh ]; then
+  step "build web wasm" bash _tools/build_web.sh
+fi
+step "build native client" bash -c 'cd game && blood build lh.client.main -o ../build/last-hearth'
+if [ -f game/server/main.blood ] && ! grep -q "placeholder" game/server/main.blood; then
+  step "build server" bash -c 'cd game && blood build lh.server.main -o ../build/last-hearth-server'
+fi
+if [ "$QUICK" -eq 0 ] && [ -f _tools/playtest_web.mjs ]; then
+  step "browser smoke" node _tools/playtest_web.mjs --smoke
+fi
+
+echo ""
+if [ "$FAILS" -eq 0 ]; then
+  echo "CI: PASS (full log: $LOG)"
+else
+  echo "CI: $FAILS step(s) failed (full log: $LOG)"
+fi
+exit "$FAILS"

@@ -1,0 +1,269 @@
+namespace lh.render
+
+// FX draw pass: ground decals, rings, tracers, flame cones, projectiles, slashes, muzzle
+// stars, particles and ambient embers. 03_engineering/output/rendering.md §5.
+
+/// Blood stains and scorch marks from `FxState.decals` (flat ground layer, drawn before units).
+pub fn emit_fx_decals(mut out: Frame, ctx: Ctx, cam: Camera, fx: FxState) {
+    for i in 0..fx.decals.len() {
+        let d = fx.decals[i]
+        let fade = lh.core.clampf(d.life / 1.2, 0.0, 1.0)
+        let base_a = (d.col & 255u32).to_f32()
+        let a = (base_a * (0.22 + 0.78 * fade)).to_u8()
+        let col = with_alpha(d.col, a)
+        let look = ctx.look(d.x, d.z)
+        if d.kind == DK_BLOOD {
+            // 3 dark-red petal triangles from the decal seed
+            let h = hash64(d.seed.to_u64().wrapping_mul(0x9E3779B97F4A7C15u64).wrapping_add(7u64))
+            for k in 0..3u64 {
+                let i0 = ((h >> (k * 5u64)) & 15u64) % 12u64
+                let i1 = (i0 + 3u64) % 12u64
+                let r = d.r * (0.70 + 0.30 * ((h >> (k * 3u64 + 1u64)) & 7u64).to_f32() * 0.1428)
+                let p0 = project(cam, d.x, 0.022, d.z)
+                let p1 = project(cam, d.x + COS12[i0] * r, 0.022, d.z + SIN12[i0] * r)
+                let p2 = project(cam, d.x + COS12[i1] * r * 0.72, 0.022, d.z + SIN12[i1] * r * 0.72)
+                push_tri(mut out, p0.x, p0.y, p1.x, p1.y, p2.x, p2.y, look.glow(col))
+            }
+        } else {
+            // scorch: dark 2-tri diamond
+            let r = d.r
+            let p0 = project(cam, d.x - r, 0.021, d.z)
+            let p1 = project(cam, d.x, 0.021, d.z - r * 0.55)
+            let p2 = project(cam, d.x + r, 0.021, d.z)
+            let p3 = project(cam, d.x, 0.021, d.z + r * 0.55)
+            let c = look.glow(col)
+            push_tri(mut out, p0.x, p0.y, p1.x, p1.y, p2.x, p2.y, c)
+            push_tri(mut out, p0.x, p0.y, p2.x, p2.y, p3.x, p3.y, c)
+        }
+    }
+}
+
+/// Airborne FX layer: rings, tracers, flame cones, projectiles, slashes, flashes, particles,
+/// ambient embers. Emitted after the standing layer and the Hearth.
+pub fn emit_fx(mut out: Frame, ctx: Ctx, cam: Camera, sim: lh.core.Sim, fx: FxState) {
+    let zoom = cam.zoom
+    // expanding rings / discs (ground)
+    for i in 0..fx.rings.len() {
+        let r = fx.rings[i]
+        let frac = lh.core.clampf(r.life / r.max_life, 0.0, 1.0)
+        let rad = r.r0 + (r.r1 - r.r0) * (1.0 - frac)
+        let a = ((r.col & 255u32).to_f32() * frac).to_u8()
+        let c = ctx.look(r.x, r.z).glow(with_alpha(r.col, a))
+        if r.kind == RK_DISC {
+            push_ground_fan(mut out, cam, r.x, r.z, rad, r.y, c, 8u64)
+        } else {
+            let w = r.width
+            push_ground_ring(mut out, cam, r.x, r.z, std.f32.max(rad - w, 0.0), rad, r.y, c, 1)
+        }
+    }
+    // tracers and shock chains
+    for i in 0..fx.tracers.len() {
+        let t = fx.tracers[i]
+        let frac = lh.core.clampf(t.life / t.max_life, 0.0, 1.0)
+        let a = ((t.col & 255u32).to_f32() * (0.35 + 0.65 * frac)).to_u8()
+        let col = if ctx.fog_on { ctx.look(t.ax, t.az).glow(with_alpha(t.col, a)) } else { with_alpha(t.col, a) }
+        let p0 = project(cam, t.ax, t.ay, t.az)
+        let p1 = project(cam, t.bx, t.by, t.bz)
+        let dx = p1.x - p0.x
+        let dy = p1.y - p0.y
+        let len = std.f32.sqrt(dx * dx + dy * dy)
+        if len < 0.5 { continue }
+        if t.kind == TK_SHOCK {
+            // 3 zigzag quads (6 tris) in violet
+            let w = std.f32.max(t.width * zoom, 1.4)
+            let nx = -dy / len
+            let ny = dx / len
+            let off = 0.24 * zoom
+            let px0 = p0.x + nx * off
+            let py0 = p0.y + ny * off
+            let px1 = p0.x + (dx / 3.0) - nx * off
+            let py1 = p0.y + (dy / 3.0) - ny * off
+            let px2 = p0.x + (dx * 2.0 / 3.0) + nx * off
+            let py2 = p0.y + (dy * 2.0 / 3.0) + ny * off
+            let px3 = p1.x - nx * off
+            let py3 = p1.y - ny * off
+            for k in 0..3u64 {
+                let ax = if k == 0u64 { px0 } else if k == 1u64 { px1 } else { px2 }
+                let ay = if k == 0u64 { py0 } else if k == 1u64 { py1 } else { py2 }
+                let bx = if k == 0u64 { px1 } else if k == 1u64 { px2 } else { px3 }
+                let by = if k == 0u64 { py1 } else if k == 1u64 { py2 } else { py3 }
+                let sx = bx - ax
+                let sy = by - ay
+                let sl = std.f32.sqrt(sx * sx + sy * sy)
+                let px = -sy / sl * w
+                let py = sx / sl * w
+                push_quad(mut out, ax + px, ay + py, bx + px, by + py, bx - px, by - py, ax - px, ay - py, col)
+            }
+        } else {
+            let w = std.f32.max(t.width * zoom, 1.1)
+            let nx = -dy / len * w
+            let ny = dx / len * w
+            push_quad(mut out, p0.x + nx, p0.y + ny, p1.x + nx, p1.y + ny, p1.x - nx, p1.y - ny, p0.x - nx, p0.y - ny, col)
+        }
+    }
+    // flamer cones for players that fired recently (fx.flame_t)
+    for i in 0..4u64 {
+        if fx.flame_t[i] <= 0.0 { continue }
+        let p = sim.players[i]
+        if !p.active || !p.alive { continue }
+        let fl = std.f32.sqrt(p.face_x * p.face_x + p.face_z * p.face_z)
+        if fl < 0.001 { continue }
+        let dx = p.face_x / fl
+        let dz = p.face_z / fl
+        let px = -dz
+        let pz = dx
+        let ox = p.x + dx * 0.55
+        let oz = p.z + dz * 0.55
+        let jig = hash_signed(ctx.tick.to_u64() * 29u64 + i * 7u64) * 0.35
+        let o = project(cam, ox, 0.95, oz)
+        let l1 = project(cam, ox + dx * 3.4 + px * 0.55, 0.9, oz + dz * 3.4 + pz * 0.55)
+        let r1 = project(cam, ox + dx * 3.4 - px * 0.55, 0.9, oz + dz * 3.4 - pz * 0.55)
+        let l2 = project(cam, ox + dx * 8.0 + px * 1.45, 0.8, oz + dz * 8.0 + pz * 1.45)
+        let r2 = project(cam, ox + dx * 8.0 - px * 1.45, 0.8, oz + dz * 8.0 - pz * 1.45)
+        let tip = project(cam, ox + dx * (8.0 + jig), 0.95, oz + dz * (8.0 + jig))
+        let c_ember = with_alpha(PAL_EMBER, 0x80)
+        let c_amber = with_alpha(PAL_AMBER, 0x80)
+        let c_core = with_alpha(PAL_AMBER, 0x9C)
+        push_tri(mut out, o.x, o.y, l1.x, l1.y, r1.x, r1.y, c_ember)
+        push_tri(mut out, l1.x, l1.y, r1.x, r1.y, r2.x, r2.y, c_ember)
+        push_tri(mut out, l1.x, l1.y, r2.x, r2.y, l2.x, l2.y, c_ember)
+        push_tri(mut out, o.x, o.y, tip.x, tip.y, l1.x, l1.y, c_amber)
+        push_tri(mut out, o.x, o.y, r1.x, r1.y, tip.x, tip.y, c_core)
+    }
+    // projectiles: grenades (triangle + landing ring) and acid globs
+    for i in 0..sim.projectiles.len() {
+        let pr = sim.projectiles[i]
+        let dur = if pr.dur > 0.001 { pr.dur } else { 0.5 }
+        let tt = lh.core.clampf(pr.t / dur, 0.0, 1.0)
+        let wx = pr.sx + (pr.tx - pr.sx) * tt
+        let wz = pr.sz + (pr.tz - pr.sz) * tt
+        let wy = 0.35 + std.f32.sin(tt * 3.1415927) * 1.3
+        let s = project(cam, wx, wy, wz)
+        if pr.kind == lh.core.PROJ_GRENADE {
+            let body = ctx.look(wx, wz).glow(mix(PAL_INK, PAL_BONE_DIM, 0.45))
+            let spark = ctx.look(wx, wz).glow(PAL_EMBER)
+            push_local_tri(mut out, s.x, s.y, zoom, zoom * BILL_Y, 0.0, 0.16, -0.12, -0.10, 0.12, -0.10, body, body, body)
+            push_local_tri(mut out, s.x, s.y, zoom, zoom * BILL_Y, 0.0, 0.24, 0.10, 0.04, 0.02, -0.02, spark, spark, spark)
+            let ringc = with_alpha(PAL_CRIMSON, 0xAA)
+            push_ground_ring(mut out, cam, pr.tx, pr.tz, std.f32.max(pr.radius - 0.08, 0.1), pr.radius, 0.05, ringc, 2)
+        } else {
+            let c = ctx.look(wx, wz).glow(with_alpha(PAL_ACID, 0xDD))
+            push_local_tri(mut out, s.x, s.y, zoom, zoom * BILL_Y, 0.0, 0.17, -0.13, 0.0, 0.0, -0.15, c, c, c)
+            push_local_tri(mut out, s.x, s.y, zoom, zoom * BILL_Y, 0.0, 0.17, 0.13, 0.0, 0.0, -0.15, c, c, c)
+            let trail = ctx.look(wx, wz).glow(with_alpha(PAL_ACID, 0x66))
+            let mid = project(cam, (wei_x(pr, tt)), wy + 0.25, wei_z(pr, tt))
+            push_local_tri(mut out, mid.x, mid.y, zoom, zoom * BILL_Y, -0.07, 0.0, 0.07, 0.0, 0.0, 0.10, trail, trail, trail)
+        }
+    }
+    // melee slash arcs: 5 tris in front of the attacker
+    for i in 0..fx.slashes.len() {
+        let s = fx.slashes[i]
+        let frac = lh.core.clampf(s.life / s.max_life, 0.0, 1.0)
+        let a = ((s.col & 255u32).to_f32() * frac).to_u8()
+        let c = ctx.look(s.x, s.z).glow(with_alpha(s.col, a))
+        let ang = std.f32.atan2(s.dz, s.dx)
+        let r_out = s.range * (0.62 + 0.38 * frac)
+        let r_in = s.range * 0.40
+        for k in 0..5u64 {
+            let a0 = ang - s.arc * 0.5 + s.arc * (k.to_f32() / 5.0)
+            let a1 = ang - s.arc * 0.5 + s.arc * ((k + 1u64).to_f32() / 5.0)
+            let am = (a0 + a1) * 0.5
+            let pin = project(cam, s.x + std.f32.cos(am) * r_in, 0.95, s.z + std.f32.sin(am) * r_in)
+            let p0 = project(cam, s.x + std.f32.cos(a0) * r_out, 1.0, s.z + std.f32.sin(a0) * r_out)
+            let p1 = project(cam, s.x + std.f32.cos(a1) * r_out, 1.0, s.z + std.f32.sin(a1) * r_out)
+            push_tri(mut out, pin.x, pin.y, p0.x, p0.y, p1.x, p1.y, c)
+        }
+    }
+    // muzzle stars: 3 spike tris each
+    for i in 0..fx.flashes.len() {
+        let f = fx.flashes[i]
+        let frac = lh.core.clampf(f.life / f.max_life, 0.0, 1.0)
+        let a = ((f.col & 255u32).to_f32() * frac).to_u8()
+        let c = ctx.look(f.x, f.z).glow(with_alpha(f.col, a))
+        let p = project(cam, f.x, f.y, f.z)
+        let ux = zoom * f.size
+        let uy = zoom * f.size * BILL_Y
+        for k in 0..3u64 {
+            let ang = 1.5708 + k.to_f32() * 2.0944
+            let ca = std.f32.cos(ang)
+            let sa = std.f32.sin(ang)
+            let tx = ca * 1.0
+            let ty = sa * 1.0
+            let bx = ca * 0.14
+            let by = sa * 0.14
+            let px = -sa * 0.18
+            let py = ca * 0.18
+            push_local_tri(mut out, p.x, p.y, ux, uy, bx + px, by + py, bx - px, by - py, tx, ty, c, c, c)
+        }
+    }
+    // particles: one triangle each, stretched along screen velocity
+    for i in 0..fx.particles.len() {
+        let p = fx.particles[i]
+        let frac = lh.core.clampf(p.life / p.max_life, 0.0, 1.0)
+        let fade = if frac < 0.35 { frac / 0.35 } else { 1.0 }
+        let a = ((p.col & 255u32).to_f32() * fade).to_u8()
+        let col = with_alpha(p.col, a)
+        let c = if ctx.fog_on { ctx.look(p.x, p.z).glow(col) } else { col }
+        let s = project(cam, p.x, p.y, p.z)
+        let sz = std.f32.max(p.size * zoom * (0.45 + 0.55 * frac), 0.8)
+        let vx = p.vx * YAW_COS - p.vz * YAW_SIN
+        let vy = (p.vx * YAW_SIN + p.vz * YAW_COS) * PITCH_SIN - p.vy * PITCH_COS
+        let vl = std.f32.sqrt(vx * vx + vy * vy)
+        let dx = if vl > 0.01 { vx / vl } else { 0.0 }
+        let dy = if vl > 0.01 { vy / vl } else { -1.0 }
+        let px = -dy
+        let py = dx
+        push_tri(mut out, s.x + dx * sz * 1.6, s.y + dy * sz * 1.6, s.x - dx * sz + px * sz * 0.9, s.y - dy * sz + py * sz * 0.9, s.x - dx * sz - px * sz * 0.9, s.y - dy * sz - py * sz * 0.9, c)
+    }
+    emit_embers(mut out, ctx, cam)
+}
+
+priv fn wei_x(p: lh.core.Projectile, tt: f32) -> f32 {
+    let t0 = lh.core.clampf(tt - 0.08, 0.0, 1.0)
+    p.sx + (p.tx - p.sx) * t0
+}
+
+priv fn wei_z(p: lh.core.Projectile, tt: f32) -> f32 {
+    let t0 = lh.core.clampf(tt - 0.08, 0.0, 1.0)
+    p.sz + (p.tz - p.sz) * t0
+}
+
+/// 24 drifting ambient ember triangles: 14 around the Hearth, 10 along the map edges.
+/// Positions come from the tick hash (deterministic, no state); 1 tri each = 24 tris.
+pub fn emit_embers(mut out: Frame, ctx: Ctx, cam: Camera) {
+    let t = ctx.tick.to_f32() * 0.033
+    for k in 0..24u64 {
+        let h = hash64(k.wrapping_mul(0x9E3779B97F4A7C15u64).wrapping_add(0x51u64))
+        let r1 = hash01(h ^ 1u64)
+        let r2 = hash01(h ^ 2u64)
+        let r3 = hash01(h ^ 3u64)
+        let wx: f32 = 0.0
+        let wz: f32 = 0.0
+        let rise = fract(r3 + t * (0.10 + 0.10 * r2))
+        let wy = 0.35 + rise * 3.4
+        if k < 14u64 {
+            let ang = r1 * 6.2831853 + t * 0.22 * (0.6 + r2 * 0.8)
+            let rad = 2.2 + r2 * 6.0 + rise * 0.8
+            wx = ctx.hearth_x + std.f32.cos(ang) * rad
+            wz = ctx.hearth_z + std.f32.sin(ang) * rad
+        } else {
+            // map-edge embers drifting up from the lanes
+            let side = (k % 4u64)
+            let along = fract(r1 + t * 0.014)
+            if side == 0u64 { wx = 2.0 + along * 52.0; wz = 2.0 + r2 * 2.5 }
+            else if side == 1u64 { wx = 2.0 + along * 52.0; wz = 38.0 - r2 * 2.5 }
+            else if side == 2u64 { wx = 2.0 + r2 * 2.5; wz = 2.0 + along * 36.0 }
+            else { wx = 54.0 - r2 * 2.5; wz = 2.0 + along * 36.0 }
+        }
+        let p = project(cam, wx, wy, wz)
+        let col = mix(PAL_AMBER, PAL_EMBER, r2)
+        let a = (110.0 * (1.0 - rise * 0.6)).to_u8()
+        let c = ctx.look(wx, wz).glow(with_alpha(col, a))
+        let sz = 1.2 + r1 * 1.4
+        push_tri(mut out, p.x, p.y - sz * 1.8, p.x - sz, p.y + sz * 0.8, p.x + sz, p.y + sz * 0.8, c)
+    }
+}
+
+priv fn fract(v: f32) -> f32 {
+    v - std.f32.floor(v)
+}

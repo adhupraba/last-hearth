@@ -1,0 +1,107 @@
+namespace lh.render
+
+// Frame and triangle emit helpers — 03_engineering/output/rendering.md §2.
+// Triangles carry straight-alpha sRGB 0xRRGGBBAA colours; the client converts to TriInst.
+
+@derive(Copy)
+pub struct Tri {
+    pub ax: f32 = 0.0
+    pub ay: f32 = 0.0
+    pub bx: f32 = 0.0
+    pub by: f32 = 0.0
+    pub cx: f32 = 0.0
+    pub cy: f32 = 0.0
+    pub ca: u32 = 0
+    pub cb: u32 = 0
+    pub cc: u32 = 0
+}
+
+/// One standing item queued for the depth-sorted pass (rendering.md §4).
+@derive(Copy)
+pub struct StandItem {
+    pub depth: f32 = 0.0
+    pub kind: u8 = 0
+    pub index: u32 = 0
+    pub tie: u32 = 0
+}
+
+/// A frame of painter-ordered triangles. `items` is scratch reused by `build_frame`
+/// (kept on the frame so repeated frames do not reallocate); `Frame {}` is still valid.
+pub struct Frame {
+    pub tris: Vec<Tri> = []
+    pub items: Vec<StandItem> = []
+}
+
+/// Clear the triangle list, keeping capacity (rendering.md §2): method form.
+pub fn Frame.clear(mut f: Frame) {
+    f.tris.clear()
+    f.items.clear()
+}
+
+/// Clear the triangle list, keeping capacity (rendering.md §2): free-function form.
+pub fn clear(mut f: Frame) {
+    f.tris.clear()
+    f.items.clear()
+}
+
+/// Flat-coloured triangle.
+pub fn push_tri(mut f: Frame, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, col: u32) {
+    f.tris.push(Tri { ax, ay, bx, by, cx, cy, ca: col, cb: col, cc: col })
+}
+
+/// Triangle with per-vertex colours.
+pub fn push_tri3(mut f: Frame, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, ca: u32, cb: u32, cc: u32) {
+    f.tris.push(Tri { ax, ay, bx, by, cx, cy, ca, cb, cc })
+}
+
+/// Screen-space quad `a → b → c → d` (2 triangles, flat colour).
+pub fn push_quad(mut f: Frame, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, dx: f32, dy: f32, col: u32) {
+    push_tri(mut f, ax, ay, bx, by, cx, cy, col)
+    push_tri(mut f, ax, ay, cx, cy, dx, dy, col)
+}
+
+/// Ground-aligned world quad at height `y`, corners `(x0,z0)..(x1,z1)` in metres.
+pub fn push_ground_quad(mut f: Frame, cam: Camera, x0: f32, z0: f32, x1: f32, z1: f32, y: f32, col: u32) {
+    let p0 = project(cam, x0, y, z0)
+    let p1 = project(cam, x1, y, z0)
+    let p2 = project(cam, x1, y, z1)
+    let p3 = project(cam, x0, y, z1)
+    push_quad(mut f, p0.x, p0.y, p1.x, p1.y, p2.x, p2.y, p3.x, p3.y, col)
+}
+
+/// Ground-aligned world triangle at height `y` (flat decals, pads).
+pub fn push_ground_tri(mut f: Frame, cam: Camera, x0: f32, z0: f32, x1: f32, z1: f32, x2: f32, z2: f32, y: f32, col: u32) {
+    let p0 = project(cam, x0, y, z0)
+    let p1 = project(cam, x1, y, z1)
+    let p2 = project(cam, x2, y, z2)
+    push_tri(mut f, p0.x, p0.y, p1.x, p1.y, p2.x, p2.y, col)
+}
+
+/// Screen-space triangle from a bottom-left origin using local metres (`lx` right, `ly` up).
+/// `ux` = zoom px/m, `uy` = zoom * 0.92 px/m (vertical squash for upright billboards).
+pub fn push_local_tri(mut f: Frame, ox: f32, oy: f32, ux: f32, uy: f32, x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32, c1: u32, c2: u32, c3: u32) {
+    f.tris.push(Tri {
+        ax: ox + x1 * ux,
+        ay: oy - y1 * uy,
+        bx: ox + x2 * ux,
+        by: oy - y2 * uy,
+        cx: ox + x3 * ux,
+        cy: oy - y3 * uy,
+        ca: c1,
+        cb: c2,
+        cc: c3,
+    })
+}
+
+/// Flat-coloured billboard quad from local metres.
+pub fn push_local_quad(mut f: Frame, ox: f32, oy: f32, ux: f32, uy: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32, col: u32) {
+    push_local_tri(mut f, ox, oy, ux, uy, x0, y0, x1, y1, x2, y2, col, col, col)
+    push_local_tri(mut f, ox, oy, ux, uy, x0, y0, x2, y2, x3, y3, col, col, col)
+}
+
+/// True when any coordinate or colour channel is non-finite (used by tests/guards).
+pub fn tri_is_finite(t: Tri) -> bool {
+    std.f32.is_finite(t.ax) && std.f32.is_finite(t.ay)
+        && std.f32.is_finite(t.bx) && std.f32.is_finite(t.by)
+        && std.f32.is_finite(t.cx) && std.f32.is_finite(t.cy)
+}

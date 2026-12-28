@@ -1,0 +1,13 @@
+/// lh.webprobe: S2 spike package proving the wasm window ABI + JS bridge host path.
+Package {
+    name: "lh.webprobe"
+    entry: "lh.webprobe.web_entry"
+    caps: []
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.tokens", source: .Blood },
+        Dep { name: "motion", source: .Blood },
+        Dep { name: "ui.web", source: .Blood },
+    ]
+    ffi: Ffi { symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*", "lh_outbox_take", "lh_inbox_push"] }
+}

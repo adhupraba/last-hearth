@@ -1,0 +1,381 @@
+namespace lh.render
+
+// Low-level screen/world emitters and unit billboards.
+// 03_engineering/output/rendering.md §4, 02_direction/output/art_direction.md §4.
+
+pub const BILL_Y: f32 = 0.92
+
+// Unit-circle tables (no trig in hot paths).
+pub const COS12: [f32; 12] = [1.0, 0.8660254, 0.5, 0.0, -0.5, -0.8660254, -1.0, -0.8660254, -0.5, 0.0, 0.5, 0.8660254]
+pub const SIN12: [f32; 12] = [0.0, 0.5, 0.8660254, 1.0, 0.8660254, 0.5, 0.0, -0.5, -0.8660254, -1.0, -0.8660254, -0.5]
+pub const COS16: [f32; 16] = [1.0, 0.9238795, 0.7071068, 0.3826834, 0.0, -0.3826834, -0.7071068, -0.9238795, -1.0, -0.9238795, -0.7071068, -0.3826834, 0.0, 0.3826834, 0.7071068, 0.9238795]
+pub const SIN16: [f32; 16] = [0.0, 0.3826834, 0.7071068, 0.9238795, 1.0, 0.9238795, 0.7071068, 0.3826834, 0.0, -0.3826834, -0.7071068, -0.9238795, -1.0, -0.9238795, -0.7071068, -0.3826834]
+
+/// Mix toward white by `flash` then light + fog.
+pub fn lc(look: Look, col: u32, flash: f32) -> u32 {
+    let c = if flash > 0.0 { mix(col, PAL_WHITE, lh.core.clampf(flash, 0.0, 1.0)) } else { col }
+    look.lit(c)
+}
+
+/// Project and emit a cached world-space triangle with an already-final colour.
+pub fn emit_world_tri(mut out: Frame, cam: Camera, t: WorldTri, col: u32) {
+    let a = project(cam, t.ax, t.ay, t.az)
+    let b = project(cam, t.bx, t.by, t.bz)
+    let c = project(cam, t.cx, t.cy, t.cz)
+    push_tri(mut out, a.x, a.y, b.x, b.y, c.x, c.y, col)
+}
+
+/// Flat ground shadow: one ellipse quad = 2 tris (rendering.md §7).
+pub fn emit_shadow(mut out: Frame, cam: Camera, x: f32, z: f32, r: f32, col: u32) {
+    let hw = r
+    let hd = r * 0.62
+    let p0 = project(cam, x + YAW_COS * hw, 0.015, z - YAW_SIN * hw)
+    let p1 = project(cam, x + YAW_SIN * hd, 0.015, z + YAW_COS * hd)
+    let p2 = project(cam, x - YAW_COS * hw, 0.015, z + YAW_SIN * hw)
+    let p3 = project(cam, x - YAW_SIN * hd, 0.015, z - YAW_COS * hd)
+    push_quad(mut out, p0.x, p0.y, p1.x, p1.y, p2.x, p2.y, p3.x, p3.y, col)
+}
+
+/// Filled 12-gon ground disc (empty build pads), 12 tris (rendering.md §3).
+pub fn emit_pad(mut out: Frame, cam: Camera, x: f32, z: f32, r: f32, y: f32, col: u32) {
+    let c = project(cam, x, y, z)
+    for k in 0..12u64 {
+        let k2 = (k + 1u64) % 12u64
+        let p0 = project(cam, x + COS12[k] * r, y, z + SIN12[k] * r)
+        let p1 = project(cam, x + COS12[k2] * r, y, z + SIN12[k2] * r)
+        push_tri(mut out, c.x, c.y, p0.x, p0.y, p1.x, p1.y, col)
+    }
+}
+
+/// Flat ground ring built from `step`-spaced vertices of the 12-gon table:
+/// step 1 = 12 segments (24 tris), step 2 = 6 segments (12 tris).
+pub fn push_ground_ring(mut out: Frame, cam: Camera, x: f32, z: f32, r_in: f32, r_out: f32, y: f32, col: u32, step: u64) {
+    let n = 12u64 / step
+    for k in 0..n {
+        let i0 = k * step
+        let i1 = ((k + 1u64) % n) * step
+        let a_in = project(cam, x + COS12[i0] * r_in, y, z + SIN12[i0] * r_in)
+        let a_out = project(cam, x + COS12[i0] * r_out, y, z + SIN12[i0] * r_out)
+        let b_out = project(cam, x + COS12[i1] * r_out, y, z + SIN12[i1] * r_out)
+        let b_in = project(cam, x + COS12[i1] * r_in, y, z + SIN12[i1] * r_in)
+        push_quad(mut out, a_out.x, a_out.y, b_out.x, b_out.y, b_in.x, b_in.y, a_in.x, a_in.y, col)
+    }
+}
+
+/// Filled n-gon ground disc from the 16-gon table (`n` = 12 or 16) — pools, shockwave discs.
+pub fn push_ground_fan(mut out: Frame, cam: Camera, x: f32, z: f32, r: f32, y: f32, col: u32, n: u64) {
+    let c = project(cam, x, y, z)
+    let stride = if n == 16u64 { 1u64 } else if n == 8u64 { 2u64 } else { 1u64 }
+    let use16 = n != 12u64
+    for k in 0..n {
+        let k2 = (k + 1u64) % n
+        let i0 = k * stride
+        let i1 = k2 * stride
+        let ax = if use16 { COS16[i0] } else { COS12[i0] }
+        let az = if use16 { SIN16[i0] } else { SIN12[i0] }
+        let bx = if use16 { COS16[i1] } else { COS12[i1] }
+        let bz = if use16 { SIN16[i1] } else { SIN12[i1] }
+        let p0 = project(cam, x + ax * r, y, z + az * r)
+        let p1 = project(cam, x + bx * r, y, z + bz * r)
+        push_tri(mut out, c.x, c.y, p0.x, p0.y, p1.x, p1.y, col)
+    }
+}
+
+/// Dynamic box: top (optional), front (+z) and right (+x) faces — 4 or 6 tris.
+pub fn emit_box(mut out: Frame, cam: Camera, x: f32, z: f32, hw: f32, hd: f32, y0: f32, y1: f32, c_front: u32, c_top: u32, c_side: u32, with_top: bool) {
+    let x0 = x - hw
+    let x1 = x + hw
+    let z0 = z - hd
+    let z1 = z + hd
+    if with_top {
+        let a = project(cam, x0, y1, z0)
+        let b = project(cam, x1, y1, z0)
+        let c = project(cam, x1, y1, z1)
+        let d = project(cam, x0, y1, z1)
+        push_quad(mut out, a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y, c_top)
+    }
+    let a = project(cam, x0, y0, z1)
+    let b = project(cam, x1, y0, z1)
+    let c = project(cam, x1, y1, z1)
+    let d = project(cam, x0, y1, z1)
+    push_quad(mut out, a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y, c_front)
+    let e = project(cam, x1, y0, z0)
+    let f = project(cam, x1, y0, z1)
+    let g = project(cam, x1, y1, z1)
+    let h = project(cam, x1, y1, z0)
+    push_quad(mut out, e.x, e.y, f.x, f.y, g.x, g.y, h.x, h.y, c_side)
+}
+
+/// Small screen-space bar (HP): dark backing quad + coloured fill quad = 4 tris.
+pub fn emit_bar(mut out: Frame, sx: f32, sy: f32, w: f32, h: f32, frac: f32, col: u32) {
+    push_quad(mut out, sx - w * 0.5, sy, sx + w * 0.5, sy, sx + w * 0.5, sy + h, sx - w * 0.5, sy + h, pack_srgb(0x0B0E13, 0xCC))
+    let fr = lh.core.clampf(frac, 0.0, 1.0)
+    if fr > 0.0 {
+        let x1 = sx - w * 0.5 + w * fr
+        push_quad(mut out, sx - w * 0.5, sy, x1, sy, x1, sy + h, sx - w * 0.5, sy + h, col)
+    }
+}
+
+/// HP bar colour by filled fraction: heal > 50%, gold > 25%, crimson below.
+pub fn hp_color(frac: f32) -> u32 {
+    if frac > 0.5 { PAL_HEAL } else if frac > 0.25 { PAL_GOLD } else { PAL_CRIMSON }
+}
+
+/// Model height in metres for a zombie kind (used for HP bars and shadows).
+pub fn zombie_height(kind: u8) -> f32 {
+    if kind == lh.core.Z_RUNNER { return 1.5 }
+    if kind == lh.core.Z_SPITTER { return 1.7 }
+    if kind == lh.core.Z_BRUTE { return 2.4 }
+    if kind == lh.core.Z_BOSS { return 3.4 }
+    1.6
+}
+
+/// Shadow radius for a zombie kind, scaled up for elites / enraged bosses.
+pub fn zombie_shadow_r(z: lh.core.Zombie) -> f32 {
+    let r = lh.core.zombie_def(z.kind).radius * 1.18
+    if z.boss {
+        if z.enraged { return r * 1.22 }
+        return r * 1.12
+    }
+    if z.elite { return r * 1.14 }
+    r
+}
+
+// ---------------------------------------------------------------- players
+
+/// Player billboard (1.7 m): team ring, legs, torso, head, shoulder/weapon triangle and a
+/// 3-triangle gun along the facing vector; downed pose + crimson ring when downed.
+/// 10 body tris + ring (12) = 22 tris per standing player (rendering.md §4).
+pub fn emit_player(mut out: Frame, ctx: Ctx, cam: Camera, p: lh.core.Player, index: u64, local_player: u8) {
+    if !p.active || !p.alive { return }
+    let look = ctx.look(p.x, p.z)
+    let cc = class_color(p.class_id)
+    let base = project(cam, p.x, 0.0, p.z)
+    let ux = cam.zoom
+    let uy = cam.zoom * BILL_Y
+    let flash = lh.core.clampf(p.hurt_t * 8.0, 0.0, 1.0)
+    // team ring under feet in the class colour
+    push_ground_ring(mut out, cam, p.x, p.z, 0.36, 0.46, 0.04, with_alpha(cc, 0xD8), 2)
+    if index == local_player.to_u64() {
+        push_ground_ring(mut out, cam, p.x, p.z, 0.55, 0.60, 0.04, with_alpha(PAL_BONE, 0x80), 2)
+    }
+    if p.ability_t > 0.0 {
+        push_ground_ring(mut out, cam, p.x, p.z, 0.74, 0.86, 0.045, with_alpha(PAL_AMBER, 0x99), 2)
+    }
+    if p.downed {
+        push_ground_ring(mut out, cam, p.x, p.z, 0.50, 0.64, 0.045, with_alpha(PAL_CRIMSON, 0xCC), 2)
+        let body = lc(look, shade(cc, 0.66), flash)
+        let head = lc(look, PAL_BONE_DIM, flash)
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.52, 0.16, 0.34, 0.05, 0.46, 0.50, body, body, body)
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.30, 0.10, 0.22, 0.80, 0.44, 0.52, body, body, body)
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.02, 0.94, 0.22, 0.80, 0.04, 0.62, head, head, head)
+        return
+    }
+    let alpha = if p.dodge_t > 0.0 { 0x8Cu8 } else { 0xFFu8 }
+    let c_torso = with_alpha(lc(look, cc, flash), alpha)
+    let c_leg = with_alpha(lc(look, shade(cc, 0.60), flash), alpha)
+    let c_head = with_alpha(lc(look, PAL_BONE, flash), alpha)
+    let c_shoulder = with_alpha(lc(look, mix(cc, PAL_BONE, 0.35), flash), alpha)
+    let c_gun = with_alpha(lc(look, mix(PAL_INK, PAL_BONE_DIM, 0.55), flash), alpha)
+    let ph = p.class_id.to_f32() * 1.7 + index.to_f32() * 2.3
+    let sw = std.f32.sin(ctx.tick.to_f32() * 0.20 + ph) * 0.06
+    // legs (2 tris)
+    push_local_tri(mut out, base.x, base.y, ux, uy, -0.17 + sw, 0.0, -0.01 + sw, 0.0, -0.07, 0.66, c_leg, c_leg, c_leg)
+    push_local_tri(mut out, base.x, base.y, ux, uy, 0.01 - sw, 0.0, 0.17 - sw, 0.0, 0.07, 0.66, c_leg, c_leg, c_leg)
+    // torso trapezoid (2 tris)
+    push_local_tri(mut out, base.x, base.y, ux, uy, -0.20, 0.62, 0.20, 0.62, 0.27, 1.30, c_torso, c_torso, c_torso)
+    push_local_tri(mut out, base.x, base.y, ux, uy, -0.20, 0.62, 0.27, 1.30, -0.27, 1.30, c_torso, c_torso, c_torso)
+    // head diamond (2 tris)
+    push_local_tri(mut out, base.x, base.y, ux, uy, 0.0, 1.74, 0.16, 1.50, 0.0, 1.30, c_head, c_head, c_head)
+    push_local_tri(mut out, base.x, base.y, ux, uy, 0.0, 1.74, 0.0, 1.30, -0.16, 1.50, c_head, c_head, c_head)
+    // class shoulder/weapon triangle (1 tri)
+    push_local_tri(mut out, base.x, base.y, ux, uy, 0.10, 1.28, 0.38, 1.14, 0.10, 1.04, c_shoulder, c_shoulder, c_shoulder)
+    // gun silhouette pointing along facing (3 tris)
+    let gx = p.face_x * YAW_COS - p.face_z * YAW_SIN
+    let gz = p.face_x * YAW_SIN + p.face_z * YAW_COS
+    let gy = gz * PITCH_SIN
+    let gl = std.f32.sqrt(gx * gx + gy * gy)
+    let dx = if gl > 0.0001 { gx / gl } else { 1.0 }
+    let dy = if gl > 0.0001 { -gy / gl } else { 0.0 }
+    let px = -dy
+    let py = dx
+    let bx = 0.05 + dx * 0.10
+    let by = 1.02 + dy * 0.10
+    let tx = bx + dx * 0.55
+    let ty = by + dy * 0.55
+    let w = 0.05
+    push_local_quad(mut out, base.x, base.y, ux, uy,
+        bx + px * w, by + py * w, bx - px * w, by - py * w,
+        tx - px * w * 0.7, ty - py * w * 0.7, tx + px * w * 0.7, ty + py * w * 0.7, c_gun)
+    push_local_tri(mut out, base.x, base.y, ux, uy,
+        bx - dx * 0.24 + px * 0.09, by - dy * 0.24 + py * 0.09,
+        bx - dx * 0.24 - px * 0.09, by - dy * 0.24 - py * 0.09,
+        bx + px * 0.05, by + py * 0.05, c_gun, c_gun, c_gun)
+}
+
+/// Class-tinted heal / downed pulse rings from FX timers (ground layer).
+pub fn emit_player_pulses(mut out: Frame, ctx: Ctx, cam: Camera, sim: lh.core.Sim, fx: FxState) {
+    for i in 0..4u64 {
+        let p = sim.players[i]
+        if !p.active || !p.alive { continue }
+        let heal = fx.heal_t[i]
+        if heal > 0.0 {
+            let r = 0.5 + (0.45 - heal) * 1.8
+            let a = (lh.core.clampf(heal / 0.45, 0.0, 1.0) * 200.0).to_u8()
+            push_ground_ring(mut out, cam, p.x, p.z, r - 0.08, r, 0.05, with_alpha(PAL_HEAL, a), 2)
+        }
+        let pulse = fx.pulse_t[i]
+        if pulse > 0.0 {
+            let pc = fx.pulse_col[i]
+            let r = 0.5 + (0.6 - pulse) * 2.2
+            let a = (lh.core.clampf(pulse / 0.6, 0.0, 1.0) * 200.0).to_u8()
+            push_ground_ring(mut out, cam, p.x, p.z, r - 0.1, r, 0.05, with_alpha(pc, a), 2)
+        }
+        let abil = fx.ability_t[i]
+        if abil > 0.0 && fx.ability_cls[i] == lh.core.CLASS_MEDIC {
+            let r = 1.0 + (0.45 - abil) * 14.0
+            let a = (lh.core.clampf(abil / 0.45, 0.0, 1.0) * 150.0).to_u8()
+            push_ground_ring(mut out, cam, p.x, p.z, r - 0.14, r, 0.05, with_alpha(PAL_HEAL, a), 1)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- zombies
+
+/// Zombie billboard: walker 9 tris, runner 9, spitter 11, brute 10; bosses delegate to emit_boss.
+/// Elite rim adds 2 translucent halo tris behind the silhouette.
+pub fn emit_zombie(mut out: Frame, ctx: Ctx, cam: Camera, z: lh.core.Zombie) {
+    if z.boss || z.kind == lh.core.Z_BOSS {
+        emit_boss(mut out, ctx, cam, z)
+        return
+    }
+    let look = ctx.look(z.x, z.z)
+    let base = project(cam, z.x, 0.0, z.z)
+    let flash = lh.core.clampf(z.hit_flash * 9.0, 0.0, 1.0)
+    let mut_scale = if z.enraged { 1.06 } else { 1.0 }
+    let ux = cam.zoom * mut_scale
+    let uy = cam.zoom * BILL_Y * mut_scale
+    let ph = z.walk_phase + ctx.tick.to_f32() * 0.24 + z.id.to_f32() * 0.61
+    let sw = std.f32.sin(ph)
+    let atk = lh.core.clampf(z.attack_anim * 2.0, 0.0, 1.0)
+    let skin0 = zombie_skin(z.kind)
+    let skin = if z.enraged { mix(skin0, PAL_CRIMSON, 0.32) } else { skin0 }
+    let c_skin = lc(look, skin, flash)
+    let c_dark = lc(look, shade(skin, 0.72), flash)
+    let c_belly = lc(look, PAL_SPITTER_BELLY, flash)
+    let c_eye = look.glow(PAL_EYE)
+    if z.elite {
+        let rim = look.glow(with_alpha(PAL_ELITE_RIM, 0x99))
+        let h = zombie_height(z.kind)
+        let lx = if z.kind == lh.core.Z_BRUTE { 0.82 } else { 0.42 }
+        push_local_tri(mut out, base.x, base.y, ux, uy, 0.08, h + 0.22, -lx, 0.30, lx, 0.30, rim, rim, rim)
+        push_local_tri(mut out, base.x, base.y, ux, uy, 0.08, h + 0.22, -lx * 0.5, h + 0.10, lx * 0.5, h + 0.10, rim, rim, rim)
+    }
+    if z.kind == lh.core.Z_RUNNER {
+        // thin, forward-leaning runner: torso 2, head 2, arms 2, legs 2, eyes 1
+        let lean = 0.17 + sw * 0.03
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.12, 0.50, 0.12, 0.50, 0.26, 1.30, c_skin, c_skin, c_skin)
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.12, 0.50, 0.26, 1.30, -0.02, 1.30, c_skin, c_skin, c_skin)
+        push_local_tri(mut out, base.x, base.y, ux, uy, 0.16 + lean, 1.54, 0.30 + lean, 1.36, 0.16 + lean, 1.18, c_skin, c_skin, c_skin)
+        push_local_tri(mut out, base.x, base.y, ux, uy, 0.16 + lean, 1.54, 0.16 + lean, 1.18, 0.02 + lean, 1.36, c_skin, c_skin, c_skin)
+        let hy = 0.68 + atk * 0.42
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.06, 1.24, -0.02, 0.96, -0.44 + sw * 0.08, hy, c_dark, c_dark, c_dark)
+        push_local_tri(mut out, base.x, base.y, ux, uy, 0.24 + lean, 1.24, 0.26 + lean, 0.96, 0.62 + lean - sw * 0.08, hy, c_dark, c_dark, c_dark)
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.14 + sw * 0.10, 0.0, 0.0 + sw * 0.10, 0.0, -0.05, 0.54, c_dark, c_dark, c_dark)
+        push_local_tri(mut out, base.x, base.y, ux, uy, 0.0 - sw * 0.10, 0.0, 0.14 - sw * 0.10, 0.0, 0.06, 0.54, c_dark, c_dark, c_dark)
+        push_local_tri(mut out, base.x, base.y, ux, uy, 0.08 + lean, 1.42, 0.30 + lean, 1.39, 0.16 + lean, 1.32, c_eye, c_eye, c_eye)
+    } else if z.kind == lh.core.Z_SPITTER {
+        // bloated spitter: torso 2, belly 1, sac 1, head 2, arms 2, legs 2, eyes 1 = 11
+        let lean = 0.05 + sw * 0.02
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.16, 0.50, 0.16, 0.50, 0.22, 1.38, c_skin, c_skin, c_skin)
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.16, 0.50, 0.22, 1.38, -0.10, 1.38, c_skin, c_skin, c_skin)
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.28, 1.06, 0.30, 1.06, 0.04, 0.42, c_belly, c_belly, c_belly)
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.10, 0.98, 0.16, 0.98, 0.04, 0.66, look.glow(with_alpha(PAL_ACID, 0x99)), look.glow(with_alpha(PAL_ACID, 0x99)), look.glow(with_alpha(PAL_ACID, 0x99)))
+        push_local_tri(mut out, base.x, base.y, ux, uy, 0.08 + lean, 1.72, 0.25 + lean, 1.52, 0.08 + lean, 1.36, c_skin, c_skin, c_skin)
+        push_local_tri(mut out, base.x, base.y, ux, uy, 0.08 + lean, 1.72, 0.08 + lean, 1.36, -0.09 + lean, 1.52, c_skin, c_skin, c_skin)
+        let hy = 0.78 + atk * 0.36
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.12, 1.26, -0.08, 0.96, -0.34 + sw * 0.05, hy, c_dark, c_dark, c_dark)
+        push_local_tri(mut out, base.x, base.y, ux, uy, 0.18 + lean, 1.26, 0.22 + lean, 0.96, 0.42 + lean - sw * 0.05, hy, c_dark, c_dark, c_dark)
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.14 + sw * 0.06, 0.0, 0.0 + sw * 0.06, 0.0, -0.05, 0.54, c_dark, c_dark, c_dark)
+        push_local_tri(mut out, base.x, base.y, ux, uy, 0.0 - sw * 0.06, 0.0, 0.14 - sw * 0.06, 0.0, 0.06, 0.54, c_dark, c_dark, c_dark)
+        push_local_tri(mut out, base.x, base.y, ux, uy, 0.02 + lean, 1.60, 0.26 + lean, 1.57, 0.12 + lean, 1.48, c_eye, c_eye, c_eye)
+    } else if z.kind == lh.core.Z_BRUTE {
+        // brute 2.4 m: shoulders 2, torso 2, tiny head 1, arms 2, legs 2, eyes 1 = 10
+        let lean = 0.04 + sw * 0.02
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.56, 1.30, 0.56, 1.30, 0.62 + lean, 2.05, c_skin, c_skin, c_skin)
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.56, 1.30, 0.62 + lean, 2.05, -0.62 + lean, 2.05, c_skin, c_skin, c_skin)
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.34, 0.45, 0.34, 0.45, 0.50, 1.36, c_dark, c_dark, c_dark)
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.34, 0.45, 0.50, 1.36, -0.50, 1.36, c_dark, c_dark, c_dark)
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.10 + lean, 2.04, 0.22 + lean, 2.04, 0.10 + lean, 2.32, c_skin, c_skin, c_skin)
+        let hy = 0.72 + atk * 0.55
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.54, 1.98, -0.42, 1.22, -0.98 - sw * 0.08, hy, c_skin, c_skin, c_skin)
+        push_local_tri(mut out, base.x, base.y, ux, uy, 0.54, 1.98, 0.42, 1.22, 0.98 + sw * 0.08, hy, c_skin, c_skin, c_skin)
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.34 + sw * 0.10, 0.0, -0.02 + sw * 0.10, 0.0, -0.20, 0.50, c_dark, c_dark, c_dark)
+        push_local_tri(mut out, base.x, base.y, ux, uy, 0.02 - sw * 0.10, 0.0, 0.34 - sw * 0.10, 0.0, 0.20, 0.50, c_dark, c_dark, c_dark)
+        push_local_tri(mut out, base.x, base.y, ux, uy, 0.0 + lean, 2.24, 0.22 + lean, 2.21, 0.11 + lean, 2.13, c_eye, c_eye, c_eye)
+    } else {
+        // walker 1.6 m: torso 2, head 2, arms 2, legs 2, eyes 1 = 9
+        let lean = 0.10 + sw * 0.025
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.17, 0.52, 0.17, 0.52, 0.25 + lean, 1.38, c_skin, c_skin, c_skin)
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.17, 0.52, 0.25 + lean, 1.38, -0.13 + lean, 1.38, c_skin, c_skin, c_skin)
+        push_local_tri(mut out, base.x, base.y, ux, uy, 0.10 + lean, 1.64, 0.27 + lean, 1.44, 0.10 + lean, 1.24, c_skin, c_skin, c_skin)
+        push_local_tri(mut out, base.x, base.y, ux, uy, 0.10 + lean, 1.64, 0.10 + lean, 1.24, -0.07 + lean, 1.44, c_skin, c_skin, c_skin)
+        let hy = 0.86 + atk * 0.42
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.14, 1.32, -0.10, 1.02, -0.36 + sw * 0.05, hy, c_dark, c_dark, c_dark)
+        push_local_tri(mut out, base.x, base.y, ux, uy, 0.20 + lean, 1.32, 0.24 + lean, 1.02, 0.48 + lean - sw * 0.05, hy, c_dark, c_dark, c_dark)
+        push_local_tri(mut out, base.x, base.y, ux, uy, -0.13 + sw * 0.07, 0.0, 0.0 + sw * 0.07, 0.0, -0.05, 0.56, c_dark, c_dark, c_dark)
+        push_local_tri(mut out, base.x, base.y, ux, uy, 0.0 - sw * 0.07, 0.0, 0.13 - sw * 0.07, 0.0, 0.06, 0.56, c_dark, c_dark, c_dark)
+        push_local_tri(mut out, base.x, base.y, ux, uy, 0.02 + lean, 1.50, 0.26 + lean, 1.47, 0.12 + lean, 1.38, c_eye, c_eye, c_eye)
+    }
+}
+
+/// Boss 3.4 m hulking silhouette: torso, shoulders, head, arms, legs, bone spikes, glowing
+/// eyes and cracks, plus a 2-tri elite rim halo — 21 tris. Breathing scale, enraged tint.
+pub fn emit_boss(mut out: Frame, ctx: Ctx, cam: Camera, z: lh.core.Zombie) {
+    let look = ctx.look(z.x, z.z)
+    let base = project(cam, z.x, 0.0, z.z)
+    let flash = lh.core.clampf(z.hit_flash * 9.0, 0.0, 1.0)
+    let breathe = 1.0 + 0.035 * std.f32.sin(ctx.tick.to_f32() * 0.11 + z.id.to_f32() * 0.3)
+    let s = breathe * (if z.enraged { 1.08 } else { 1.0 })
+    let ux = cam.zoom * s
+    let uy = cam.zoom * BILL_Y * s
+    let ph = z.walk_phase + ctx.tick.to_f32() * 0.18 + z.id.to_f32() * 0.37
+    let sw = std.f32.sin(ph)
+    let atk = lh.core.clampf(z.attack_anim * 2.0, 0.0, 1.0)
+    let skin0 = PAL_BOSS_SKIN
+    let skin = if z.enraged { mix(skin0, PAL_CRIMSON, 0.34) } else { skin0 }
+    let c_skin = lc(look, skin, flash)
+    let c_dark = lc(look, shade(skin, 0.70), flash)
+    let c_bone = lc(look, PAL_BONE, flash)
+    let rim = look.glow(with_alpha(PAL_ELITE_RIM, if z.enraged { 0xDDu8 } else { 0x99u8 }))
+    // rim halo (2 tris)
+    push_local_tri(mut out, base.x, base.y, ux, uy, 0.05, 3.72, -1.20, 0.30, 1.20, 0.30, rim, rim, rim)
+    push_local_tri(mut out, base.x, base.y, ux, uy, 0.05, 3.72, -0.62, 3.22, 0.72, 3.22, rim, rim, rim)
+    // torso (2 tris)
+    push_local_tri(mut out, base.x, base.y, ux, uy, -0.62, 0.95, 0.62, 0.95, 0.85, 2.75, c_skin, c_skin, c_skin)
+    push_local_tri(mut out, base.x, base.y, ux, uy, -0.62, 0.95, 0.85, 2.75, -0.85, 2.75, c_skin, c_skin, c_skin)
+    // shoulders (2 tris)
+    push_local_tri(mut out, base.x, base.y, ux, uy, -0.85, 2.78, -1.30, 2.25, -0.55, 2.20, c_dark, c_dark, c_dark)
+    push_local_tri(mut out, base.x, base.y, ux, uy, 0.85, 2.78, 1.30, 2.25, 0.55, 2.20, c_dark, c_dark, c_dark)
+    // head (2 tris)
+    push_local_tri(mut out, base.x, base.y, ux, uy, 0.0, 3.32, 0.30, 3.02, 0.0, 2.74, c_skin, c_skin, c_skin)
+    push_local_tri(mut out, base.x, base.y, ux, uy, 0.0, 3.32, 0.0, 2.74, -0.28, 3.02, c_skin, c_skin, c_skin)
+    // arms (4 tris)
+    let hy = 1.15 + atk * 0.55
+    push_local_tri(mut out, base.x, base.y, ux, uy, -1.28, 2.30, -0.95, 2.15, -1.55 - sw * 0.08, hy, c_skin, c_skin, c_skin)
+    push_local_tri(mut out, base.x, base.y, ux, uy, -1.55 - sw * 0.08, hy, -1.30, 1.28, -1.62 - sw * 0.08, 0.55 + atk * 0.4, c_dark, c_dark, c_dark)
+    push_local_tri(mut out, base.x, base.y, ux, uy, 1.28, 2.30, 0.95, 2.15, 1.55 + sw * 0.08, hy, c_skin, c_skin, c_skin)
+    push_local_tri(mut out, base.x, base.y, ux, uy, 1.55 + sw * 0.08, hy, 1.30, 1.28, 1.62 + sw * 0.08, 0.55 + atk * 0.4, c_dark, c_dark, c_dark)
+    // legs (2 tris)
+    push_local_tri(mut out, base.x, base.y, ux, uy, -0.55 + sw * 0.10, 0.0, -0.12 + sw * 0.10, 0.0, -0.35, 0.98, c_dark, c_dark, c_dark)
+    push_local_tri(mut out, base.x, base.y, ux, uy, 0.12 - sw * 0.10, 0.0, 0.55 - sw * 0.10, 0.0, 0.35, 0.98, c_dark, c_dark, c_dark)
+    // bone spikes (3 tris)
+    push_local_tri(mut out, base.x, base.y, ux, uy, -1.05, 2.62, -0.78, 2.64, -1.28, 3.05, c_bone, c_bone, c_bone)
+    push_local_tri(mut out, base.x, base.y, ux, uy, 1.05, 2.62, 0.78, 2.64, 1.28, 3.05, c_bone, c_bone, c_bone)
+    push_local_tri(mut out, base.x, base.y, ux, uy, -0.20, 3.10, -0.02, 3.22, -0.32, 3.52, c_bone, c_bone, c_bone)
+    // glowing eyes (2 tris) + cracks (2 tris)
+    push_local_tri(mut out, base.x, base.y, ux, uy, 0.04, 3.10, 0.24, 3.07, 0.14, 2.99, rim, rim, rim)
+    push_local_tri(mut out, base.x, base.y, ux, uy, -0.20, 3.07, -0.04, 3.10, -0.12, 2.99, rim, rim, rim)
+    push_local_tri(mut out, base.x, base.y, ux, uy, 0.10, 2.62, 0.24, 2.02, 0.16, 2.56, rim, rim, rim)
+    push_local_tri(mut out, base.x, base.y, ux, uy, -0.30, 2.52, -0.36, 1.90, -0.44, 2.48, rim, rim, rim)
+}

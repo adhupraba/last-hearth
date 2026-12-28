@@ -1,0 +1,170 @@
+namespace lh.webprobe
+
+/// Default entry for the package manifest (the probe is a library of exports, not
+/// a native binary). `blood build lh.webprobe --target wasm32-unknown-unknown --emit cdylib`
+/// emits the exports below.
+pub fn web_entry() -> u8 { 0 }
+
+/// Per-instance wasm state kept in a `std.hot` box keyed by the `open_surface` handle.
+pub struct ProbeState {
+    pub surface: ui.web.Surface<Msg>
+    pub app: ProbeApp
+}
+
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
+    std.hot.box_new<ProbeState>(ProbeState {
+        surface: ui.web.Surface.open<Msg>(width, height, reduced)
+        app: ProbeApp {}
+    })
+}
+
+@export("close_surface")
+pub fn close_surface(handle: u64) -> bool {
+    std.hot.try_box_drop<ProbeState>(handle)
+}
+
+@export("step_surface")
+pub fn step_surface(
+    handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32],
+) -> u32 {
+    let .Some(s) = std.hot.try_box_take<ProbeState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<ProbeState>(handle, move s) }
+    let h = s.surface.step_with(mut s.app, now_ns, kind, mods, a, b, draw_probe, on_probe)
+    ui.web.write_header(h, mut header)
+}
+
+@export("edit_surface")
+pub fn edit_surface(
+    handle: u64, id: u64, time_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8],
+) -> bool {
+    let .Some(s) = std.hot.try_box_take<ProbeState>(handle) else { return false }
+    defer { std.hot.box_put<ProbeState>(handle, move s) }
+    s.surface.edit_with(mut s.app, id, time_ns, basis, command, anchor, caret, data, draw_probe, on_probe)
+}
+
+// Reborrow `out` as `out[0u64..len]` so its scope ends before `defer` restores `s`
+// (all `Surface.copy_*` planes hold plain `Copy` values, never views into `s`).
+@export("read_surface_text")
+pub fn read_surface_text(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<ProbeState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<ProbeState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_text(mut out[0u64..len])
+}
+
+@export("read_surface_quads")
+pub fn read_surface_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<ProbeState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<ProbeState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_quads(mut out[0u64..len])
+}
+
+@export("read_surface_tris")
+pub fn read_surface_tris(handle: u64, mut out: [ui.engine.TriInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<ProbeState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<ProbeState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_tris(mut out[0u64..len])
+}
+
+@export("read_surface_icons")
+pub fn read_surface_icons(handle: u64, mut out: [ui.engine.IconRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<ProbeState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<ProbeState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_icons(mut out[0u64..len])
+}
+
+@export("read_surface_runs")
+pub fn read_surface_runs(handle: u64, mut out: [ui.engine.TextRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<ProbeState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<ProbeState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_runs(mut out[0u64..len])
+}
+
+@export("read_surface_glyphs")
+pub fn read_surface_glyphs(handle: u64, mut out: [ui.engine.GlyphInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<ProbeState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<ProbeState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_glyphs(mut out[0u64..len])
+}
+
+@export("read_surface_strokes")
+pub fn read_surface_strokes(handle: u64, mut out: [ui.engine.StrokeInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<ProbeState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<ProbeState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_strokes(mut out[0u64..len])
+}
+
+@export("read_surface_images")
+pub fn read_surface_images(handle: u64, mut out: [ui.engine.ImageInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<ProbeState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<ProbeState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_images(mut out[0u64..len])
+}
+
+@export("read_surface_clips")
+pub fn read_surface_clips(handle: u64, mut out: [ui.engine.ClipRect]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<ProbeState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<ProbeState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_clips(mut out[0u64..len])
+}
+
+@export("read_surface_controls")
+pub fn read_surface_controls(handle: u64, mut out: [ui.engine.A11yNode]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<ProbeState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<ProbeState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_controls(mut out[0u64..len])
+}
+
+@export("read_surface_names")
+pub fn read_surface_names(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<ProbeState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<ProbeState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_names(mut out[0u64..len])
+}
+
+@export("read_surface_surfaces")
+pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<ProbeState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<ProbeState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_surfaces(mut out[0u64..len])
+}
+
+// Bridge exports. DEVIATION from netcode.md §5 by necessity: Blood has no mutable
+// globals (only `const`), so the outbox/inbox queues live inside the single `std.hot`
+// state box (same as `Surface`) and every export needs `handle` to reach it. JS calls
+//   lh_outbox_take(handle, ptr, cap)   -> framed bytes written (0 empty / too small)
+//   lh_inbox_push(handle, kind, ptr, len) -> framed total bytes appended (0 on error)
+// netcode.md's `lh_outbox_take(ptr, cap)` / `lh_inbox_push(kind, ptr, len)` cannot be
+// implemented without a global; adding the handle is the supported `std.hot` pattern.
+
+/// Bridge: copy the next framed outbound message into wasm memory at `out`.
+/// Returns the bytes written (including the 5-byte header), or 0 when empty or
+/// the frame does not fit in `out`.
+@export("lh_outbox_take")
+pub fn lh_outbox_take(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<ProbeState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<ProbeState>(handle, move s) }
+    s.app.outbox.take_frame(mut out)
+}
+
+/// Bridge: append one inbound frame (`kind` + payload bytes) to the app's inbox.
+/// Returns the frame's total byte length, or 0 on invalid handle / oversized payload.
+@export("lh_inbox_push")
+pub fn lh_inbox_push(handle: u64, kind: u32, data: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<ProbeState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<ProbeState>(handle, move s) }
+    if !s.app.inbox.push_frame(kind.to_u8(), data) { return 0u32 }
+    (5u64 + data.len()).to_u32()
+}

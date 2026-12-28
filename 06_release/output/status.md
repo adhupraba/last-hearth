@@ -1,13 +1,13 @@
 # Status — LAST HEARTH
 
-_Last updated: 2026-12-28 (M0 in progress)_
+_Last updated: 2026-12-28 (M0 complete, M1 in progress)_
 
 ## Milestone
 
 | Milestone | State | Gate |
 |---|---|---|
-| M0 Studio setup | in progress | docs done; workspace skeleton + spikes + Chrome boot pending |
-| M1 Vertical slice | todo | scripted night 1 reaches Dawn in browser |
+| M0 Studio setup | in progress → gates pending spikes | docs, workspace skeleton, foundation core (18 tests), client menus done |
+| M1 Vertical slice | wip | scripted night 1 reaches Dawn in browser |
 | M2 Full solo game | todo | campaign/bot/browser flows |
 | M3 Polish | todo | no P1; perf + audio + art audit |
 | M4 Co-op | todo | two-client night through Dawn |
@@ -16,10 +16,17 @@ _Last updated: 2026-12-28 (M0 in progress)_
 ## What works right now
 
 - Studio ICM docs: design, direction, engineering, plan, playtest, release.
+- `game/core` foundation (on `main`): rng, math, content tables (9 weapons, 4 classes, 6
+  structures, 5 zombie kinds + 3 bosses, 28 cards, 5 modifiers), 3 validated maps, save/progress
+  (XP, cards, offers, armory, unlocks, loadouts), state types. **18 tests green.**
+- `game/client` shell (branch `client`): theme, native settings/save store, App state machine,
+  Title / Create / Campaign / Briefing / Dawn / Defeat / How to Play / Settings / Lobby screens;
+  native client builds (`blood build lh.client.main`).
+- In flight in parallel worktrees: `core` (sim + protocol), `render` (2.5D mesh), `audio` (bake
+  + assets), `web` (browser host spike + bridge). Client game screen waits on core+render merge.
 - Blood 0.0.25 toolchain verified: workspace + `ui` native app compiles here; `ui.web` host
-  requires a small vendor patch (spike in progress).
-- Hello-world `ui` probe: native build OK (`/tmp/opencode/probe-ui`), headless-only on this
-  machine (no Wayland/XKB dev headers or wgpu-native → native window host unavailable).
+  requires a small vendor patch (web seat). Hello-world native probe built OK; native window
+  cannot open on this machine (no Wayland/XKB dev headers or wgpu-native) → headless-only here.
 
 ## Environment facts
 

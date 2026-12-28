@@ -1,0 +1,157 @@
+namespace lh.render
+
+// Tests for FX event mapping, caps and shake — rendering.md §5, §7.
+
+priv fn ev_shot(weapon: u8) -> lh.core.Event {
+    lh.core.Event.Shot { player: 0, weapon, x: 28.0, z: 24.0, dir_x: 1.0, dir_z: 0.0, range: 20.0, hit: false }
+}
+
+test "shot events create tracers, muzzle stars and flamer timers" {
+    let fx = FxState {}
+    let sim = lh.core.Sim {}
+    fx_apply_events(mut fx, [ev_shot(lh.core.W_PISTOL)])
+    assert fx.tracers.len() == 1
+    assert fx.flashes.len() == 1
+    fx_step(mut fx, 0.016, sim)
+    assert fx.tracers.len() == 1
+    // tracer expires after its 0.05 s lifetime
+    fx_step(mut fx, 0.05, sim)
+    assert fx.tracers.len() == 0
+    assert fx.flashes.len() == 0
+    // shotgun fans 7 tracers
+    let fx2 = FxState {}
+    fx_apply_events(mut fx2, [ev_shot(lh.core.W_SHOTGUN)])
+    assert fx2.tracers.len() == 7
+    // flamer sets the player's cone timer instead of a tracer
+    let fx3 = FxState {}
+    fx_apply_events(mut fx3, [ev_shot(lh.core.W_FLAMER)])
+    assert fx3.tracers.len() == 0
+    assert fx3.flame_t[0] > 0.0
+    fx_step(mut fx3, 0.2, sim)
+    assert fx3.flame_t[0] == 0.0
+}
+
+test "melee slash and hit bursts spawn particles and expire" {
+    let fx = FxState {}
+    let sim = lh.core.Sim {}
+    fx_apply_events(mut fx, [
+        lh.core.Event.Melee { player: 1, x: 28.0, z: 24.0, dir_x: 0.0, dir_z: 1.0, weapon: lh.core.W_CROWBAR, hit: true },
+        lh.core.Event.Hit { x: 28.5, z: 24.5, amount: 24, crit: true, kind: lh.core.HIT_ZOMBIE },
+    ])
+    assert fx.slashes.len() == 1
+    assert fx.particles.len() == 9
+    fx_step(mut fx, 0.12, sim)
+    assert fx.slashes.len() == 0
+    fx_step(mut fx, 0.5, sim)
+    assert fx.particles.len() == 0
+}
+
+test "zombie deaths leave blood decals and cap at 60" {
+    let mut_fx = FxState {}
+    let events: Vec<lh.core.Event> = []
+    for i in 0..80u64 {
+        events.push(lh.core.Event.ZombieDied { id: i.to_u32(), kind: 0, x: 10.0 + i.to_f32() * 0.2, z: 12.0, xp: 2 })
+    }
+    fx_apply_events(mut mut_fx, events)
+    assert mut_fx.decals.len() == 60
+    assert mut_fx.particles.len() == 400
+    let counts = mut_fx.decals.len()
+    assert counts == MAX_DECALS
+    let sim = lh.core.Sim {}
+    fx_step(mut mut_fx, 0.016, sim)
+    assert mut_fx.decals.len() <= 60
+    assert mut_fx.particles.len() <= 400
+    // blood decals last 6 s then vanish
+    for _ in 0..70u64 {
+        fx_step(mut mut_fx, 0.1, sim)
+    }
+    assert mut_fx.decals.len() == 0
+    assert mut_fx.particles.len() == 0
+}
+
+test "tracers cap at 80, dropping the oldest" {
+    let fx = FxState {}
+    let events: Vec<lh.core.Event> = []
+    for _ in 0..100u64 {
+        events.push(ev_shot(lh.core.W_PISTOL))
+    }
+    fx_apply_events(mut fx, events)
+    assert fx.tracers.len() == 80
+    assert fx.tracers[0].max_life == 0.05
+    assert fx.flashes.len() == MAX_FLASHES
+}
+
+test "explosion, shock zap and summon add world effects" {
+    let fx = FxState {}
+    fx_apply_events(mut fx, [
+        lh.core.Event.Explosion { x: 20.0, z: 20.0, radius: 2.6 },
+        lh.core.Event.ShockZap { ax: 21.0, az: 22.0, bx: 25.0, bz: 22.0 },
+        lh.core.Event.Summon { x: 28.0, z: 28.0 },
+        lh.core.Event.Overclock { x: 28.0, z: 22.0 },
+    ])
+    assert fx.rings.len() == 3
+    assert fx.tracers.len() == 1 && fx.tracers[0].kind == TK_SHOCK
+    assert fx.particles.len() == 10 + 4 + 4 + 5
+    assert fx.decals.len() == 1 && fx.decals[0].kind == DK_SCORCH
+    assert fx.shake_px > 0.0
+}
+
+test "hearth hit resolves its ring at the hearth and shake decays to zero" {
+    let fx = FxState {}
+    let sim = lh.core.Sim {}
+    fx_apply_events(mut fx, [lh.core.Event.HearthHit { amount: 40 }])
+    fx_step(mut fx, 0.016, sim)
+    assert fx.rings.len() == 1
+    assert fx.rings[0].x == sim.hearth_x && fx.rings[0].z == sim.hearth_z
+    assert fx.rings[0].col >> 8 == (PAL_CRIMSON >> 8)
+    let s = fx_shake(fx)
+    assert s.x != 0.0 || s.y != 0.0
+    // decays over 0.25 s
+    fx_step(mut fx, 0.3, sim)
+    let s2 = fx_shake(fx)
+    assert s2.x == 0.0 && s2.y == 0.0
+    assert fx.shake_px == 0.0
+}
+
+test "boss events resolve their ring on the boss and add shake" {
+    let fx = FxState {}
+    let sim = lh.core.Sim {}
+    sim.zombies.push(lh.core.Zombie { id: 9, kind: lh.core.Z_BOSS, boss: true, x: 18.0, z: 16.0, hp: 100, max_hp: 100 })
+    fx_apply_events(mut fx, [lh.core.Event.BossEnraged { kind: lh.core.BOSS_BUTCHER }])
+    assert fx.shake_px >= 6.0
+    fx_step(mut fx, 0.016, sim)
+    assert fx.rings.len() == 1
+    assert fx.rings[0].x == 18.0 && fx.rings[0].z == 16.0
+}
+
+test "per-player and per-pad timers advance and clear" {
+    let fx = FxState {}
+    let sim = lh.core.Sim {}
+    fx_apply_events(mut fx, [
+        lh.core.Event.Healed { player: 2, amount: 30 },
+        lh.core.Event.Ability { player: 1, class: lh.core.CLASS_RANGER },
+        lh.core.Event.StructureBuilt { pad: 3, kind: lh.core.S_AUTOGUN },
+        lh.core.Event.CrateOpened { x: 12.0, z: 12.0, scrap: 10, medkit: true, weapon: false },
+    ])
+    assert fx.heal_t[2] > 0.0 && fx.ability_t[1] > 0.0 && fx.pad_built_t[3] > 0.0
+    assert fx.ability_cls[1] == lh.core.CLASS_RANGER
+    fx_step(mut fx, 0.5, sim)
+    assert fx.heal_t[2] == 0.0 && fx.ability_t[1] == 0.0 && fx.pad_built_t[3] == 0.0
+}
+
+test "fx step is deterministic for the same event stream" {
+    let sim = lh.core.Sim {}
+    let a = FxState {}
+    let b = FxState {}
+    let evs = [lh.core.Event.Explosion { x: 12.0, z: 14.0, radius: 2.0 }, lh.core.Event.ZombieDied { id: 1, kind: 2, x: 12.0, z: 14.0, xp: 5 }]
+    fx_apply_events(mut a, evs)
+    fx_apply_events(mut b, evs)
+    fx_step(mut a, 0.033, sim)
+    fx_step(mut b, 0.033, sim)
+    assert a.particles.len() == b.particles.len()
+    assert a.particles[0].x == b.particles[0].x && a.particles[0].vz == b.particles[0].vz
+    assert a.decals[0].r == b.decals[0].r
+    let sa = fx_shake(a)
+    let sb = fx_shake(b)
+    assert sa.x == sb.x && sa.y == sb.y
+}
