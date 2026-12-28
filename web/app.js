@@ -129,7 +129,8 @@ class AudioBus {
     const gain = Number.isFinite(cmd.gain) ? Math.max(0, cmd.gain) : 1
     try {
       if (cmd.cmd === 'play' || cmd.cmd === 'music') {
-        const loop = cmd.cmd === 'music' ? (cmd.loop !== false) : !!cmd.loop
+        const loopFlag = cmd.loop !== undefined ? cmd.loop : cmd.looping
+        const loop = cmd.cmd === 'music' ? (loopFlag !== false) : !!loopFlag
         const buffer = await this.load(id)
         const src = ctx.createBufferSource()
         src.buffer = buffer

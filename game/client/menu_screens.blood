@@ -20,30 +20,61 @@ pub fn draw_wordmark(mut v: ui.View<Msg>) {
     }
 }
 
+fn title_input_reply(e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        ui.InputKind.Move => ui.Reply.Send(Msg.Boot),
+        _ => ui.Reply.Pass,
+    }
+}
+
 pub fn draw_title(s: App, mut v: ui.View<Msg>) {
     let bg = st_root(mut v)
-    v.col("title_root", ui.Box { w: .Fill, h: .Fill, style: bg, pad: ui.Insets.all(56.0), justify: .SpaceBetween }) { mut v =>
-        v.col("top", ui.Box { gap: 0.0, w: .Fill }) { mut v =>
-            draw_wordmark(mut v)
-            v.spacer("gap0", ui.Sizing.Hug, ui.Sizing.Fixed { pt: 34.0 })
-            v.col("menu", ui.Box { gap: 10.0, w: .Fixed(280.0) }) { mut v =>
-                v.button_styled("menu_story", "Story", st_btn_ghost(mut v), Msg.GoCreateOrCampaign)
-                v.button_styled("menu_coop", "Co-op", st_btn_ghost(mut v), Msg.GoLobby)
-                v.button_styled("menu_long", "Long Night", st_btn_ghost(mut v), Msg.LongNight)
-                v.button_styled("menu_howto", "How to Play", st_btn_ghost(mut v), Msg.GoHowTo)
-                v.button_styled("menu_settings", "Settings", st_btn_ghost(mut v), Msg.GoSettings)
-                v.button_styled("menu_quit", "Quit", st_btn_ghost(mut v), Msg.Quit)
-            }
-            v.spacer("gap1", ui.Sizing.Hug, ui.Sizing.Fixed { pt: 18.0 })
-            if s.toast_frames > 0u32 {
-                v.text("title_toast", s.toast, st_text(mut v, C_AMBER, 14.0, ui.FACE_MEDIUM))
+    let scrim = v.style(ui.Style { bg: .Some(cola(C_INK, 0.50)) })
+    v.stack("title_stack", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
+        v.col("title_world", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if s.title_ready {
+                let t = s.title_t
+                let w = s.view_w
+                let h = s.view_h
+                let zoom = lh.render.default_zoom(w, h) * 1.12
+                let cam = lh.render.Camera {
+                    cx: 28.0 + std.f32.sin(t * 0.06) * 5.5,
+                    cz: 21.0 + std.f32.cos(t * 0.045) * 2.4,
+                    zoom,
+                    vw: w,
+                    vh: h,
+                }
+                let frame = lh.render.Frame {}
+                lh.render.build_frame(mut frame, s.sim, cam, s.fx, s.terrain, 0u8)
+                let insts = mesh_insts(frame)
+                v.tris(insts.view_of())
             }
         }
-        v.row("foot", ui.Box { w: .Fill, justify: .SpaceBetween, align: .End }) { mut v =>
-            v.text("ver", "v0.1.0 · Last Hearth · Blood 0.0.25", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_REGULAR))
-            v.text("stat", "A co-op zombie survival RPG", st_text_a(mut v, C_BONE_DIM, 0.7, 12.0, ui.FACE_REGULAR))
+        v.rect("title_scrim", ui.Box { w: .Fill, h: .Fill, style: scrim })
+        v.col("title_root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(56.0), justify: .SpaceBetween }) { mut v =>
+            v.col("top", ui.Box { gap: 0.0, w: .Fill }) { mut v =>
+                draw_wordmark(mut v)
+                v.spacer("gap0", ui.Sizing.Hug, ui.Sizing.Fixed { pt: 34.0 })
+                v.col("menu", ui.Box { gap: 10.0, w: .Fixed(280.0) }) { mut v =>
+                    v.button_styled("menu_story", "Story", st_btn_ghost(mut v), Msg.GoCreateOrCampaign)
+                    v.button_styled("menu_coop", "Co-op", st_btn_ghost(mut v), Msg.GoLobby)
+                    v.button_styled("menu_long", "Long Night", st_btn_ghost(mut v), Msg.LongNight)
+                    v.button_styled("menu_howto", "How to Play", st_btn_ghost(mut v), Msg.GoHowTo)
+                    v.button_styled("menu_settings", "Settings", st_btn_ghost(mut v), Msg.GoSettings)
+                    v.button_styled("menu_quit", "Quit", st_btn_ghost(mut v), Msg.Quit)
+                }
+                v.spacer("gap1", ui.Sizing.Hug, ui.Sizing.Fixed { pt: 18.0 })
+                if s.toast_frames > 0u32 {
+                    v.text("title_toast", s.toast, st_text(mut v, C_AMBER, 14.0, ui.FACE_MEDIUM))
+                }
+            }
+            v.row("foot", ui.Box { w: .Fill, justify: .SpaceBetween, align: .End }) { mut v =>
+                v.text("ver", "v0.1.0 · Last Hearth · Blood 0.0.25", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_REGULAR))
+                v.text("stat", "A co-op zombie survival RPG", st_text_a(mut v, C_BONE_DIM, 0.7, 12.0, ui.FACE_REGULAR))
+            }
         }
     }
+    v.on_input(|move e| title_input_reply(e))
 }
 
 pub fn draw_create(s: App, mut v: ui.View<Msg>) {
