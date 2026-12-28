@@ -379,7 +379,7 @@ async function flowNight1() {
       lastLog = Date.now()
       st = await state()
       if (st && st.screen === 'game') {
-        console.log('FIGHT', JSON.stringify({ t: Math.round((Date.now() - t0) / 1000), phase: st.phase, wave: st.wave + 1, z: st.zombies.length, hp: st.player.hp, hearth: st.hearth_hp, scrap: st.scrap, structs: st.structures }))
+        console.log('FIGHT', JSON.stringify({ t: Math.round((Date.now() - t0) / 1000), phase: st.phase, wave: st.wave + 1, z: st.zombies.length, hp: st.player.hp, hearth: st.hearth_hp, scrap: st.scrap, structs: st.structures, fps: st.fps }))
       }
     }
   }

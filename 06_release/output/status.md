@@ -62,7 +62,7 @@ _Last updated: 2026-12-28 · solo game playable in the browser; co-op in final i
 | Blood tests | `cd game && blood test` | `196 passed, 0 failed` |
 | web build | `bash _tools/build_web.sh` | `web/last-hearth.wasm` 1.66 MB raw / 576 KB gzip |
 | native build | `cd game && blood build lh.client.main -o ../build/last-hearth` | ok |
-| browser flows | `node _tools/playtest_web.mjs --flow <name>` | `smoke`, `title`, `night1`, `save`, `codex`, `fail` all pass, 0 console/page errors |
+| browser flows | `node _tools/playtest_web.mjs --flow <name>` | `smoke`, `title`, `night1`, `save`, `codex`, `fail` all pass, 0 console/page errors; night 1 bot run reports 56–63 fps (client tick estimate) through all 3 waves |
 
 ## Known gaps / limitations (honest list)
 
