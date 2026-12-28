@@ -2,6 +2,6 @@
 Package {
     name: "lh.server"
     entry: "lh.server.main"
-    caps: [.Fs, .Env, .Net, .Clock, .Random]
-    deps: [Dep { name: "lh.core" }]
+    caps: [.Fs, .Env, .Net, .Clock, .Random, .Process, .Scheduler, .Stdio]
+    deps: [Dep { name: "lh.core" }, Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
 }
