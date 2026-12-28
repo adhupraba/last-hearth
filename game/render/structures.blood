@@ -1,0 +1,224 @@
+namespace lh.render
+
+// Built structures, crates and the Hearth — rendering.md §4, art_direction.md §4.
+
+// ---------------------------------------------------------------- structures
+
+/// Emit one built structure with a distinct silhouette per kind (art_direction.md §4):
+/// barricade slats, autogun tripod+barrel, flame vent burner, shock coil mast, generator
+/// with amber bar, med bay tent with heal cross. `overclock_t > 0` pulses accents violet/amber.
+pub fn emit_structure(mut out: Frame, ctx: Ctx, cam: Camera, s: lh.core.Structure) {
+    let look = ctx.look(s.x, s.z)
+    let flash = lh.core.clampf(s.hit_flash * 8.0, 0.0, 1.0)
+    let pal = ctx.pal
+    let oc = s.overclock_t > 0.0
+    let pulse = 0.5 + 0.5 * std.f32.sin(ctx.tick.to_f32() * 0.55 + s.id.to_f32())
+    let metal = mix(pal.wall, PAL_LINE, 0.45)
+    let dark = shade(metal, 0.68)
+    let c_m = lc(look, metal, flash)
+    let c_d = lc(look, dark, flash)
+    if s.kind == lh.core.S_BARRICADE {
+        let wood = mix(pal.wall, pal.ground_hi, 0.38)
+        for k in 0..3u64 {
+            let y0 = k.to_f32() * 0.335
+            let y1 = y0 + 0.31
+            let alt = if (k % 2u64) == 0u64 { 0.13 } else { -0.13 }
+            let wc = if (k % 2u64) == 0u64 { wood } else { shade(wood, 0.82) }
+            if oc { wc = mix(wc, PAL_VIOLET, 0.25) }
+            emit_box(mut out, cam, s.x + alt * 0.5, s.z, 0.84, 0.17, y0, y1,
+                lc(look, wc, flash), lc(look, shade(wc, 1.16), flash), lc(look, shade(wc, 0.74), flash), k == 2u64)
+        }
+    } else if s.kind == lh.core.S_AUTOGUN {
+        emit_box(mut out, cam, s.x, s.z, 0.42, 0.42, 0.0, 0.72, c_d, lc(look, shade(metal, 1.1), flash), c_d, true)
+        emit_box(mut out, cam, s.x, s.z, 0.30, 0.30, 0.72, 1.16, c_m, lc(look, shade(metal, 1.15), flash), c_d, true)
+        // barrel triangle pointing along the target direction (s.aim_x, s.aim_z)
+        let al = std.f32.sqrt(s.aim_x * s.aim_x + s.aim_z * s.aim_z)
+        let ax = if al > 0.001 { s.aim_x / al } else { 1.0 }
+        let az = if al > 0.001 { s.aim_z / al } else { 0.0 }
+        let p0 = project(cam, s.x, 1.04, s.z)
+        let p1 = project(cam, s.x + ax * 0.95, 1.04, s.z + az * 0.95)
+        let ddx = p1.x - p0.x
+        let ddy = p1.y - p0.y
+        let dl = std.f32.sqrt(ddx * ddx + ddy * ddy)
+        let nx = if dl > 0.001 { -ddy / dl } else { 0.0 }
+        let ny = if dl > 0.001 { ddx / dl } else { 1.0 }
+        let bw = std.f32.max(0.11 * cam.zoom, 1.8)
+        let c_bar = lc(look, shade(metal, 0.55), flash)
+        push_quad(mut out, p0.x + nx * bw, p0.y + ny * bw, p1.x + nx * bw * 0.55, p1.y + ny * bw * 0.55,
+            p1.x - nx * bw * 0.55, p1.y - ny * bw * 0.55, p0.x - nx * bw, p0.y - ny * bw, c_bar)
+        // sensor eye (glow amber, violet when overclocked)
+        let eye_col = if oc { mix(PAL_AMBER, PAL_VIOLET, pulse) } else { PAL_AMBER }
+        let e0 = project(cam, s.x + ax * 0.34, 1.18, s.z + az * 0.34)
+        push_local_tri(mut out, e0.x, e0.y, cam.zoom, cam.zoom * BILL_Y, -0.10, 0.0, 0.10, 0.0, 0.0, 0.16,
+            look.glow(eye_col), look.glow(eye_col), look.glow(eye_col))
+    } else if s.kind == lh.core.S_FLAME_VENT {
+        let iron = mix(pal.wall, PAL_INK, 0.42)
+        emit_box(mut out, cam, s.x, s.z, 0.48, 0.48, 0.0, 0.62,
+            lc(look, iron, flash), lc(look, shade(iron, 1.18), flash), lc(look, shade(iron, 0.78), flash), true)
+        // side pipe (front-right quad) + glowing burner tip
+        let p0 = project(cam, s.x + 0.48, 0.12, s.z + 0.20)
+        let p1 = project(cam, s.x + 0.48, 0.12, s.z - 0.10)
+        let p2 = project(cam, s.x + 0.48, 0.50, s.z - 0.10)
+        let p3 = project(cam, s.x + 0.48, 0.50, s.z + 0.20)
+        push_quad(mut out, p0.x, p0.y, p1.x, p1.y, p2.x, p2.y, p3.x, p3.y, lc(look, shade(iron, 0.62), flash))
+        let top = project(cam, s.x, 0.66, s.z)
+        let fl = hash_signed(ctx.tick.to_u64() * 11u64 + s.id.to_u64()) * 0.14
+        let tip1 = if oc { mix(PAL_EMBER, PAL_VIOLET, pulse * 0.5) } else { PAL_EMBER }
+        let tip2 = if oc { mix(PAL_AMBER, PAL_VIOLET, pulse * 0.4) } else { PAL_AMBER }
+        push_local_tri(mut out, top.x, top.y, cam.zoom, cam.zoom * BILL_Y, -0.28, 0.0, 0.28, 0.0, 0.04 + fl, 0.46, look.glow(tip1), look.glow(tip1), look.glow(tip2))
+        push_local_tri(mut out, top.x, top.y, cam.zoom, cam.zoom * BILL_Y, -0.16, 0.0, 0.16, 0.0, -0.02 - fl, 0.24, look.glow(tip2), look.glow(tip2), look.glow(tip1))
+    } else if s.kind == lh.core.S_SHOCK_COIL {
+        emit_box(mut out, cam, s.x, s.z, 0.42, 0.42, 0.0, 0.80, c_d, lc(look, shade(metal, 1.08), flash), c_d, true)
+        emit_box(mut out, cam, s.x, s.z, 0.10, 0.10, 0.80, 2.05, c_m, c_m, c_d, false)
+        let top = project(cam, s.x, 2.08, s.z)
+        let tipc = if oc { mix(PAL_VIOLET, PAL_BONE, pulse * 0.6) } else { PAL_VIOLET }
+        let glow = look.glow(tipc)
+        push_local_tri(mut out, top.x, top.y, cam.zoom, cam.zoom * BILL_Y, 0.0, 0.42, -0.22, 0.0, 0.0, -0.30, glow, glow, glow)
+        push_local_tri(mut out, top.x, top.y, cam.zoom, cam.zoom * BILL_Y, 0.0, 0.42, 0.22, 0.0, 0.0, 0.10, glow, glow, glow)
+    } else if s.kind == lh.core.S_GENERATOR {
+        let body = mix(pal.accent, metal, 0.55)
+        emit_box(mut out, cam, s.x, s.z, 0.58, 0.40, 0.0, 0.85,
+            lc(look, body, flash), lc(look, shade(body, 1.14), flash), lc(look, shade(body, 0.78), flash), true)
+        let zf = s.z + 0.41
+        let gl = 0.55 + 0.45 * pulse
+        let bar = if oc { mix(PAL_VIOLET, PAL_AMBER, pulse) } else { PAL_AMBER }
+        let bar_col = look.glow(mix(shade(bar, 0.75), bar, gl))
+        let a = project(cam, s.x - 0.38, 0.62, zf)
+        let b = project(cam, s.x + 0.38, 0.62, zf)
+        let c = project(cam, s.x + 0.38, 0.48, zf)
+        let d = project(cam, s.x - 0.38, 0.48, zf)
+        push_quad(mut out, a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y, bar_col)
+        let v0 = project(cam, s.x - 0.36, 0.36, zf)
+        let v1 = project(cam, s.x + 0.36, 0.36, zf)
+        let v2 = project(cam, s.x + 0.36, 0.30, zf)
+        let v3 = project(cam, s.x - 0.36, 0.30, zf)
+        push_quad(mut out, v0.x, v0.y, v1.x, v1.y, v2.x, v2.y, v3.x, v3.y, lc(look, shade(body, 0.55), flash))
+    } else {
+        // S_MED_BAY: white/green tent box with a heal cross on the front wall
+        let wall = mix(PAL_BONE, PAL_HEAL, 0.30)
+        let roof_c = mix(PAL_BONE, PAL_HEAL, 0.55)
+        let hw = 0.62
+        emit_box(mut out, cam, s.x, s.z, hw, hw, 0.0, 0.95,
+            lc(look, wall, flash), lc(look, roof_c, flash), lc(look, shade(wall, 0.80), flash), false)
+        let x0 = s.x - hw
+        let x1 = s.x + hw
+        let z1 = s.z + hw
+        let p0 = project(cam, x0, 0.95, z1)
+        let p1 = project(cam, x1, 0.95, z1)
+        let p2 = project(cam, x1, 1.55, s.z)
+        let p3 = project(cam, x0, 1.55, s.z)
+        push_quad(mut out, p0.x, p0.y, p1.x, p1.y, p2.x, p2.y, p3.x, p3.y, lc(look, roof_c, flash))
+        let g0 = project(cam, x1, 0.95, s.z - hw)
+        let g1 = project(cam, x1, 1.55, s.z)
+        push_tri(mut out, p1.x, p1.y, g0.x, g0.y, g1.x, g1.y, lc(look, shade(roof_c, 0.80), flash))
+        // heal cross: vertical + horizontal quads, glowing
+        let cross = look.glow(PAL_HEAL)
+        let zc = s.z + hw + 0.012
+        let v0 = project(cam, s.x - 0.07, 0.78, zc)
+        let v1 = project(cam, s.x + 0.07, 0.78, zc)
+        let v2 = project(cam, s.x + 0.07, 0.28, zc)
+        let v3 = project(cam, s.x - 0.07, 0.28, zc)
+        push_quad(mut out, v0.x, v0.y, v1.x, v1.y, v2.x, v2.y, v3.x, v3.y, cross)
+        let h0 = project(cam, s.x - 0.24, 0.60, zc)
+        let h1 = project(cam, s.x + 0.24, 0.60, zc)
+        let h2 = project(cam, s.x + 0.24, 0.46, zc)
+        let h3 = project(cam, s.x - 0.24, 0.46, zc)
+        push_quad(mut out, h0.x, h0.y, h1.x, h1.y, h2.x, h2.y, h3.x, h3.y, cross)
+    }
+}
+
+// ---------------------------------------------------------------- crates
+
+/// Crate 0.8 m box with a coloured band by kind: opened crates dim and lift their lid.
+/// Closed 8 tris; opened 10 tris.
+pub fn emit_crate(mut out: Frame, ctx: Ctx, cam: Camera, c: lh.core.Crate) {
+    let look = ctx.look(c.x, c.z)
+    let box_c = if c.kind == lh.core.CRATE_TECH {
+        mix(ctx.pal.wall, PAL_VIOLET, 0.18)
+    } else if c.kind == lh.core.CRATE_MED {
+        mix(ctx.pal.wall, PAL_HEAL, 0.15)
+    } else {
+        mix(ctx.pal.wall, PAL_BONE_DIM, 0.20)
+    }
+    let base = if c.opened { shade(box_c, 0.58) } else { box_c }
+    let band = if c.kind == lh.core.CRATE_SCRAP { PAL_GOLD } else if c.kind == lh.core.CRATE_TECH { PAL_VIOLET } else { PAL_HEAL }
+    let band_c = if c.opened { shade(band, 0.5) } else { band }
+    emit_box(mut out, cam, c.x, c.z, 0.34, 0.34, 0.0, 0.78,
+        look.lit(base), look.lit(shade(base, 1.14)), look.lit(shade(base, 0.78)), true)
+    let z_off = c.z + 0.352
+    let a = project(cam, c.x - 0.34, 0.50, z_off)
+    let b = project(cam, c.x + 0.34, 0.50, z_off)
+    let cc = project(cam, c.x + 0.34, 0.34, z_off)
+    let d = project(cam, c.x - 0.34, 0.34, z_off)
+    let band_lit = if c.opened { look.lit(band_c) } else { look.glow(band_c) }
+    push_quad(mut out, a.x, a.y, b.x, b.y, cc.x, cc.y, d.x, d.y, band_lit)
+    if c.opened {
+        let lift = 0.10 + lh.core.clampf(c.open_t * 2.0, 0.0, 1.0) * 0.22
+        let l0 = project(cam, c.x - 0.34, 0.78 + lift, c.z - 0.10)
+        let l1 = project(cam, c.x + 0.34, 0.78 + lift, c.z - 0.10)
+        let l2 = project(cam, c.x + 0.34, 0.90 + lift, c.z - 0.36)
+        let l3 = project(cam, c.x - 0.34, 0.90 + lift, c.z - 0.36)
+        push_quad(mut out, l0.x, l0.y, l1.x, l1.y, l2.x, l2.y, l3.x, l3.y, look.lit(shade(base, 0.95)))
+    }
+}
+
+// ---------------------------------------------------------------- hearth
+
+/// Hexagonal brazier (12 tris: 6 top fan + ~6 visible side tris), 3 flickering flame
+/// triangles, and a crimson pulse ring while `hearth_flash > 0` (24 tris).
+pub fn emit_hearth(mut out: Frame, ctx: Ctx, cam: Camera, sim: lh.core.Sim) {
+    let x = sim.hearth_x
+    let z = sim.hearth_z
+    let r = 2.0
+    let top_y = 0.55
+    let look = ctx.look(x, z)
+    let stone = mix(ctx.pal.wall, PAL_INK, 0.35)
+    let c_top = look.lit(shade(stone, 1.05))
+    let c_side = look.lit(shade(stone, 0.72))
+    let c_side2 = look.lit(shade(stone, 0.86))
+    let c = project(cam, x, top_y, z)
+    for k in 0..6u64 {
+        let i0 = k * 2u64
+        let i1 = ((k + 1u64) % 6u64) * 2u64
+        let ax = x + COS12[i0] * r
+        let az = z + SIN12[i0] * r
+        let bx = x + COS12[i1] * r
+        let bz = z + SIN12[i1] * r
+        let pa = project(cam, ax, top_y, az)
+        let pb = project(cam, bx, top_y, bz)
+        push_tri(mut out, c.x, c.y, pa.x, pa.y, pb.x, pb.y, c_top)
+        // side wall of this edge when it faces the camera
+        let nx = (ax + bx) * 0.5 - x
+        let nz = (az + bz) * 0.5 - z
+        if nx * YAW_SIN + nz * YAW_COS > 0.0 {
+            let ba = project(cam, ax, 0.0, az)
+            let bb = project(cam, bx, 0.0, bz)
+            let sc = if (k % 2u64) == 0u64 { c_side } else { c_side2 }
+            push_quad(mut out, ba.x, ba.y, bb.x, bb.y, pb.x, pb.y, pa.x, pa.y, sc)
+        }
+    }
+    // flames (3 flickering tris) — deterministic tick-based flicker
+    let tk = ctx.tick.to_u64()
+    let j1 = hash_signed(tk * 13u64 + 3u64) * 0.22
+    let j2 = hash_signed(tk * 7u64 + 5u64) * 0.30
+    let j3 = hash_signed(tk * 17u64 + 9u64) * 0.20
+    let low = ctx.light.low
+    let c_amber = mix(PAL_AMBER, PAL_CRIMSON, lh.core.clampf(low * 0.7, 0.0, 1.0))
+    let c_ember = mix(PAL_EMBER, PAL_CRIMSON, lh.core.clampf(low * 0.8, 0.0, 1.0))
+    let g_amber = look.glow(with_alpha(c_amber, 0xEE))
+    let g_ember = look.glow(with_alpha(c_ember, 0xDD))
+    let g_mid = look.glow(with_alpha(mix(c_amber, c_ember, 0.45), 0xEE))
+    let o = project(cam, x, 0.60, z)
+    let ux = cam.zoom
+    let uy = cam.zoom * BILL_Y
+    push_local_tri(mut out, o.x, o.y, ux, uy, -0.55, 0.0, 0.55, 0.0, 0.08 + j1, 1.52 + j2, g_mid, g_mid, g_amber)
+    push_local_tri(mut out, o.x, o.y, ux, uy, -0.46, 0.02, 0.06, 0.0, -0.26 + j3, 0.98 + j1, g_ember, g_ember, g_ember)
+    push_local_tri(mut out, o.x, o.y, ux, uy, -0.06, 0.0, 0.48, 0.02, 0.30 + j2 * 0.6, 1.18 + j3, g_amber, g_amber, g_amber)
+    // hit pulse ring
+    if sim.hearth_flash > 0.0 {
+        let f = lh.core.clampf(sim.hearth_flash / 0.4, 0.0, 1.0)
+        let rr = 2.2 + (1.0 - f) * 2.2
+        let a = (f * 210.0).to_u8()
+        push_ground_ring(mut out, cam, x, z, rr - 0.16, rr, 0.06, with_alpha(PAL_CRIMSON, a), 1)
+    }
+}

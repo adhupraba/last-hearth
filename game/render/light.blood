@@ -1,0 +1,149 @@
+namespace lh.render
+
+// Lighting, fog and final colour tone — 02_direction/output/art_direction.md §3.
+// Shade factors are computed at emit time (flat shading); no lighting is baked into the cache.
+
+pub const HEARTH_LIGHT_R: f32 = 17.0
+pub const HEARTH_LIGHT_R2: f32 = 289.0
+pub const FOG_RADIUS: f32 = 15.0
+pub const FOG_FULL: f32 = 6.0
+pub const FOG_BLEND: f32 = 0.70
+pub const NIGHT_GRADE: f32 = 0.82
+pub const SHADE_MAX: f32 = 1.35
+
+/// Frame-invariant lighting parameters derived from `Sim` once per frame.
+@derive(Copy)
+pub struct Light {
+    pub darkness: f32 = 0.0
+    pub hearth_x: f32 = 28.0
+    pub hearth_z: f32 = 24.0
+    pub gain: f32 = 0.0
+    pub base: f32 = 0.8
+    pub low: f32 = 0.0
+    pub flicker: f32 = 1.0
+    pub tint: u32 = 0xFFB454FF
+    pub boss_dim: f32 = 1.0
+}
+
+/// Final per-item colour transform: shade factor, warm hearth share, fog amount.
+@derive(Copy)
+pub struct Look {
+    pub k: f32 = 1.0
+    pub warm: f32 = 0.0
+    pub tint: u32 = 0xFFB454FF
+    pub fog_t: f32 = 0.0
+    pub fog_col: u32 = 0
+}
+
+/// Derive lighting terms from the sim (art_direction.md §3):
+/// ambient day 0.50 / night 0.26, sun 0.55 / moon 0.30 on a camera-facing normal,
+/// hearth radius 17 m with squared falloff and 0.35 day / 1.0 night intensity,
+/// night grade ×0.82, low-Hearth crimson flicker under 25%, boss presence darkening.
+pub fn light_from_sim(sim: lh.core.Sim) -> Light {
+    let d = lh.core.clampf(sim.darkness, 0.0, 1.0)
+    let ambient = 0.50 + (0.26 - 0.50) * d
+    let dir = (0.55 + (0.30 - 0.55) * d) * 0.60
+    let grade = 1.0 + (NIGHT_GRADE - 1.0) * d
+    let ratio = if sim.hearth_max > 0 {
+        lh.core.clampf(sim.hearth_hp.to_f32() / sim.hearth_max.to_f32(), 0.0, 1.0)
+    } else { 1.0 }
+    let low = if ratio < 0.25 {
+        0.40 + 0.60 * lh.core.clampf((0.25 - ratio) / 0.25, 0.0, 1.0)
+    } else { 0.0 }
+    let tk = sim.tick.to_u64()
+    let flicker = 1.0 + hash_signed(tk.wrapping_mul(3u64).wrapping_add(11u64)) * 0.035 + hash_signed(tk.wrapping_mul(5u64).wrapping_add(7u64)) * 0.14 * low
+    let boss_dim = if sim.boss_alive { 0.86 } else { 1.0 }
+    let gain = (0.35 + (1.0 - 0.35) * d) * 0.85
+    let tint = if low > 0.0 { mix(PAL_AMBER, PAL_CRIMSON, lh.core.clampf(low, 0.0, 1.0)) } else { PAL_AMBER }
+    Light {
+        darkness: d,
+        hearth_x: sim.hearth_x,
+        hearth_z: sim.hearth_z,
+        gain,
+        base: (ambient + dir) * grade * boss_dim,
+        low,
+        flicker,
+        tint,
+        boss_dim,
+    }
+}
+
+/// Shade factor at world `(x, z)` for a prepared `Light`.
+@budget(max_heap_allocs: 0)
+pub fn light_at_xy(l: Light, x: f32, z: f32) -> f32 {
+    let dx = x - l.hearth_x
+    let dz = z - l.hearth_z
+    let d2 = dx * dx + dz * dz
+    let hearth = if d2 < HEARTH_LIGHT_R2 {
+        let t = 1.0 - std.f32.sqrt(d2) / HEARTH_LIGHT_R
+        t * t * l.gain * l.flicker
+    } else { 0.0 }
+    let k = l.base + hearth
+    if k < 0.0 { 0.0 } else if k > SHADE_MAX { SHADE_MAX } else { k }
+}
+
+/// Convenience helper for emitters: shade factor at `(x, z)` for the given sim state.
+@budget(max_heap_allocs: 0)
+pub fn light_at(sim: lh.core.Sim, x: f32, z: f32) -> f32 {
+    light_at_xy(light_from_sim(sim), x, z)
+}
+
+/// Build a `Look` for `(x, z)` given the light and fog sample points (hearth + living players).
+@budget(max_heap_allocs: 0)
+pub fn make_look(l: Light, fog_on: bool, fx: [f32; 5], fz: [f32; 5], n: u8, fog_col: u32, x: f32, z: f32) -> Look {
+    let k = light_at_xy(l, x, z)
+    let warm = if k > 0.0001 {
+        lh.core.clampf((k - l.base) / k, 0.0, 1.0)
+    } else { 0.0 }
+    let fog_t = if fog_on { fog_at(fx, fz, n, x, z) } else { 0.0 }
+    Look { k, warm, tint: l.tint, fog_t, fog_col }
+}
+
+/// Fog amount at `(x, z)`: 0 within 15 m of the Hearth or any living player, rising to 70%
+/// over the next 6 m (art_direction.md §3, M_FOG modifier).
+@budget(max_heap_allocs: 0)
+pub fn fog_at(fx: [f32; 5], fz: [f32; 5], n: u8, x: f32, z: f32) -> f32 {
+    let min_d2: f32 = 1.0e9
+    for i in 0..5u64 {
+        if i < n.to_u64() {
+            let dx = x - fx[i]
+            let dz = z - fz[i]
+            let d2 = dx * dx + dz * dz
+            if d2 < min_d2 {
+                min_d2 = d2
+            }
+        }
+    }
+    if min_d2 <= FOG_RADIUS * FOG_RADIUS { return 0.0 }
+    let t = lh.core.clampf((std.f32.sqrt(min_d2) - FOG_RADIUS) / FOG_FULL, 0.0, 1.0)
+    t * FOG_BLEND
+}
+
+/// Desaturate + fog blend for a shaded colour (no-op when `fog_t` is 0).
+@budget(max_heap_allocs: 0)
+pub fn apply_fog(l: Look, col: u32) -> u32 {
+    if l.fog_t <= 0.001 { return col }
+    let f = mix(col, l.fog_col, l.fog_t)
+    let r = (f >> 24) & 255u32
+    let g = (f >> 16) & 255u32
+    let b = (f >> 8) & 255u32
+    let lum = (r + g + b) / 3u32
+    let grey = (lum << 24) | (lum << 16) | (lum << 8) | (f & 255u32)
+    mix(f, grey, l.fog_t * 0.35)
+}
+
+/// Lit surface colour: shade by `k`, pull warm toward the hearth tint, then apply fog.
+@budget(max_heap_allocs: 0)
+pub fn Look.lit(l: Look, col: u32) -> u32 {
+    let c = shade(col, l.k)
+    let c2 = if l.warm > 0.01 {
+        mix(c, shade(mix(col, l.tint, 0.55), l.k + 0.08), l.warm * 0.30)
+    } else { c }
+    apply_fog(l, c2)
+}
+
+/// Emissive colour (flames, eyes, tracers, acid): not shaded, only fogged.
+@budget(max_heap_allocs: 0)
+pub fn Look.glow(l: Look, col: u32) -> u32 {
+    apply_fog(l, col)
+}

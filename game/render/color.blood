@@ -1,0 +1,187 @@
+namespace lh.render
+
+// Colour packing, mixing and the palette — 02_direction/output/art_direction.md §2.
+// All colours are 0xRRGGBBAA straight-alpha sRGB.
+
+// ---------------------------------------------------------------- neutrals / UI
+pub const PAL_INK: u32 = 0x0B0E13FF
+pub const PAL_PANEL: u32 = 0x131922FF
+pub const PAL_PANEL_HI: u32 = 0x1B2431FF
+pub const PAL_LINE: u32 = 0x2A3546FF
+pub const PAL_BONE: u32 = 0xEFE8D8FF
+pub const PAL_BONE_DIM: u32 = 0xA7A79BFF
+pub const PAL_AMBER: u32 = 0xFFB454FF
+pub const PAL_EMBER: u32 = 0xFF7A2FFF
+pub const PAL_CRIMSON: u32 = 0xE5484DFF
+pub const PAL_HEAL: u32 = 0x7BD88FFF
+pub const PAL_SHIELD: u32 = 0x6CB6FFFF
+pub const PAL_VIOLET: u32 = 0x9B7BFFFF
+pub const PAL_GOLD: u32 = 0xE8C15AFF
+pub const PAL_WHITE: u32 = 0xFFFFFFFF
+
+// ---------------------------------------------------------------- entities
+pub const PAL_ZOMBIE_SKIN: u32 = 0x8FA36BFF
+pub const PAL_RUNNER_SKIN: u32 = 0xC46B5EFF
+pub const PAL_SPITTER_SKIN: u32 = 0x6FA85BFF
+pub const PAL_SPITTER_BELLY: u32 = 0x7FA35BFF
+pub const PAL_BRUTE_SKIN: u32 = 0x7A5E8EFF
+pub const PAL_BOSS_SKIN: u32 = 0x5C3B6EFF
+pub const PAL_ACID: u32 = 0xB6F06AFF
+pub const PAL_ELITE_RIM: u32 = 0xFF4D4DFF
+pub const PAL_EYE: u32 = 0xFFE08AFF
+pub const PAL_BLOOD: u32 = 0x9B2F3AFF
+pub const PAL_VANGUARD: u32 = 0xFFB454FF
+pub const PAL_RANGER: u32 = 0x6FD3E0FF
+pub const PAL_ENGINEER: u32 = 0xFF7A4AFF
+pub const PAL_MEDIC: u32 = 0x7BD88FFF
+/// Ground shadows: black at 38% alpha.
+pub const PAL_SHADOW: u32 = 0x00000061
+/// Night shadow push toward blue-black (art_direction.md §3).
+pub const PAL_SHADOW_NIGHT: u32 = 0x060A1273
+/// Tree trunk brown (props).
+pub const PAL_TRUNK: u32 = 0x4A382EFF
+/// Puddle / dark water.
+pub const PAL_PUDDLE: u32 = 0x16222EFF
+/// Moon tint (art_direction.md §3).
+pub const PAL_MOON: u32 = 0x93A8D6FF
+/// Sun tint.
+pub const PAL_SUN: u32 = 0xFFE2B8FF
+
+@derive(Copy)
+pub struct BiomePalette {
+    pub ground: u32 = 0x33463AFF
+    pub ground_hi: u32 = 0x3E5546FF
+    pub road: u32 = 0x2B313AFF
+    pub lot: u32 = 0x4A4438FF
+    pub wall: u32 = 0x6A5A50FF
+    pub roof: u32 = 0x7A3B32FF
+    pub accent: u32 = 0x2C5B45FF
+    pub prop_a: u32 = 0x2C5B45FF
+    pub prop_b: u32 = 0x8A8F98FF
+    pub fog: u32 = 0x131C26FF
+}
+
+/// Biome palette for `map_id` (0 Ashgrove, 1 Old Rail, 2 Quarantine; unknown → Ashgrove).
+pub fn palette(map_id: u8) -> BiomePalette {
+    if map_id == 1u8 {
+        return BiomePalette {
+            ground: 0x4A3A2EFF,
+            ground_hi: 0x5A4736FF,
+            road: 0x35312FFF,
+            lot: 0x3E3832FF,
+            wall: 0x55606CFF,
+            roof: 0xB5532EFF,
+            accent: 0xE0B23AFF,
+            prop_a: 0xB5532EFF,
+            prop_b: 0x2E6B7AFF,
+            fog: 0x1D1714FF,
+        }
+    }
+    if map_id == 2u8 {
+        return BiomePalette {
+            ground: 0x2E3944FF,
+            ground_hi: 0x374553FF,
+            road: 0x262D37FF,
+            lot: 0x2B3340FF,
+            wall: 0x5A6470FF,
+            roof: 0xB8433FFF,
+            accent: 0x4CC9D6FF,
+            prop_a: 0xB8433FFF,
+            prop_b: 0xE0B23AFF,
+            fog: 0x141322FF,
+        }
+    }
+    BiomePalette {}
+}
+
+/// Pack a 24-bit `0xRRGGBB` colour with an 8-bit alpha into `0xRRGGBBAA`.
+@budget(max_heap_allocs: 0)
+pub fn pack_srgb(hex_no_alpha: u32, alpha: u8) -> u32 {
+    ((hex_no_alpha & 0x00FFFFFFu32) << 8) | alpha.to_u32()
+}
+
+/// Replace the alpha byte of a packed `0xRRGGBBAA` colour.
+@budget(max_heap_allocs: 0)
+pub fn with_alpha(col: u32, alpha: u8) -> u32 {
+    (col & 0xFFFFFF00u32) | alpha.to_u32()
+}
+
+/// Alpha byte (0..255) of a packed colour.
+@budget(max_heap_allocs: 0)
+pub fn alpha_of(col: u32) -> u32 {
+    col & 0xFFu32
+}
+
+/// Linear blend of two packed colours, `t` clamped to 0..1 (alpha blends too).
+@budget(max_heap_allocs: 0)
+pub fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let k = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+    let ar = ((a >> 24) & 255u32).to_f32()
+    let ag = ((a >> 16) & 255u32).to_f32()
+    let ab = ((a >> 8) & 255u32).to_f32()
+    let aa = (a & 255u32).to_f32()
+    let br = ((b >> 24) & 255u32).to_f32()
+    let bg = ((b >> 16) & 255u32).to_f32()
+    let bb = ((b >> 8) & 255u32).to_f32()
+    let ba = (b & 255u32).to_f32()
+    let r = (ar + (br - ar) * k + 0.5).to_u32()
+    let g = (ag + (bg - ag) * k + 0.5).to_u32()
+    let bl = (ab + (bb - ab) * k + 0.5).to_u32()
+    let al = (aa + (ba - aa) * k + 0.5).to_u32()
+    (r << 24) | (g << 16) | (bl << 8) | al
+}
+
+/// Multiply RGB by `k` (clamped to 0..255 per channel), keeping alpha (rendering.md §2).
+@budget(max_heap_allocs: 0)
+pub fn shade(col: u32, k: f32) -> u32 {
+    let kk = if k < 0.0 { 0.0 } else if k > 1.5 { 1.5 } else { k }
+    let r = scale_chan((col >> 24) & 255u32, kk)
+    let g = scale_chan((col >> 16) & 255u32, kk)
+    let b = scale_chan((col >> 8) & 255u32, kk)
+    (r << 24) | (g << 16) | (b << 8) | (col & 255u32)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn scale_chan(v: u32, k: f32) -> u32 {
+    let x = v.to_f32() * k + 0.5
+    if x >= 255.0 { 255u32 } else { x.to_u32() }
+}
+
+/// Class colour from the palette table (art_direction.md §2).
+pub fn class_color(class_id: u8) -> u32 {
+    if class_id == 1u8 { return PAL_RANGER }
+    if class_id == 2u8 { return PAL_ENGINEER }
+    if class_id == 3u8 { return PAL_MEDIC }
+    PAL_VANGUARD
+}
+
+/// Skin colour for a zombie kind.
+pub fn zombie_skin(kind: u8) -> u32 {
+    if kind == 1u8 { return PAL_RUNNER_SKIN }
+    if kind == 2u8 { return PAL_SPITTER_SKIN }
+    if kind == 3u8 { return PAL_BRUTE_SKIN }
+    if kind == 4u8 { return PAL_BOSS_SKIN }
+    PAL_ZOMBIE_SKIN
+}
+
+/// Deterministic 64-bit hash (splitmix64 finalizer) for terrain/FX variation — not a sim RNG.
+@budget(max_heap_allocs: 0)
+pub fn hash64(x: u64) -> u64 {
+    let z = x.wrapping_add(0x9E3779B97F4A7C15u64)
+    let z2 = (z ^ (z >> 30u64)).wrapping_mul(0xBF58476D1CE4E5B9u64)
+    let z3 = (z2 ^ (z2 >> 27u64)).wrapping_mul(0x94D049BB133111EBu64)
+    z3 ^ (z3 >> 31u64)
+}
+
+/// Deterministic hash in `[0, 1)`.
+@budget(max_heap_allocs: 0)
+pub fn hash01(seed: u64) -> f32 {
+    let h = hash64(seed) >> 40u64
+    h.to_f32() * (1.0 / 16777216.0)
+}
+
+/// Deterministic hash in `[-1, 1)`.
+@budget(max_heap_allocs: 0)
+pub fn hash_signed(seed: u64) -> f32 {
+    hash01(seed) * 2.0 - 1.0
+}
