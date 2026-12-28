@@ -585,6 +585,87 @@ pub fn new_member(name: str, class_id: u8) -> Member {
     Member { name: name.clone(), class_id, level: 1, xp: 0, pending_picks: 0, cards: [], equipped_gun: 0, equipped_melee: 0 }
 }
 
+// ---------------------------------------------------------------- simulation rules (systems.md)
+pub const DT: f32 = 0.033333335
+pub const TAU_F: f32 = 6.2831855
+pub const SEP_CELL: f32 = 2.0
+pub const PLAYER_RADIUS: f32 = 0.38
+pub const STRUCTURE_REACH_EXTRA: f32 = 0.9
+pub const HEARTH_REACH_BASE: f32 = 1.2
+pub const AGGRO_INTERVAL: f32 = 0.5
+pub const AGGRO_TIME: f32 = 4.0
+pub const SEP_MAX_SPD: f32 = 2.4
+pub const ZOMBIE_KNOCK_DECAY: f32 = 10.0
+pub const PLAYER_KNOCK_DECAY: f32 = 8.0
+pub const BRUTE_KNOCK_SPD: f32 = 7.0
+pub const BOSS_KNOCK_SPD: f32 = 9.0
+pub const DARKNESS_RAMP_TIME: f32 = 1.5
+pub const CRATE_CHANNEL: f32 = 0.2
+pub const CRATE_COUNT: u32 = 10
+pub const CRATE_SCRAP_MIN: i32 = 18
+pub const CRATE_SCRAP_MAX: i32 = 30
+pub const CRATE_TECH_MIN: i32 = 24
+pub const CRATE_TECH_MAX: i32 = 36
+pub const CRATE_TECH_WEAPON_CHANCE: f32 = 0.15
+pub const CRATE_MED_MIN: i32 = 12
+pub const CRATE_MED_MAX: i32 = 18
+pub const CRATE_SCRAP_PER_NIGHT: i32 = 2
+pub const CRATE_SCRAP_PCT: u32 = 60
+pub const CRATE_TECH_PCT: u32 = 85
+pub const MEDIC_TRIAGE_SCRAP: f32 = 1.25
+pub const ENGINEER_BUILD_MULT: f32 = 0.85
+pub const ENGINEER_REPAIR_SPEED: i32 = 2
+pub const ENGINEER_REPAIR_EFF: f32 = 1.5
+pub const BASE_REPAIR_HP_PER_SCRAP: f32 = 6.0
+pub const WELDER_EFF_PER_STACK: f32 = 1.3
+pub const BURN_TIME: f32 = 2.0
+pub const CHILL_TIME: f32 = 2.0
+pub const SLEDGE_STAGGER: f32 = 0.4
+pub const FRAG_RADIUS: f32 = 1.2
+pub const LAUNCHER_DIRECT_R: f32 = 1.0
+pub const LAUNCHER_EDGE_FRAC: f32 = 0.5
+pub const LAUNCHER_MIN_RANGE: f32 = 2.0
+pub const BLEEDOUT_TIME: f32 = 20.0
+pub const REVIVE_REACH_EXTRA: f32 = 0.0
+pub const BULWARK_RADIUS: f32 = 7.0
+pub const BULWARK_DR: f32 = 0.40
+pub const BULWARK_CARD_DR: f32 = 0.10
+pub const BULWARK_CARD_TIME: f32 = 1.5
+pub const OVERCLOCK_RADIUS: f32 = 7.0
+pub const OVERCLOCK_TIME: f32 = 8.0
+pub const OVERCLOCK_BONUS: f32 = 0.60
+pub const OVERCLOCK_CARD_TIME: f32 = 2.0
+pub const OVERCLOCK_CARD_BONUS: f32 = 0.20
+pub const DEADEYE_TIME: f32 = 3.0
+pub const DEADEYE_CARD_TIME: f32 = 1.0
+pub const DEADEYE_CARD_CRIT_DMG: f32 = 0.15
+pub const DEADEYE_DMG_MULT: f32 = 1.5
+pub const DEADEYE_CRIT_ADD: f32 = 0.20
+pub const DEADEYE_PIERCE_ALL: u8 = 255
+pub const FIELDKIT_RADIUS: f32 = 6.0
+pub const FIELDKIT_HEAL: i32 = 45
+pub const FIELDKIT_SELF: i32 = 30
+pub const FIELDKIT_CARD_HEAL: i32 = 20
+pub const FIELDKIT_CARD_RADIUS: f32 = 1.5
+pub const STALWART_MULT: f32 = 0.85
+pub const AUTOGUN_CRIT: f32 = 0.015
+pub const FLAME_VENT_ARC: f32 = 40.0
+pub const SHOCK_SLOW: f32 = 0.25
+pub const SHOCK_SLOW_TIME: f32 = 0.5
+pub const BOSS_ENRAGE_SPEED: f32 = 1.3
+pub const BOSS_ENRAGE_SLAM_CD: f32 = 0.75
+pub const BOSS_SUMMON_RADIUS: f32 = 2.8
+pub const BOSS_HIT_HEARTH_SLAM: bool = true
+pub const TOXIC_ACID_MULT: f32 = 1.25
+pub const STAMPEDE_RUNNER_SPEED: f32 = 1.10
+pub const FLAME_BURN_TIME: f32 = 2.0
+pub const ADRENALINE_ROF: f32 = 1.15
+pub const DONATE_RADIUS: f32 = 1.6
+pub const BOSS_ACID_SPIT_COUNT: u8 = 3
+pub const AUTOGUN_KNOCK: f32 = 0.0
+pub const FLAME_VENT_HALF_ARC: f32 = 20.0
+pub const SHOCK_CHAIN_COUNT: u8 = 3
+
 test "content tables have expected sizes" {
     assert NUM_WEAPONS == 9 && NUM_CLASSES == 4 && NUM_STRUCTURES == 6 && NUM_CARDS == 28
     assert NUM_MODIFIERS == 6 && NUM_ZOMBIE_KINDS == 5

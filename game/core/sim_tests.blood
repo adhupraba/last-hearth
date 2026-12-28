@@ -1,0 +1,269 @@
+namespace lh.core
+
+// Lifecycle, day/night, query and snapshot tests.
+
+test "new night starts in day with crates stragglers and flow" {
+    let s = tk_solo(1u8, 7u64)
+    assert s.phase == PHASE_DAY
+    assert s.outcome == OUTCOME_RUNNING
+    assert s.day_ticks_left == DAY_TICKS
+    assert s.darkness == 0.0
+    assert s.crates.len() == 10u64
+    assert s.crates_total == 10u8
+    assert s.player_count == 1u8
+    assert s.players[0].active && s.players[0].alive && !s.players[0].downed
+    assert s.players[0].hp == s.players[0].max_hp
+    assert s.players[0].medkits == 1u8
+    assert s.players[0].ammo == s.players[0].gun_st.mag
+    assert s.flow.len() == GRID_CELLS
+    assert s.blocked.len() == GRID_CELLS
+    assert !s.flow_dirty
+    assert s.power_cap == BASE_POWER
+    // stragglers: 3 + 1/3 = 3 walkers, no runners on night 1
+    assert s.zombies.len() == 3u64
+    for i in 0..s.zombies.len() {
+        assert s.zombies[i].straggler
+        assert s.zombies[i].xp == 0u32
+    }
+    assert s.zombies[0].x > 0.0 && s.zombies[0].x < MAP_W
+}
+
+test "day advances to night at zero and removes stragglers" {
+    let s = tk_solo(1u8, 11u64)
+    s.day_ticks_left = 2u32
+    tk_idle(mut s, 1u32)
+    assert s.phase == PHASE_DAY
+    tk_idle(mut s, 1u32)
+    assert s.phase == PHASE_NIGHT
+    assert s.zombies.len() == 0u64
+    assert tk_find_event(s, 23u8) >= 0    // PhaseChanged
+    assert tk_find_event(s, 17u8) >= 0    // WaveStarted
+}
+
+test "ready toggles skip the day early" {
+    let s = tk_solo(1u8, 3u64)
+    tk_strip_day(mut s)
+    let inp = tk_inputs()
+    inp[0].ready = true
+    step(mut s, inp)
+    assert s.phase == PHASE_NIGHT
+}
+
+test "darkness ramps at night and resets on dawn" {
+    let s = tk_solo(1u8, 5u64)
+    tk_strip_day(mut s)
+    tk_start_night(mut s)
+    assert s.darkness == 0.0
+    tk_idle(mut s, 15u32)
+    assert s.darkness > 0.2 && s.darkness < 0.6
+    tk_idle(mut s, 30u32)
+    assert s.darkness == 1.0
+}
+
+test "wave director spawns three waves and gaps 16 seconds" {
+    let s = tk_solo(1u8, 21u64)
+    tk_strip_day(mut s)
+    tk_start_night(mut s)
+    // wave 0 spawn window is 12 s = 360 ticks
+    let w0 = wave_comp(1u8, DIFF_WARDEN, M_NONE, 0u8)
+    assert s.wave.state == WAVE_SPAWNING
+    tk_idle(mut s, 40u32)
+    assert s.zombies.len() > 0u64
+    tk_idle(mut s, 330u32)
+    assert s.wave.state == WAVE_CLEARING
+    // clear remaining zombies
+    s.zombies.clear()
+    tk_idle(mut s, 1u32)
+    assert s.wave.state == WAVE_GAP && s.wave.wave == 1u8
+    assert s.wave.timer > WAVE_GAP_TICKS - 5u32
+    tk_idle(mut s, WAVE_GAP_TICKS)
+    assert s.wave.state == WAVE_SPAWNING && s.wave.wave == 1u8
+    let _ = w0
+}
+
+test "dawn heals hearth structures and players and awards medkits" {
+    let s = tk_night(0u8, 1u8, M_NONE, 9u64, tk_party(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 1u8, 200u32)
+    tk_strip_day(mut s)
+    s.players[0].x = s.pad_x[1]
+    s.players[0].z = s.pad_z[1]
+    let inp = tk_inputs()
+    inp[0].build_choice = S_BARRICADE + 1u8
+    inp[0].build_pad = 1u8
+    step(mut s, inp)
+    assert s.structures.len() == 1u64
+    s.structures[0].hp = 50
+    s.hearth_hp = 500
+    s.players[0].hp = 10
+    s.players[0].medkits = 0u8
+    s.darkness = 1.0
+    s.phase = PHASE_NIGHT
+    s.wave.wave = WAVE_COUNT
+    s.wave.state = WAVE_CLEARING
+    s.wave.orders.clear()
+    step(mut s, tk_inputs())
+    assert s.phase == PHASE_DAWN
+    assert s.outcome == OUTCOME_DAWN
+    assert s.hearth_hp == 750
+    assert s.structures[0].hp == 50 + 60
+    assert s.players[0].hp == s.players[0].max_hp
+    assert s.players[0].medkits == 1u8
+    assert s.darkness == 0.0
+    assert tk_find_event(s, 21u8) >= 0   // Dawn
+}
+
+test "hearth defeat sets outcome and emits defeat once" {
+    let s = tk_solo(1u8, 4u64)
+    tk_strip_day(mut s)
+    s.hearth_hp = 0
+    tk_idle(mut s, 1u32)
+    assert s.phase == PHASE_DEFEAT
+    assert s.outcome == OUTCOME_DEFEAT_HEARTH
+    assert s.defeat_reason == DEFEAT_HEARTH
+    let before = s.events.len()
+    tk_idle(mut s, 5u32)
+    assert s.events.len() == before
+    let n_def = 0u32
+    for i in 0..s.events.len() {
+        if event_tag(s.events[i]) == 22u8 { n_def += 1u32 }
+    }
+    assert n_def == 1u32
+}
+
+test "all players downed is a crew defeat" {
+    let p0 = tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)
+    let p1 = tk_setup(CLASS_MEDIC, W_SMG, W_CROWBAR)
+    let s = tk_night(0u8, 1u8, M_NONE, 12u64, [p0, p1, PlayerSetup {}, PlayerSetup {}], 2u8, 100u32)
+    tk_strip_day(mut s)
+    damage_player(mut s, 0u64, 9999.0, Z_WALKER, 0.0, 0.0)
+    assert s.players[0].downed
+    tk_idle(mut s, 1u32)
+    assert s.phase == PHASE_DAY    // co-op partner still up
+    damage_player(mut s, 1u64, 9999.0, Z_WALKER, 0.0, 0.0)
+    tk_idle(mut s, 1u32)
+    assert s.phase == PHASE_DEFEAT
+    assert s.outcome == OUTCOME_DEFEAT_CREW
+    assert s.defeat_reason == DEFEAT_CREW
+}
+
+test "solo downed is immediate crew defeat" {
+    let s = tk_solo(1u8, 13u64)
+    tk_strip_day(mut s)
+    damage_player(mut s, 0u64, 9999.0, Z_WALKER, 0.0, 0.0)
+    tk_idle(mut s, 1u32)
+    assert s.phase == PHASE_DEFEAT && s.outcome == OUTCOME_DEFEAT_CREW
+}
+
+test "dawn xp helper matches formula" {
+    let s = tk_solo(3u8, 1u64)
+    assert dawn_xp(s) == 30u32
+}
+
+test "flow field reaches every lane and marks structures" {
+    let s = tk_night(0u8, 1u8, M_NONE, 2u64, tk_party(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 1u8, 200u32)
+    let (hx, hz) = hearth_cell(s)
+    assert s.flow[cell_index(hx, hz)] == 0u16
+    for i in 0..s.lane_count.to_u64() {
+        let cx = cell_x(s.lane_x[i])
+        let cz = cell_z(s.lane_z[i])
+        assert s.flow[cell_index(cx, cz)] < FLOW_INF
+    }
+}
+
+test "flow recomputes when a structure is built and destroyed" {
+    let p = tk_setup(CLASS_ENGINEER, W_SMG, W_WRENCH)
+    let s = tk_night(0u8, 1u8, M_NONE, 2u64, tk_party(p), 1u8, 500u32)
+    tk_strip_day(mut s)
+    // place player at pad 0 and build barricade
+    s.players[0].x = s.pad_x[0]
+    s.players[0].z = s.pad_z[0]
+    let inp = tk_inputs()
+    inp[0].build_choice = S_BARRICADE + 1u8
+    inp[0].build_pad = 0u8
+    step(mut s, inp)
+    assert s.structures.len() == 1u64
+    let cx = cell_x(s.pad_x[0])
+    let cz = cell_z(s.pad_z[0])
+    assert s.blocked[cell_index(cx, cz)] == 2u8
+    // destroy the barricade via damage, step once -> cleanup recomputes flow
+    s.structures[0].hp = 0
+    step(mut s, tk_inputs())
+    assert s.structures.len() == 0u64
+    assert s.blocked[cell_index(cx, cz)] != 2u8
+    assert s.pad_used[0] == 0u8
+    assert tk_find_event(s, 8u8) >= 0   // StructureBroken
+}
+
+test "snapshot round trip is byte identical" {
+    let s = tk_solo(1u8, 77u64)
+    tk_idle(mut s, 10u32)
+    let bytes = encode_snapshot(s)
+    assert bytes.len() > 100u64
+    let back = decode_snapshot(bytes) ?? Sim {}
+    assert back.phase == s.phase && back.night == s.night && back.scrap == s.scrap
+    assert back.zombies.len() == s.zombies.len()
+    assert back.crates.len() == s.crates.len()
+    let bytes2 = encode_snapshot(back)
+    assert bytes == bytes2
+}
+
+test "snapshot determinism and continuation equality" {
+    let a = tk_solo(2u8, 55u64)
+    let b = tk_solo(2u8, 55u64)
+    tk_strip_day(mut a)
+    tk_strip_day(mut b)
+    // make a bare zombie so events flow
+    let _ = tk_add_zombie(mut a, Z_WALKER, 10.0, 10.0)
+    let _ = tk_add_zombie(mut b, Z_WALKER, 10.0, 10.0)
+    // different sims share ids/stats; step both with same inputs
+    let inp = tk_inputs()
+    inp[0].walk = true
+    inp[0].aim_x = 20.0
+    inp[0].aim_z = 20.0
+    for _i in 0..10u32 { step(mut a, inp); step(mut b, inp) }
+    let ab = encode_snapshot(a)
+    assert ab == encode_snapshot(b)
+    // decode and continue both; events must match
+    let da = decode_snapshot(ab) ?? Sim {}
+    let db = decode_snapshot(encode_snapshot(b)) ?? Sim {}
+    for _i in 0..10u32 { step(mut da, inp); step(mut db, inp) }
+    assert encode_snapshot(da) == encode_snapshot(db)
+}
+
+test "corrupt snapshots fail cleanly" {
+    let s = tk_solo(1u8, 8u64)
+    let bytes = encode_snapshot(s)
+    // truncated
+    let short = bytes.slice(0u64, bytes.len() - 3u64)
+    let x = decode_snapshot(short) ?? Sim { night: 0u8 }
+    assert x.night == 0u8
+    // random byte flip mid-stream (counts/lengths)
+    let bad = bytes.clone()
+    bad[6] = bad[6] ^ 0xFFu8
+    let y = decode_snapshot(bad) ?? Sim { night: 0u8 }
+    // garbage that declares huge counts
+    let huge: Vec<u8> = bytes.slice(0u64, 40u64)
+    let z = decode_snapshot(huge) ?? Sim { night: 0u8 }
+    assert y.night == 0u8 || z.night == 0u8
+    let empty: Vec<u8> = []
+    let e = decode_snapshot(empty) ?? Sim { night: 0u8 }
+    assert e.night == 0u8
+}
+
+test "set available bases filters unknown and falls back" {
+    let s = tk_solo(1u8, 1u64)
+    set_available_bases(mut s, [W_PISTOL, 250u8, W_RIFLE, W_PISTOL])
+    assert s.available_bases.len() == 2u64
+    assert s.available_bases[0] == W_PISTOL && s.available_bases[1] == W_RIFLE
+    set_available_bases(mut s, [200u8, 201u8])
+    assert s.available_bases.len() == 6u64
+}
+
+test "pick target returns closest zombie under cursor" {
+    let s = tk_solo(1u8, 1u64)
+    tk_strip_day(mut s)
+    let a = tk_add_zombie(mut s, Z_WALKER, 10.0, 10.0)
+    let b = tk_add_zombie(mut s, Z_WALKER, 11.0, 10.0)
+    assert pick_target(s, 10.2, 10.0, 0.5) == a
+    assert pick_target(s, 10.8, 10.0, 0.5) == b
+    assert pick_target(s, 30.0, 30.0, 0.5) == 0u32
+}

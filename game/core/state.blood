@@ -156,6 +156,7 @@ pub struct Player {
     pub hurt_t: f32 = 0.0           // recent damage flash timer (render)
     pub ability_flash: f32 = 0.0
     pub interact_t: f32 = 0.0
+    pub repair_credit: f32 = 0.0    // HP credit bought by the last scrap during repair
 }
 
 @derive(Copy)
@@ -196,6 +197,12 @@ pub struct Zombie {
     pub attack_anim: f32 = 0.0
     pub straggler: bool = false
     pub stuck_t: f32 = 0.0
+    pub kx: f32 = 0.0
+    pub kz: f32 = 0.0
+    pub killer: i8 = -1
+    pub dot_acc: f32 = 0.0
+    pub taunt_t: f32 = 0.0
+    pub taunt_by: i8 = -1
 }
 
 @derive(Copy)
@@ -218,6 +225,8 @@ pub struct Structure {
     pub built_tick: u32 = 0
     pub hit_flash: f32 = 0.0
     pub pulse_t: f32 = 0.0
+    pub heal_acc: f32 = 0.0
+    pub overclock_bonus: f32 = 0.0
 }
 
 @derive(Copy)
@@ -259,6 +268,7 @@ pub struct Crate {
     pub kind: u8 = 0
     pub opened: bool = false
     pub open_t: f32 = 0.0
+    pub opener: i8 = -1
 }
 
 @derive(Copy)
@@ -327,6 +337,13 @@ pub struct Sim {
     pub power_cap: u8 = BASE_POWER
     pub power_used: u8 = 0
     pub flow_dirty: bool = true
+    pub available_bases: Vec<u8> = []
+    pub props: Vec<MapProp> = []
+    pub xp_earned: u32 = 0
+    pub hash_head: Vec<i32> = []
+    pub hash_next: Vec<i32> = []
+    pub push_x: Vec<f32> = []
+    pub push_z: Vec<f32> = []
 }
 
 /// Which phase result does this state represent?

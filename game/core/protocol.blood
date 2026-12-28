@@ -1,0 +1,179 @@
+namespace lh.core
+
+// Snapshot encode\/decode public API (helpers live in protocol_codec.blood).
+
+// ---------------------------------------------------------------- snapshot
+
+/// Encodes the whole sim state deterministically into bytes.
+pub fn encode_snapshot(s: Sim) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(8192)
+    enc_u8(mut out, s.map_id)
+    enc_u8(mut out, s.night)
+    enc_u8(mut out, s.difficulty)
+    enc_u8(mut out, s.modifier)
+    enc_u64(mut out, s.seed)
+    enc_u32(mut out, s.tick)
+    enc_u8(mut out, s.phase)
+    enc_u8(mut out, s.outcome)
+    enc_u8(mut out, s.defeat_reason)
+    enc_u64(mut out, s.rng.s)
+    enc_u32(mut out, s.scrap)
+    enc_i32(mut out, s.hearth_hp)
+    enc_i32(mut out, s.hearth_max)
+    enc_f32(mut out, s.hearth_x)
+    enc_f32(mut out, s.hearth_z)
+    enc_f32(mut out, s.hearth_flash)
+    enc_u32(mut out, s.day_ticks_left)
+    enc_u8(mut out, s.player_count)
+    for i in 0..4u64 { enc_player(mut out, s.players[i]) }
+    enc_u32(mut out, s.zombies.len().to_u32())
+    for i in 0..s.zombies.len() { enc_zombie(mut out, s.zombies[i]) }
+    enc_u32(mut out, s.structures.len().to_u32())
+    for i in 0..s.structures.len() { enc_structure(mut out, s.structures[i]) }
+    enc_u32(mut out, s.projectiles.len().to_u32())
+    for i in 0..s.projectiles.len() { enc_projectile(mut out, s.projectiles[i]) }
+    enc_u32(mut out, s.pools.len().to_u32())
+    for i in 0..s.pools.len() { enc_pool(mut out, s.pools[i]) }
+    enc_u32(mut out, s.crates.len().to_u32())
+    for i in 0..s.crates.len() { enc_crate(mut out, s.crates[i]) }
+    enc_u8(mut out, s.wave.wave)
+    enc_u8(mut out, s.wave.state)
+    enc_u32(mut out, s.wave.timer)
+    enc_u32(mut out, s.wave.spawn_t)
+    enc_u32(mut out, s.wave.orders.len().to_u32())
+    for i in 0..s.wave.orders.len() { enc_order(mut out, s.wave.orders[i]) }
+    enc_u64(mut out, s.wave.cursor)
+    enc_u16(mut out, s.wave.wave_total)
+    enc_u32(mut out, s.next_id)
+    enc_u32(mut out, s.kills)
+    enc_u32(mut out, s.scrap_earned)
+    enc_u32(mut out, s.xp_earned)
+    enc_f32(mut out, s.darkness)
+    enc_bool(mut out, s.boss_alive)
+    enc_u8(mut out, s.boss_kind)
+    for i in 0..14u64 { enc_u8(mut out, s.pad_used[i]) }
+    for i in 0..14u64 { enc_f32(mut out, s.pad_x[i]) }
+    for i in 0..14u64 { enc_f32(mut out, s.pad_z[i]) }
+    for i in 0..4u64 { enc_f32(mut out, s.lane_x[i]) }
+    for i in 0..4u64 { enc_f32(mut out, s.lane_z[i]) }
+    enc_u8(mut out, s.lane_count)
+    enc_u8(mut out, s.crates_opened)
+    enc_u8(mut out, s.crates_total)
+    enc_u8(mut out, s.power_cap)
+    enc_u8(mut out, s.power_used)
+    enc_u32(mut out, s.available_bases.len().to_u32())
+    for i in 0..s.available_bases.len() { enc_u8(mut out, s.available_bases[i]) }
+    enc_u32(mut out, s.events.len().to_u32())
+    for i in 0..s.events.len() { enc_event(mut out, s.events[i]) }
+    out
+}
+
+/// Decodes a snapshot, validating every bound; corrupt bytes fail with SnapError.Bad.
+pub fn decode_snapshot(bytes: [u8]) -> Sim fails { SnapError } {
+    let s = Sim {}
+    let i = 0u64
+    s.map_id = dec_u8(bytes, mut i)?
+    if s.map_id > 2u8 { fail SnapError.Bad }
+    s.night = dec_u8(bytes, mut i)?
+    if s.night < 1u8 { fail SnapError.Bad }
+    s.difficulty = dec_u8(bytes, mut i)?
+    if s.difficulty > DIFF_NIGHTMARE { fail SnapError.Bad }
+    s.modifier = dec_u8(bytes, mut i)?
+    if s.modifier >= NUM_MODIFIERS { fail SnapError.Bad }
+    s.seed = dec_u64(bytes, mut i)?
+    s.tick = dec_u32(bytes, mut i)?
+    s.phase = dec_u8(bytes, mut i)?
+    if s.phase > PHASE_DEFEAT { fail SnapError.Bad }
+    s.outcome = dec_u8(bytes, mut i)?
+    if s.outcome > OUTCOME_DEFEAT_CREW { fail SnapError.Bad }
+    s.defeat_reason = dec_u8(bytes, mut i)?
+    if s.defeat_reason > DEFEAT_CREW { fail SnapError.Bad }
+    s.rng = Rng { s: dec_u64(bytes, mut i)? }
+    s.scrap = dec_u32(bytes, mut i)?
+    s.hearth_hp = dec_i32(bytes, mut i)?
+    s.hearth_max = dec_i32(bytes, mut i)?
+    if s.hearth_max < 1 || s.hearth_max > 200000 { fail SnapError.Bad }
+    if s.hearth_hp < 0 || s.hearth_hp > s.hearth_max { fail SnapError.Bad }
+    s.hearth_x = dec_f32(bytes, mut i)?
+    s.hearth_z = dec_f32(bytes, mut i)?
+    s.hearth_flash = dec_f32(bytes, mut i)?
+    s.day_ticks_left = dec_u32(bytes, mut i)?
+    if s.day_ticks_left > DAY_TICKS { fail SnapError.Bad }
+    s.player_count = dec_u8(bytes, mut i)?
+    if s.player_count < 1u8 || s.player_count > MAX_PLAYERS { fail SnapError.Bad }
+    chk_pos(s.hearth_x)?; chk_pos(s.hearth_z)?; chk_finite(s.hearth_flash)?
+    for k in 0..4u64 { s.players[k] = dec_player(bytes, mut i)? }
+    let nz = dec_u32(bytes, mut i)?
+    chk_count(nz, 4096u32)?
+    for _k in 0..nz.to_u64() { s.zombies.push(dec_zombie(bytes, mut i)?) }
+    let ns = dec_u32(bytes, mut i)?
+    chk_count(ns, 64u32)?
+    for _k in 0..ns.to_u64() { s.structures.push(dec_structure(bytes, mut i)?) }
+    let np = dec_u32(bytes, mut i)?
+    chk_count(np, 4096u32)?
+    for _k in 0..np.to_u64() { s.projectiles.push(dec_projectile(bytes, mut i)?) }
+    let npl = dec_u32(bytes, mut i)?
+    chk_count(npl, 2048u32)?
+    for _k in 0..npl.to_u64() { s.pools.push(dec_pool(bytes, mut i)?) }
+    let nc = dec_u32(bytes, mut i)?
+    chk_count(nc, 128u32)?
+    for _k in 0..nc.to_u64() { s.crates.push(dec_crate(bytes, mut i)?) }
+    s.wave.wave = dec_u8(bytes, mut i)?
+    if s.wave.wave > WAVE_COUNT { fail SnapError.Bad }
+    s.wave.state = dec_u8(bytes, mut i)?
+    if s.wave.state > WAVE_CLEARING { fail SnapError.Bad }
+    s.wave.timer = dec_u32(bytes, mut i)?
+    if s.wave.timer > 10_000_000u32 { fail SnapError.Bad }
+    s.wave.spawn_t = dec_u32(bytes, mut i)?
+    if s.wave.spawn_t > 10_000_000u32 { fail SnapError.Bad }
+    let no = dec_u32(bytes, mut i)?
+    chk_count(no, 8192u32)?
+    for _k in 0..no.to_u64() { s.wave.orders.push(dec_order(bytes, mut i)?) }
+    s.wave.cursor = dec_u64(bytes, mut i)?
+    if s.wave.cursor > no.to_u64() { fail SnapError.Bad }
+    s.wave.wave_total = dec_u16(bytes, mut i)?
+    s.next_id = dec_u32(bytes, mut i)?
+    s.kills = dec_u32(bytes, mut i)?
+    s.scrap_earned = dec_u32(bytes, mut i)?
+    s.xp_earned = dec_u32(bytes, mut i)?
+    s.darkness = dec_f32(bytes, mut i)?
+    chk_finite(s.darkness)?
+    if s.darkness < 0.0 || s.darkness > 1.0 { fail SnapError.Bad }
+    s.boss_alive = dec_bool(bytes, mut i)?
+    s.boss_kind = dec_u8(bytes, mut i)?
+    if s.boss_kind != BOSS_NONE && s.boss_kind > BOSS_ZERO { fail SnapError.Bad }
+    for k in 0..14u64 {
+        s.pad_used[k] = dec_u8(bytes, mut i)?
+        if s.pad_used[k] > NUM_STRUCTURES { fail SnapError.Bad }
+    }
+    for k in 0..14u64 { s.pad_x[k] = dec_f32(bytes, mut i)?; chk_pos(s.pad_x[k])? }
+    for k in 0..14u64 { s.pad_z[k] = dec_f32(bytes, mut i)?; chk_pos(s.pad_z[k])? }
+    for k in 0..4u64 { s.lane_x[k] = dec_f32(bytes, mut i)?; chk_pos(s.lane_x[k])? }
+    for k in 0..4u64 { s.lane_z[k] = dec_f32(bytes, mut i)?; chk_pos(s.lane_z[k])? }
+    s.lane_count = dec_u8(bytes, mut i)?
+    if s.lane_count > 4u8 { fail SnapError.Bad }
+    s.crates_opened = dec_u8(bytes, mut i)?
+    s.crates_total = dec_u8(bytes, mut i)?
+    s.power_cap = dec_u8(bytes, mut i)?
+    s.power_used = dec_u8(bytes, mut i)?
+    if s.power_cap > 64u8 || s.power_used > 64u8 { fail SnapError.Bad }
+    let nb = dec_u32(bytes, mut i)?
+    chk_count(nb, 64u32)?
+    for _k in 0..nb.to_u64() {
+        let w = dec_u8(bytes, mut i)?
+        if w >= NUM_WEAPONS { fail SnapError.Bad }
+        s.available_bases.push(w)
+    }
+    let ne = dec_u32(bytes, mut i)?
+    chk_count(ne, 20000u32)?
+    for _k in 0..ne.to_u64() { s.events.push(dec_event(bytes, mut i)?) }
+    if i != bytes.len() { fail SnapError.Bad }
+    // derive static + flow data from map id
+    let map = map_def(s.map_id)
+    for k in 0..map.props.len() { s.props.push(map.props[k]) }
+    s.flow_dirty = true
+    s.hash_head = []
+    s.hash_next = []
+    recompute_flow(mut s)
+    s
+}

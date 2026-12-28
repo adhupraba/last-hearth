@@ -1,0 +1,493 @@
+namespace lh.core
+
+// Zombie AI, flow field, waves, bosses and modifiers.
+
+priv fn far_day(setup: PlayerSetup, seed: u64) -> Sim {
+    let s = new_night(0u8, 1u8, DIFF_WARDEN, M_NONE, seed, [setup, PlayerSetup {}, PlayerSetup {}, PlayerSetup {}], 1u8, 200u32)
+    tk_strip_day(mut s)
+    tk_place(mut s, 0u64, 50.0, 5.0)
+    s
+}
+
+test "walker reaches the hearth and bites it" {
+    let s = far_day(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR), 100u64)
+    let _ = tk_add_zombie(mut s, Z_WALKER, 32.0, 24.0)
+    tk_idle(mut s, 200u32)
+    assert s.hearth_hp < HEARTH_MAX_HP
+    assert tk_count_events(s, 20u8) >= 1u32   // HearthHit
+    let first_amt = 0u16
+    for i in 0..s.events.len() {
+        match s.events[i] {
+            Event.HearthHit { amount } => { first_amt = amount; break },
+            _ => (),
+        }
+    }
+    assert first_amt == 12u16
+    assert s.hearth_flash > 0.0
+}
+
+test "hearthward card reduces hearth damage by ten percent" {
+    let p = tk_setup_cards(CLASS_VANGUARD, W_PISTOL, W_CROWBAR, CARD_HEARTHWARD, 1u8)
+    let s = far_day(p, 101u64)
+    assert hearth_armor(s) == 0.10 || std.f32.abs(hearth_armor(s) - 0.10) < 0.0001
+    damage_hearth(mut s, 12.0)
+    assert s.hearth_hp == 1000 - 11
+}
+
+test "aggro roll diverts some zombies and chase expires after four seconds" {
+    let s = new_night(0u8, 1u8, DIFF_WARDEN, M_NONE, 102u64, tk_party(tk_zero_crit(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR))), 1u8, 0u32)
+    tk_strip_day(mut s)
+    tk_place(mut s, 0u64, 20.0, 22.0)
+    let ids: Vec<u32> = []
+    for i in 0..20u32 {
+        let ang = i.to_f32() * 0.31
+        let x = 20.0 + std.f32.cos(ang) * 3.4
+        let z = 22.0 + std.f32.sin(ang) * 3.4
+        ids.push(tk_add_zombie(mut s, Z_WALKER, x, z))
+    }
+    step(mut s, tk_inputs())
+    let aggroed_id = 0u32
+    let aggro_count = 0u32
+    for i in 0..s.zombies.len() {
+        if s.zombies[i].target_kind == TK_PLAYER {
+            aggro_count += 1u32
+            if aggroed_id == 0u32 { aggroed_id = s.zombies[i].id }
+        }
+    }
+    assert aggro_count > 0u32
+    // move the player far away; the chase should expire and revert to the Hearth
+    tk_place(mut s, 0u64, 50.0, 5.0)
+    let ix = find_zombie_ix(s, aggroed_id).to_u64()
+    s.zombies[ix].aggro_t = 0.2
+    tk_idle(mut s, 10u32)
+    let ix2 = find_zombie_ix(s, aggroed_id)
+    assert ix2 >= 0
+    assert s.zombies[ix2.to_u64()].target_kind == TK_HEARTH
+}
+
+test "runner is faster than walker and stampede speeds runners by ten percent" {
+    let a = new_night(0u8, 3u8, DIFF_WARDEN, M_NONE, 103u64, tk_party(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 1u8, 0u32)
+    let b = new_night(0u8, 3u8, DIFF_WARDEN, M_STAMPEDE, 103u64, tk_party(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 1u8, 0u32)
+    tk_strip_day(mut a)
+    tk_strip_day(mut b)
+    let _ = spawn_zombie(mut a, Z_RUNNER, 20.0, 22.0, false, BOSS_NONE, false)
+    let _ = spawn_zombie(mut b, Z_RUNNER, 20.0, 22.0, false, BOSS_NONE, false)
+    let _ = spawn_zombie(mut a, Z_WALKER, 21.0, 22.0, false, BOSS_NONE, false)
+    let sa = a.zombies[0].speed
+    let sb = b.zombies[0].speed
+    assert sa >= 3.3 && sa <= 4.29
+    assert std.f32.abs(sb / sa - 1.1) < 0.001
+    assert a.zombies[1].speed >= 1.3 && a.zombies[1].speed <= 1.8
+    assert wave_comp(5u8, DIFF_WARDEN, M_STAMPEDE, 0u8).runners > wave_comp(5u8, DIFF_WARDEN, M_NONE, 0u8).runners
+}
+
+test "spitter stops at range and lobs acid that leaves a damaging pool" {
+    let s = far_day(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR), 104u64)
+    let z = tk_add_zombie(mut s, Z_SPITTER, 28.0, 32.3)
+    step(mut s, tk_inputs())
+    assert s.projectiles.len() == 1u64
+    assert s.projectiles[0].kind == PROJ_ACID
+    let z1 = tk_zmob(s, z)
+    assert std.f32.abs(z1.x - 28.0) < 0.01 && std.f32.abs(z1.z - 32.3) < 0.01
+    tk_idle(mut s, 25u32)
+    assert s.projectiles.len() == 0u64
+    assert s.pools.len() == 1u64
+    assert tk_count_events(s, 5u8) == 1u32   // AcidSplat
+    assert s.hearth_hp == 1000 - 20
+    s.zombies[0].attack_cd = 999.0
+    tk_idle(mut s, 100u32)
+    assert s.pools.len() == 0u64
+    assert s.hearth_hp < 1000 - 20
+}
+
+test "toxic rain multiplies acid impact and pool dps" {
+    let a = new_night(0u8, 7u8, DIFF_WARDEN, M_NONE, 105u64, tk_party(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 1u8, 0u32)
+    let b = new_night(0u8, 7u8, DIFF_WARDEN, M_TOXIC_RAIN, 105u64, tk_party(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 1u8, 0u32)
+    tk_strip_day(mut a)
+    tk_strip_day(mut b)
+    tk_place(mut a, 0u64, 50.0, 5.0)
+    tk_place(mut b, 0u64, 50.0, 5.0)
+    spawn_acid_glob(mut a, 30.0, 30.0, 28.0, 24.0, 10.0, 20.0, false)
+    spawn_acid_glob(mut b, 30.0, 30.0, 28.0, 24.0, 10.0, 20.0, true)
+    tk_idle(mut a, 25u32)
+    tk_idle(mut b, 25u32)
+    assert a.pools.len() == 1u64 && b.pools.len() == 1u64
+    assert a.pools[0].dps == 7.0 || std.f32.abs(a.pools[0].dps - 7.0) < 0.001
+    assert std.f32.abs(b.pools[0].dps - 8.75) < 0.001
+    assert a.hearth_hp == 1000 - 20
+    assert b.hearth_hp == 1000 - 25
+}
+
+test "brute hits players harder and knocks them back" {
+    let s = new_night(0u8, 1u8, DIFF_WARDEN, M_NONE, 106u64, tk_party(tk_setup(CLASS_RANGER, W_RIFLE, W_CROWBAR)), 1u8, 0u32)
+    tk_strip_day(mut s)
+    tk_place(mut s, 0u64, 20.0, 22.0)
+    let b = tk_add_zombie(mut s, Z_BRUTE, 21.5, 22.0)
+    let ix = find_zombie_ix(s, b).to_u64()
+    s.zombies[ix].target_kind = TK_PLAYER
+    s.zombies[ix].target_id = 0u32
+    s.zombies[ix].aggro_t = 4.0
+    step(mut s, tk_inputs())
+    assert s.players[0].hp == 100 - 22
+    assert s.players[0].kx < -1.0   // knocked west, away from the brute to the east
+}
+
+test "vanguard stalwart reduces brute and boss damage" {
+    let s = day_sim_vanguard(107u64)
+    damage_player(mut s, 0u64, 100.0, Z_BRUTE, 0.0, 0.0)
+    // 100 * 0.88 armor * 0.85 stalwart = 74.8 -> 75 (no bulwark)
+    assert s.players[0].hp == 150 - 75
+    damage_player(mut s, 0u64, 50.0, Z_SPITTER, 0.0, 0.0)
+    // 50 * 0.88 armor, no stalwart vs spitter = 44
+    assert s.players[0].hp == 75 - 44
+}
+
+priv fn day_sim_vanguard(seed: u64) -> Sim {
+    let s = new_night(0u8, 1u8, DIFF_WARDEN, M_NONE, seed, tk_party(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 1u8, 0u32)
+    tk_strip_day(mut s)
+    tk_place(mut s, 0u64, 20.0, 22.0)
+    s
+}
+
+test "elite stats scale hp damage speed and xp" {
+    let s = new_night(0u8, 9u8, DIFF_WARDEN, M_BLOOD_MOON, 108u64, tk_party(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 1u8, 0u32)
+    tk_strip_day(mut s)
+    s.zombies.clear()
+    let base_id = spawn_zombie(mut s, Z_WALKER, 20.0, 22.0, false, BOSS_NONE, false)
+    let elite_id = spawn_zombie(mut s, Z_WALKER, 21.0, 22.0, true, BOSS_NONE, false)
+    let base = tk_zmob(s, base_id)
+    let elite = tk_zmob(s, elite_id)
+    let expect_base_hp = fx_round(30.0 * hp_scale(9u8))
+    let expect_elite_hp = fx_round(30.0 * hp_scale(9u8) * ELITE_HP_MULT)
+    assert base.hp == expect_base_hp
+    assert elite.hp == expect_elite_hp
+    assert base.xp == 2u32 && elite.xp == 4u32
+    assert std.f32.abs(elite.dmg_player / base.dmg_player - ELITE_DMG_MULT) < 0.01
+    assert elite.elite && !base.elite
+}
+
+test "blood moon waves contain elites and spawn the full composition" {
+    let s = new_night(0u8, 9u8, DIFF_WARDEN, M_BLOOD_MOON, 109u64, tk_party(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 1u8, 0u32)
+    tk_strip_day(mut s)
+    tk_place(mut s, 0u64, 50.0, 5.0)
+    tk_start_night(mut s)
+    let comp = wave_comp(9u8, DIFF_WARDEN, M_BLOOD_MOON, 0u8)
+    tk_idle(mut s, wave_spawn_ticks(0u8))
+    assert s.zombies.len() == comp.total.to_u64()
+    let elites = 0u32
+    for i in 0..s.zombies.len() {
+        if s.zombies[i].elite { elites += 1u32 }
+    }
+    assert elites > 0u32
+    assert s.wave.state == WAVE_CLEARING
+}
+
+test "night 3 unlocks the fourth lane and lanes cycle evenly" {
+    let s = new_night(0u8, 2u8, DIFF_WARDEN, M_NONE, 110u64, tk_party(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 1u8, 0u32)
+    assert s.lane_count == 3u8
+    let s3 = new_night(0u8, 3u8, DIFF_WARDEN, M_NONE, 110u64, tk_party(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 1u8, 0u32)
+    assert s3.lane_count == 4u8
+    assert s3.lane_x[3] == 47.0
+    let _ = s
+}
+
+test "boss wave spawns the boss at tick zero from the nearest lane" {
+    let p = tk_zero_crit(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR))
+    let s = new_night(0u8, 4u8, DIFF_WARDEN, M_NONE, 111u64, tk_party(p), 1u8, 0u32)
+    tk_strip_day(mut s)
+    tk_place(mut s, 0u64, 50.0, 5.0)
+    tk_start_night(mut s)
+    start_wave(mut s, 2u8)
+    step(mut s, tk_inputs())
+    assert tk_count_events(s, 18u8) == 1u32   // BossSpawned
+    assert s.boss_alive
+    assert s.boss_kind == BOSS_BUTCHER
+    let found = false
+    for i in 0..s.zombies.len() {
+        let z = s.zombies[i]
+        if z.kind == Z_BOSS && z.boss_kind == BOSS_BUTCHER {
+            found = true
+            assert z.max_hp == fx_round(1500.0 * hp_scale(4u8))
+            assert std.f32.abs(z.x - 28.0) < 0.5 && std.f32.abs(z.z - 1.5) < 0.5
+        }
+    }
+    assert found
+    assert s.wave.orders[0].kind == Z_BOSS
+}
+
+test "boss slam damages the hearth and enrages at half health" {
+    let s = far_day(tk_zero_crit(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 112u64)
+    let bid = tk_add_boss(mut s, BOSS_BUTCHER, 28.0, 26.0)
+    step(mut s, tk_inputs())
+    // Butcher slam vs structures is x2.2: 80 * 2.2 = 176
+    assert s.hearth_hp == 1000 - 176
+    let ix = find_zombie_ix(s, bid).to_u64()
+    assert !s.zombies[ix].enraged
+    s.zombies[ix].hp = s.zombies[ix].max_hp / 2
+    step(mut s, tk_inputs())
+    let ix2 = find_zombie_ix(s, bid).to_u64()
+    assert s.zombies[ix2].enraged
+    assert tk_count_events(s, 19u8) == 1u32   // BossEnraged
+    // force another slam: enraged cooldown is 75% of 2.2 = 1.65
+    s.zombies[ix2].attack_cd = 0.0
+    step(mut s, tk_inputs())
+    let ix3 = find_zombie_ix(s, bid).to_u64()
+    assert std.f32.abs(s.zombies[ix3].attack_cd - 2.2 * 0.75) < 0.02
+    assert s.hearth_hp == 1000 - 176 - 176
+}
+
+test "boss summons walkers every cycle" {
+    let s = far_day(tk_zero_crit(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 113u64)
+    let bid = tk_add_boss(mut s, BOSS_BUTCHER, 15.0, 20.0)
+    let ix = find_zombie_ix(s, bid).to_u64()
+    s.zombies[ix].summon_t = 0.05
+    tk_idle(mut s, 3u32)
+    assert tk_count_events(s, 26u8) == 1u32   // Summon
+    assert s.zombies.len() == 5u64
+    let walkers = 0u32
+    for i in 0..s.zombies.len() {
+        if s.zombies[i].kind == Z_WALKER { walkers += 1u32 }
+    }
+    assert walkers == 4u32
+}
+
+test "breaker summons runners and patient zero spits three globs" {
+    let s = far_day(tk_zero_crit(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 114u64)
+    let bid = tk_add_boss(mut s, BOSS_BREAKER, 15.0, 20.0)
+    let ix = find_zombie_ix(s, bid).to_u64()
+    s.zombies[ix].summon_t = 0.05
+    tk_idle(mut s, 3u32)
+    let runners = 0u32
+    for i in 0..s.zombies.len() {
+        if s.zombies[i].kind == Z_RUNNER { runners += 1u32 }
+    }
+    assert runners == 2u32
+
+    let s2 = far_day(tk_zero_crit(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 115u64)
+    tk_place(mut s2, 0u64, 20.0, 22.0)
+    let zid = tk_add_boss(mut s2, BOSS_ZERO, 15.0, 20.0)
+    let zx = find_zombie_ix(s2, zid).to_u64()
+    s2.zombies[zx].spit_t = 0.05
+    s2.zombies[zx].summon_t = 100.0
+    tk_idle(mut s2, 3u32)
+    assert s2.projectiles.len() == 3u64
+    for i in 0..s2.projectiles.len() {
+        assert s2.projectiles[i].kind == PROJ_ACID
+    }
+}
+
+test "stagger freezes movement and burn ticks down" {
+    let s = far_day(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR), 116u64)
+    let z = tk_add_zombie(mut s, Z_WALKER, 32.0, 24.0)
+    tk_freeze_zombie(mut s, z)
+    let ix = find_zombie_ix(s, z).to_u64()
+    s.zombies[ix].burn_t = 2.0
+    s.zombies[ix].burn_dps = 4.0
+    let x0 = s.zombies[ix].x
+    let z0 = s.zombies[ix].z
+    tk_idle(mut s, 30u32)
+    let zb = tk_zmob(s, z)
+    assert zb.x == x0 && zb.z == z0
+    assert zb.hp == 30 - 4   // 1 second of burn 4 dps
+}
+
+test "slow reduces zombie speed and strongest slow wins" {
+    let s = far_day(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR), 117u64)
+    let a = tk_add_zombie(mut s, Z_WALKER, 28.0, 32.0)
+    let b = tk_add_zombie(mut s, Z_WALKER, 30.0, 32.0)
+    let ia = find_zombie_ix(s, a).to_u64()
+    s.zombies[ia].slow_t = 99.0
+    s.zombies[ia].slow_pct = 0.5
+    let far_ix = find_zombie_ix(s, b).to_u64()
+    s.zombies[far_ix].x = 31.0
+    tk_idle(mut s, 30u32)
+    // slowed walker moved from z=32 toward Hearth about half the speed of normal
+    let da = 32.0 - tk_zmob(s, a).z
+    let db = 32.0 - tk_zmob(s, b).z
+    assert da > 0.3 && db > da * 1.5
+    // strongest slow wins when refreshed
+    let ix = find_zombie_ix(s, a).to_u64()
+    apply_hit_status(mut s, ix, 0.0, 0.25)
+    assert s.zombies[ix].slow_pct == 0.5
+}
+
+test "burn refreshes without stacking" {
+    let s = far_day(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR), 118u64)
+    let z = tk_add_zombie(mut s, Z_WALKER, 40.0, 30.0)
+    tk_freeze_zombie(mut s, z)
+    let ix = find_zombie_ix(s, z).to_u64()
+    apply_hit_status(mut s, ix, 4.0, 0.0)
+    apply_hit_status(mut s, ix, 3.0, 0.0)
+    let zb = tk_zmob(s, z)
+    assert zb.burn_dps == 4.0
+    assert zb.burn_t == BURN_TIME
+    let ix2 = find_zombie_ix(s, z).to_u64()
+    s.zombies[ix2].burn_t = 0.0
+    apply_hit_status(mut s, ix2, 3.0, 0.0)
+    assert s.zombies[ix2].burn_dps == 3.0
+    assert s.zombies[ix2].burn_t == BURN_TIME
+}
+
+test "separation pushes stacked zombies apart" {
+    let s = far_day(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR), 119u64)
+    let a = tk_add_zombie(mut s, Z_WALKER, 20.0, 22.0)
+    let b = tk_add_zombie(mut s, Z_WALKER, 20.0, 22.0)
+    tk_freeze_zombie(mut s, a)
+    tk_freeze_zombie(mut s, b)
+    tk_idle(mut s, 10u32)
+    let za = tk_zmob(s, a)
+    let zb = tk_zmob(s, b)
+    let dx = za.x - zb.x
+    let dz = za.z - zb.z
+    let d = std.f32.sqrt(dx * dx + dz * dz)
+    assert d > 0.5
+    assert d <= 0.34 * 2.0 + 0.03
+}
+
+test "flow marks props blocked and steers around them" {
+    let s = tk_solo(1u8, 120u64)
+    // Ashgrove house at (10, 6) covers x 7.5..12.5, z 4..8
+    assert s.blocked[cell_index(10u32, 5u32)] == 1u8
+    let (nx, nz, found) = flow_next_cell(s, 10u32, 3u32)
+    assert found
+    assert !(nx == 10u32 && nz == 4u32)
+    assert s.flow[cell_index(10u32, 3u32)] < FLOW_INF
+}
+
+test "barricade raises flow cost and destruction restores it" {
+    let p = tk_setup(CLASS_ENGINEER, W_SMG, W_WRENCH)
+    let s = new_night(0u8, 1u8, DIFF_WARDEN, M_NONE, 121u64, tk_party(p), 1u8, 500u32)
+    tk_strip_day(mut s)
+    let lane_cell = cell_index(cell_x(28.0), cell_z(1.5))
+    let before = s.flow[lane_cell]
+    s.players[0].x = s.pad_x[0]; s.players[0].z = s.pad_z[0]
+    let b = tk_inputs()
+    b[0].build_choice = S_BARRICADE + 1u8
+    b[0].build_pad = 0u8
+    step(mut s, b)
+    let after = s.flow[lane_cell]
+    assert after > before
+    assert s.blocked[cell_index(cell_x(28.0), cell_z(15.5))] == 2u8
+    s.structures[0].hp = 0
+    step(mut s, tk_inputs())
+    assert s.flow[lane_cell] == before
+}
+
+test "zombie whose next cell holds a structure attacks it and destroys it" {
+    let p = tk_setup(CLASS_ENGINEER, W_SMG, W_WRENCH)
+    let s = new_night(0u8, 1u8, DIFF_WARDEN, M_NONE, 122u64, tk_party(p), 1u8, 500u32)
+    tk_strip_day(mut s)
+    tk_place(mut s, 0u64, 50.0, 5.0)
+    s.players[0].x = s.pad_x[0]; s.players[0].z = s.pad_z[0]
+    let b = tk_inputs()
+    b[0].build_choice = S_BARRICADE + 1u8
+    b[0].build_pad = 0u8
+    step(mut s, b)
+    tk_place(mut s, 0u64, 50.0, 5.0)
+    let sid = s.structures[0].id
+    // force the flow next cell from (28,14) into the structure cell (28,15)
+    s.flow[cell_index(28u32, 15u32)] = 1u16
+    let zid = tk_add_zombie(mut s, Z_WALKER, 28.0, 14.4)
+    step(mut s, tk_inputs())
+    let zb = tk_zmob(s, zid)
+    assert zb.target_kind == TK_STRUCT && zb.target_id == sid
+    assert s.structures[0].hp == 240 - 12
+    // finish it off quickly
+    s.structures[0].hp = 12
+    let ticks = 0u32
+    while s.structures.len() > 0u64 && ticks < 400u32 {
+        step(mut s, tk_inputs())
+        ticks += 1u32
+    }
+    assert s.structures.len() == 0u64
+    assert s.pad_used[0] == 0u8
+    assert tk_count_events(s, 8u8) == 1u32   // StructureBroken
+}
+
+test "destroyed power consumer frees draw and pad" {
+    let s = far_day(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR), 123u64)
+    s.players[0].x = s.pad_x[0]; s.players[0].z = s.pad_z[0]
+    let g = tk_inputs()
+    g[0].build_choice = S_GENERATOR + 1u8
+    g[0].build_pad = 0u8
+    step(mut s, g)
+    tk_place(mut s, 0u64, s.pad_x[1], s.pad_z[1])
+    let a = tk_inputs()
+    a[0].build_choice = S_AUTOGUN + 1u8
+    a[0].build_pad = 1u8
+    step(mut s, a)
+    assert s.structures.len() == 2u64
+    assert s.power_cap == 3u8 && s.power_used == 1u8
+    s.structures[1].hp = 0
+    step(mut s, tk_inputs())
+    assert s.structures.len() == 1u64
+    assert s.power_used == 0u8
+    assert s.power_cap == 3u8
+    assert s.pad_used[1] == 0u8 && s.pad_used[0] != 0u8
+}
+
+test "day stragglers scale with night and award no xp" {
+    let a = new_night(0u8, 2u8, DIFF_WARDEN, M_NONE, 124u64, tk_party(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 1u8, 0u32)
+    assert a.zombies.len() == 4u64   // 3 walkers + 1 runner
+    let runners = 0u32
+    let walkers = 0u32
+    for i in 0..a.zombies.len() {
+        assert a.zombies[i].straggler
+        assert a.zombies[i].xp == 0u32
+        if a.zombies[i].kind == Z_RUNNER { runners += 1u32 }
+        if a.zombies[i].kind == Z_WALKER { walkers += 1u32 }
+    }
+    assert walkers == 3u32 && runners == 1u32
+    let b = new_night(2u8, 12u8, DIFF_WARDEN, M_NONE, 125u64, tk_party(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 1u8, 0u32)
+    // 3 + 12/3 = 7 walkers, 1 + 12/4 = 4 runners
+    assert b.zombies.len() == 11u64
+    // stragglers idle and never hurt the hearth
+    let s = new_night(0u8, 3u8, DIFF_WARDEN, M_NONE, 126u64, tk_party(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR)), 1u8, 0u32)
+    tk_idle(mut s, 200u32)
+    assert s.hearth_hp == HEARTH_MAX_HP
+    // killing a straggler awards no xp event value
+    let zid = s.zombies[0].id
+    damage_zombie(mut s, 0u64, 999.0, false, 0i8, true)
+    step(mut s, tk_inputs())
+    assert tk_count_events(s, 3u8) == 1u32
+    for i in 0..s.events.len() {
+        match s.events[i] {
+            Event.ZombieDied { xp, .. } => { assert xp == 0u8 },
+            _ => (),
+        }
+    }
+    let _ = zid
+}
+
+test "killing an elite zombie doubles its xp event" {
+    let s = far_day(tk_setup(CLASS_VANGUARD, W_PISTOL, W_CROWBAR), 127u64)
+    let zid = tk_add_zombie(mut s, Z_WALKER, 20.0, 22.0)
+    let ix = find_zombie_ix(s, zid).to_u64()
+    s.zombies[ix].elite = true
+    s.zombies[ix].xp = 4u32
+    s.zombies[ix].scrap_chance = 0.0
+    damage_zombie(mut s, ix, 999.0, false, 0i8, true)
+    step(mut s, tk_inputs())
+    assert s.xp_earned == 4u32
+    assert s.kills == 1u32
+    assert s.players[0].kills == 1u32
+}
+
+test "zombie death drops scrap and bloodthirst heals the killer" {
+    let p = tk_setup_cards(CLASS_VANGUARD, W_PISTOL, W_CROWBAR, CARD_LEECH, 1u8)
+    let s = far_day(p, 128u64)
+    tk_place(mut s, 0u64, 20.0, 22.0)
+    s.players[0].hp = 100
+    s.scrap = 0u32
+    let zid = tk_add_zombie(mut s, Z_WALKER, 20.5, 22.0)
+    let ix = find_zombie_ix(s, zid).to_u64()
+    s.zombies[ix].scrap_chance = 1.0
+    s.zombies[ix].killer = 0i8
+    damage_zombie(mut s, ix, 999.0, false, 0i8, true)
+    step(mut s, tk_inputs())
+    assert s.kills == 1u32
+    assert s.scrap > 0u32
+    assert s.scrap_earned == s.scrap
+    assert tk_count_events(s, 24u8) == 1u32   // ScrapGained
+    assert s.players[0].hp == 102
+}

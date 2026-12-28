@@ -1,0 +1,488 @@
+namespace lh.core
+
+// Night lifecycle: new_night, step orchestration, dawn/defeat, cleanup and HUD queries.
+
+// ---------------------------------------------------------------- setup
+
+/// Creates a fresh night in the Day phase (75 s). `party` holds per-player setups
+/// (`make_setup(save, member_ix)`); only indices < player_count are active.
+pub fn new_night(map_id: u8, night: u8, difficulty: u8, modifier: u8, seed: u64, party: [PlayerSetup; 4], player_count: u8, scrap: u32) -> Sim {
+    let mid = if map_id > 2u8 { 0u8 } else { map_id }
+    let map = map_def(mid)
+    let s = Sim {}
+    s.map_id = mid
+    s.night = if night < 1u8 { 1u8 } else { night }
+    s.difficulty = difficulty
+    s.modifier = modifier
+    s.seed = seed
+    s.rng = rng_derive(seed, s.night.to_u64() * 1000u64 + mid.to_u64())
+    s.phase = PHASE_DAY
+    s.outcome = OUTCOME_RUNNING
+    s.defeat_reason = DEFEAT_HEARTH
+    s.tick = 0u32
+    s.scrap = scrap
+    s.scrap_earned = 0u32
+    s.xp_earned = 0u32
+    s.kills = 0u32
+    s.hearth_x = map.hearth_x
+    s.hearth_z = map.hearth_z
+    s.hearth_max = HEARTH_MAX_HP
+    s.hearth_hp = HEARTH_MAX_HP
+    s.hearth_flash = 0.0
+    s.day_ticks_left = DAY_TICKS
+    s.next_id = 1u32
+    s.darkness = 0.0
+    s.boss_alive = false
+    s.boss_kind = boss_for_night(s.night)
+    s.player_count = player_count
+    if s.player_count < 1u8 { s.player_count = 1u8 }
+    if s.player_count > MAX_PLAYERS { s.player_count = MAX_PLAYERS }
+
+    for i in 0..map.props.len() {
+        s.props.push(map.props[i])
+    }
+    for i in 0..14u64 {
+        s.pad_x[i] = map.pads[i].x
+        s.pad_z[i] = map.pads[i].z
+    }
+    s.lane_count = 0u8
+    for i in 0..map.lanes.len() {
+        let l = map.lanes[i]
+        if l.from_night <= s.night && s.lane_count < 4u8 {
+            let k = s.lane_count.to_u64()
+            s.lane_x[k] = l.x
+            s.lane_z[k] = l.z
+            s.lane_count += 1u8
+        }
+    }
+    if s.lane_count == 0u8 {
+        s.lane_x[0] = map.lanes[0].x
+        s.lane_z[0] = map.lanes[0].z
+        s.lane_count = 1u8
+    }
+    for i in 0..4u64 {
+        if i < s.player_count.to_u64() {
+            let setup = party[i]
+            let st = map.starts[i]
+            let gm = if setup.gun_st.mag > 0u8 { setup.gun_st.mag } else { weapon_def(setup.gun.base).mag }
+            let mm = if setup.medkit_max < 1u8 { 1u8 } else { setup.medkit_max }
+            let p = Player {
+                active: true,
+                class_id: setup.class_id,
+                x: st.x,
+                z: st.z,
+                hp: setup.max_hp,
+                max_hp: setup.max_hp,
+                armor: setup.armor,
+                speed: setup.speed,
+                alive: true,
+                downed: false,
+                medkits: MEDKIT_START,
+                medkit_max: mm,
+                ability_cd: 0.0,
+                ability_cd_max: setup.ability_cd,
+                ability_t: 0.0,
+                ability_dur: setup.ability_dur,
+                gun: setup.gun,
+                melee: setup.melee,
+                gun_st: setup.gun_st,
+                melee_st: setup.melee_st,
+                mods: setup.mods,
+                using_melee: false,
+                ammo: gm,
+                reload_t: 0.0,
+                fire_cd: 0.0,
+                ready: false,
+                kills: 0u32,
+            }
+            if p.medkits > p.medkit_max { p.medkits = p.medkit_max }
+            let face = dir_to(V2 { x: st.x, z: st.z }, V2 { x: s.hearth_x, z: s.hearth_z })
+            p.face_x = face.x
+            p.face_z = face.z
+            s.players[i] = p
+        } else {
+            s.players[i] = Player {}
+        }
+    }
+    // crates: pick 10 distinct of the map's 12 candidates, roll kinds now for tint.
+    let cand: Vec<u64> = []
+    for i in 0..map.crates.len() { cand.push(i) }
+    let nc = cand.len()
+    let take = if (CRATE_COUNT.to_u64()) < nc { CRATE_COUNT.to_u64() } else { nc }
+    for i in 0..take {
+        let span = nc - i
+        let j = i + s.rng.range_u32(span.to_u32()).to_u64()
+        let tmp = cand[i]
+        cand[i] = cand[j]
+        cand[j] = tmp
+    }
+    for k in 0..take {
+        let pos = map.crates[cand[k]]
+        let roll = s.rng.range_u32(100u32)
+        let kind = CRATE_MED
+        if roll < CRATE_SCRAP_PCT { kind = CRATE_SCRAP }
+        else if roll < CRATE_TECH_PCT { kind = CRATE_TECH }
+        let id = s.next_id
+        s.next_id += 1u32
+        s.crates.push(Crate { id, x: pos.x, z: pos.z, kind })
+    }
+    s.crates_total = s.crates.len().to_u8()
+    s.crates_opened = 0u8
+
+    for i in 0..STARTER_WEAPONS.len() {
+        s.available_bases.push(STARTER_WEAPONS[i])
+    }
+    recompute_power(mut s)
+    recompute_flow(mut s)
+    spawn_day_stragglers(mut s)
+    s
+}
+
+/// Replaces the weapon base pool used by Tech crate drops (call after new_night).
+pub fn set_available_bases(mut s: Sim, bases: [u8]) -> () {
+    let out: Vec<u8> = []
+    for i in 0..bases.len() {
+        let b = bases[i]
+        if b < NUM_WEAPONS && !out.contains(b) { out.push(b) }
+    }
+    s.available_bases = out
+    if s.available_bases.len() == 0u64 {
+        for i in 0..STARTER_WEAPONS.len() { s.available_bases.push(STARTER_WEAPONS[i]) }
+    }
+}
+
+/// Night-clear XP bonus: 15 + 5 * night.
+pub fn dawn_xp(s: Sim) -> u32 {
+    15u32 + 5u32 * s.night.to_u32()
+}
+
+// ---------------------------------------------------------------- step
+
+pub fn step(mut s: Sim, inputs: [Input; 4]) -> () {
+    if s.phase == PHASE_DAWN || s.phase == PHASE_DEFEAT || s.outcome != OUTCOME_RUNNING { return }
+    if s.hearth_flash > 0.0 {
+        s.hearth_flash -= DT
+        if s.hearth_flash < 0.0 { s.hearth_flash = 0.0 }
+    }
+    if s.phase == PHASE_DAY {
+        s.darkness = 0.0
+        if s.day_ticks_left > 0u32 { s.day_ticks_left -= 1u32 }
+        update_players(mut s, inputs)
+        step_structures(mut s)
+        step_zombies(mut s)
+        step_projectiles(mut s)
+        step_pools(mut s)
+        cleanup_deaths(mut s)
+        if check_defeat(mut s) {
+            s.tick += 1u32
+            return
+        }
+        if s.day_ticks_left == 0u32 || all_ready(s) {
+            start_night(mut s)
+        }
+        s.tick += 1u32
+        return
+    }
+    // night
+    s.darkness += DT / DARKNESS_RAMP_TIME
+    if s.darkness > 1.0 { s.darkness = 1.0 }
+    wave_spawner(mut s)
+    update_players(mut s, inputs)
+    step_structures(mut s)
+    step_zombies(mut s)
+    step_projectiles(mut s)
+    step_pools(mut s)
+    cleanup_deaths(mut s)
+    if check_defeat(mut s) {
+        s.tick += 1u32
+        return
+    }
+    if s.wave.wave >= WAVE_COUNT && s.zombies.len() == 0u64 {
+        do_dawn(mut s)
+    }
+    s.tick += 1u32
+}
+
+pub fn all_ready(s: Sim) -> bool {
+    let living = 0u32
+    for i in 0..4u64 {
+        let p = s.players[i]
+        if !p.active || !p.alive || p.downed { continue }
+        living += 1u32
+        if !p.ready { return false }
+    }
+    living > 0u32
+}
+
+pub fn start_night(mut s: Sim) -> () {
+    s.phase = PHASE_NIGHT
+    s.darkness = 0.0
+    for i in 0..4u64 {
+        if s.players[i].active { s.players[i].ready = false }
+    }
+    remove_stragglers(mut s)
+    s.boss_kind = boss_for_night(s.night)
+    s.boss_alive = false
+    s.events.push(Event.PhaseChanged { phase: PHASE_NIGHT })
+    start_wave(mut s, 0u8)
+}
+
+pub fn do_dawn(mut s: Sim) -> () {
+    if s.outcome != OUTCOME_RUNNING { return }
+    s.hearth_hp += HEARTH_DAWN_HEAL
+    if s.hearth_hp > s.hearth_max { s.hearth_hp = s.hearth_max }
+    for i in 0..s.structures.len() {
+        let st = s.structures[i]
+        let heal = fx_round(st.max_hp.to_f32() * 0.25)
+        st.hp += heal
+        if st.hp > st.max_hp { st.hp = st.max_hp }
+        s.structures[i] = st
+    }
+    for i in 0..4u64 {
+        let p = s.players[i]
+        if !p.active || !p.alive { continue }
+        s.players[i].hp = p.max_hp
+        s.players[i].downed = false
+        s.players[i].bleedout = 0.0
+        s.players[i].revive_prog = 0.0
+        s.players[i].medkit_t = 0.0
+        s.players[i].dodge_t = 0.0
+        s.players[i].ability_t = 0.0
+        s.players[i].kx = 0.0
+        s.players[i].kz = 0.0
+        s.players[i].ready = false
+        let mk = p.medkits.to_u32() + 1u32
+        if mk > p.medkit_max.to_u32() { mk = p.medkit_max.to_u32() }
+        s.players[i].medkits = mk.to_u8()
+    }
+    s.projectiles.clear()
+    s.pools.clear()
+    s.phase = PHASE_DAWN
+    s.outcome = OUTCOME_DAWN
+    s.darkness = 0.0
+    s.events.push(Event.Dawn)
+    s.events.push(Event.PhaseChanged { phase: PHASE_DAWN })
+}
+
+pub fn do_defeat(mut s: Sim, reason: u8) -> () {
+    if s.outcome != OUTCOME_RUNNING { return }
+    if reason == DEFEAT_HEARTH {
+        s.outcome = OUTCOME_DEFEAT_HEARTH
+    } else {
+        s.outcome = OUTCOME_DEFEAT_CREW
+    }
+    s.defeat_reason = reason
+    s.phase = PHASE_DEFEAT
+    s.events.push(Event.Defeat { reason })
+    s.events.push(Event.PhaseChanged { phase: PHASE_DEFEAT })
+}
+
+pub fn check_defeat(mut s: Sim) -> bool {
+    if s.phase == PHASE_DAWN || s.phase == PHASE_DEFEAT { return false }
+    if s.hearth_hp <= 0 {
+        do_defeat(mut s, DEFEAT_HEARTH)
+        return true
+    }
+    let any_up = false
+    for i in 0..4u64 {
+        let p = s.players[i]
+        if p.active && p.alive && !p.downed { any_up = true }
+    }
+    if !any_up {
+        do_defeat(mut s, DEFEAT_CREW)
+        return true
+    }
+    false
+}
+
+// ---------------------------------------------------------------- cleanup + rewards
+
+priv fn zombie_scrap_base(mut s: Sim, kind: u8) -> i32 {
+    if kind == Z_BOSS { return 12 }
+    if kind == Z_BRUTE { return s.rng.range_i32(3, 7) }
+    s.rng.range_i32(1, 4)
+}
+
+priv fn on_zombie_death(mut s: Sim, z: Zombie) -> () {
+    let xp_u8 = if z.xp > 255u32 { 255u8 } else { z.xp.to_u8() }
+    s.events.push(Event.ZombieDied { id: z.id, kind: z.kind, x: z.x, z: z.z, xp: xp_u8 })
+    if z.xp > 0u32 { s.xp_earned += z.xp }
+    s.kills += 1u32
+    let k = z.killer.to_i32()
+    let valid_k = false
+    if k >= 0 && k < 4 {
+        if s.players[k.to_u64()].active { valid_k = true }
+    }
+    if valid_k {
+        let ku = k.to_u64()
+        s.players[ku].kills += 1u32
+        let kh = s.players[ku].mods.kill_heal
+        if kh > 0 { let _ = heal_player(mut s, ku, kh) }
+    }
+    if s.rng.chance(z.scrap_chance) {
+        let amt = zombie_scrap_base(mut s, z.kind)
+        if valid_k {
+            let ku = k.to_u64()
+            amt = fx_round(amt.to_f32() * s.players[ku].mods.scrap_mult)
+        }
+        if amt > 0 {
+            s.scrap += amt.to_u32()
+            s.scrap_earned += amt.to_u32()
+            s.events.push(Event.ScrapGained { amount: dmg_u16(amt) })
+        }
+    }
+}
+
+pub fn cleanup_deaths(mut s: Sim) -> () {
+    // zombies first (rewards use killer attribution on the Zombie)
+    let n = s.zombies.len()
+    if n > 0u64 {
+        let w = 0u64
+        for i in 0..n {
+            let z = s.zombies[i]
+            if z.hp > 0 {
+                s.zombies[w] = z
+                w += 1u64
+            } else {
+                on_zombie_death(mut s, z)
+            }
+        }
+        while s.zombies.len() > w { let _ = s.zombies.pop() ?? Zombie {} }
+    }
+    let ns = s.structures.len()
+    if ns > 0u64 {
+        let sw = 0u64
+        let broke = false
+        for i in 0..ns {
+            let st = s.structures[i]
+            if st.hp > 0 {
+                s.structures[sw] = st
+                sw += 1u64
+            } else {
+                broke = true
+                s.events.push(Event.StructureBroken { x: st.x, z: st.z, kind: st.kind })
+                if st.pad < 14u8 { s.pad_used[st.pad.to_u64()] = 0u8 }
+            }
+        }
+        while s.structures.len() > sw { let _ = s.structures.pop() ?? Structure {} }
+        if broke {
+            recompute_power(mut s)
+            recompute_flow(mut s)
+        }
+    }
+    let b = false
+    let bk = s.boss_kind
+    for i in 0..s.zombies.len() {
+        let z = s.zombies[i]
+        if z.hp > 0 && z.boss {
+            b = true
+            bk = z.boss_kind
+        }
+    }
+    s.boss_alive = b
+    if b { s.boss_kind = bk }
+}
+
+// ---------------------------------------------------------------- HUD queries
+
+/// Nearest pad index within PAD_REACH of the player, or -1.
+pub fn pad_near(s: Sim, player: u8) -> i32 {
+    if player >= 4u8 { return -1 }
+    let p = s.players[player.to_u64()]
+    if !p.active || !p.alive { return -1 }
+    let r2 = PAD_REACH * PAD_REACH
+    let best = -1i32
+    let best_d2 = r2 + 0.0001
+    for i in 0..14u64 {
+        let dx = p.x - s.pad_x[i]
+        let dz = p.z - s.pad_z[i]
+        let d2 = dx * dx + dz * dz
+        if d2 <= r2 && d2 < best_d2 {
+            best_d2 = d2
+            best = i.to_i32()
+        }
+    }
+    best
+}
+
+/// Contextual interaction prompt for the HUD.
+/// Priority: revive > crate > build (empty pad) > repair > ready (day only) > none.
+pub fn prompt_for(s: Sim, player: u8) -> Prompt {
+    let none = Prompt {}
+    if player >= 4u8 { return none }
+    let p = s.players[player.to_u64()]
+    if !p.active || !p.alive || p.downed { return none }
+    // revive
+    let best_j: i64 = -1
+    let best_d2 = REVIVE_REACH * REVIVE_REACH + 0.0001
+    for j in 0..4u64 {
+        if j == player.to_u64() { continue }
+        let a = s.players[j]
+        if !a.active || !a.alive || !a.downed { continue }
+        let dx = p.x - a.x
+        let dz = p.z - a.z
+        let d2 = dx * dx + dz * dz
+        if d2 <= REVIVE_REACH * REVIVE_REACH && d2 < best_d2 {
+            best_d2 = d2
+            best_j = j.to_i64()
+        }
+    }
+    if best_j >= 0 {
+        let a = s.players[best_j.to_u64()]
+        return Prompt { kind: PROMPT_REVIVE, target: best_j.to_u32(), x: a.x, z: a.z }
+    }
+    // crate
+    let ci = nearest_unopened_crate(s, p.x, p.z, CRATE_REACH)
+    if ci >= 0 {
+        let c = s.crates[ci.to_u64()]
+        return Prompt { kind: PROMPT_CRATE, target: c.id, x: c.x, z: c.z }
+    }
+    // build pad (nearest empty pad)
+    let best_pad: i64 = -1
+    let best_pad_d2 = PAD_REACH * PAD_REACH + 0.0001
+    for i in 0..14u64 {
+        if s.pad_used[i] != 0u8 { continue }
+        let dx = p.x - s.pad_x[i]
+        let dz = p.z - s.pad_z[i]
+        let d2 = dx * dx + dz * dz
+        if d2 <= PAD_REACH * PAD_REACH && d2 < best_pad_d2 {
+            best_pad_d2 = d2
+            best_pad = i.to_i64()
+        }
+    }
+    if best_pad >= 0 {
+        let pu = best_pad.to_u64()
+        return Prompt { kind: PROMPT_BUILD, pad: best_pad.to_u8(), x: s.pad_x[pu], z: s.pad_z[pu] }
+    }
+    // repair damaged structure
+    let si = nearest_damaged_structure(s, p.x, p.z, PAD_REACH)
+    if si >= 0 {
+        let st = s.structures[si.to_u64()]
+        return Prompt { kind: PROMPT_REPAIR, target: st.id, pad: st.pad, x: st.x, z: st.z }
+    }
+    if s.phase == PHASE_DAY {
+        return Prompt { kind: PROMPT_READY, x: p.x, z: p.z }
+    }
+    none
+}
+
+/// Zombie id under cursor (closest within radius + zombie radius), or 0.
+pub fn pick_target(s: Sim, x: f32, z: f32, radius: f32) -> u32 {
+    let best_id = 0u32
+    let best_d2 = 1.0e18
+    for i in 0..s.zombies.len() {
+        let zb = s.zombies[i]
+        if zb.hp <= 0 { continue }
+        let dx = zb.x - x
+        let dz = zb.z - z
+        let d2 = dx * dx + dz * dz
+        let rr = radius + zb.radius
+        if d2 <= rr * rr {
+            if d2 < best_d2 - 0.00001 || (std.f32.abs(d2 - best_d2) <= 0.00001 && (best_id == 0u32 || zb.id < best_id)) {
+                best_d2 = d2
+                best_id = zb.id
+            }
+        }
+    }
+    best_id
+}

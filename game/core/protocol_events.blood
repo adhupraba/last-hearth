@@ -1,0 +1,264 @@
+namespace lh.core
+
+// Event encoders and decoders for snapshots.
+
+// ---------------------------------------------------------------- events
+
+priv fn enc_event(mut out: Vec<u8>, ev: Event) -> () {
+    match ev {
+        Event.Shot { player, weapon, x, z, dir_x, dir_z, range, hit } => {
+            enc_u8(mut out, 0u8); enc_u8(mut out, player); enc_u8(mut out, weapon)
+            enc_f32(mut out, x); enc_f32(mut out, z); enc_f32(mut out, dir_x); enc_f32(mut out, dir_z)
+            enc_f32(mut out, range); enc_bool(mut out, hit)
+        }
+        Event.Melee { player, x, z, dir_x, dir_z, weapon, hit } => {
+            enc_u8(mut out, 1u8); enc_u8(mut out, player); enc_f32(mut out, x); enc_f32(mut out, z)
+            enc_f32(mut out, dir_x); enc_f32(mut out, dir_z); enc_u8(mut out, weapon); enc_bool(mut out, hit)
+        }
+        Event.Hit { x, z, amount, crit, kind } => {
+            enc_u8(mut out, 2u8); enc_f32(mut out, x); enc_f32(mut out, z)
+            enc_u16(mut out, amount); enc_bool(mut out, crit); enc_u8(mut out, kind)
+        }
+        Event.ZombieDied { id, kind, x, z, xp } => {
+            enc_u8(mut out, 3u8); enc_u32(mut out, id); enc_u8(mut out, kind)
+            enc_f32(mut out, x); enc_f32(mut out, z); enc_u8(mut out, xp)
+        }
+        Event.Explosion { x, z, radius } => {
+            enc_u8(mut out, 4u8); enc_f32(mut out, x); enc_f32(mut out, z); enc_f32(mut out, radius)
+        }
+        Event.AcidSplat { x, z } => {
+            enc_u8(mut out, 5u8); enc_f32(mut out, x); enc_f32(mut out, z)
+        }
+        Event.ShockZap { ax, az, bx, bz } => {
+            enc_u8(mut out, 6u8); enc_f32(mut out, ax); enc_f32(mut out, az); enc_f32(mut out, bx); enc_f32(mut out, bz)
+        }
+        Event.StructureBuilt { pad, kind } => {
+            enc_u8(mut out, 7u8); enc_u8(mut out, pad); enc_u8(mut out, kind)
+        }
+        Event.StructureBroken { x, z, kind } => {
+            enc_u8(mut out, 8u8); enc_f32(mut out, x); enc_f32(mut out, z); enc_u8(mut out, kind)
+        }
+        Event.Repaired { x, z, amount } => {
+            enc_u8(mut out, 9u8); enc_f32(mut out, x); enc_f32(mut out, z); enc_u16(mut out, amount)
+        }
+        Event.CrateOpened { x, z, scrap, medkit, weapon } => {
+            enc_u8(mut out, 10u8); enc_f32(mut out, x); enc_f32(mut out, z); enc_u16(mut out, scrap)
+            enc_bool(mut out, medkit); enc_bool(mut out, weapon)
+        }
+        Event.WeaponDropped { weapon, tier, affix_a, affix_b } => {
+            enc_u8(mut out, 11u8); enc_u8(mut out, weapon); enc_u8(mut out, tier); enc_u8(mut out, affix_a); enc_u8(mut out, affix_b)
+        }
+        Event.Healed { player, amount } => {
+            enc_u8(mut out, 12u8); enc_u8(mut out, player); enc_u16(mut out, amount)
+        }
+        Event.Ability { player, class } => {
+            enc_u8(mut out, 13u8); enc_u8(mut out, player); enc_u8(mut out, class)
+        }
+        Event.PlayerDowned { player } => { enc_u8(mut out, 14u8); enc_u8(mut out, player) }
+        Event.PlayerRevived { player } => { enc_u8(mut out, 15u8); enc_u8(mut out, player) }
+        Event.PlayerDied { player } => { enc_u8(mut out, 16u8); enc_u8(mut out, player) }
+        Event.WaveStarted { wave } => { enc_u8(mut out, 17u8); enc_u8(mut out, wave) }
+        Event.BossSpawned { kind } => { enc_u8(mut out, 18u8); enc_u8(mut out, kind) }
+        Event.BossEnraged { kind } => { enc_u8(mut out, 19u8); enc_u8(mut out, kind) }
+        Event.HearthHit { amount } => { enc_u8(mut out, 20u8); enc_u16(mut out, amount) }
+        Event.Dawn => { enc_u8(mut out, 21u8) }
+        Event.Defeat { reason } => { enc_u8(mut out, 22u8); enc_u8(mut out, reason) }
+        Event.PhaseChanged { phase } => { enc_u8(mut out, 23u8); enc_u8(mut out, phase) }
+        Event.ScrapGained { amount } => { enc_u8(mut out, 24u8); enc_u16(mut out, amount) }
+        Event.Overclock { x, z } => { enc_u8(mut out, 25u8); enc_f32(mut out, x); enc_f32(mut out, z) }
+        Event.Summon { x, z } => { enc_u8(mut out, 26u8); enc_f32(mut out, x); enc_f32(mut out, z) }
+    }
+}
+
+priv fn ev_chk_player(p: u8) -> () fails { SnapError } {
+    if p >= 4u8 { fail SnapError.Bad }
+}
+
+priv fn ev_chk_weapon(w: u8) -> () fails { SnapError } {
+    if w >= NUM_WEAPONS { fail SnapError.Bad }
+}
+
+priv fn dec_event(b: [u8], mut i: u64) -> Event fails { SnapError } {
+    let tag = dec_u8(b, mut i)?
+    if tag == 0u8 {
+        let player = dec_u8(b, mut i)?
+        let weapon = dec_u8(b, mut i)?
+        let x = dec_f32(b, mut i)?
+        let z = dec_f32(b, mut i)?
+        let dir_x = dec_f32(b, mut i)?
+        let dir_z = dec_f32(b, mut i)?
+        let range = dec_f32(b, mut i)?
+        let hit = dec_bool(b, mut i)?
+        ev_chk_player(player)?; ev_chk_weapon(weapon)?; chk_pos(x)?; chk_pos(z)?
+        chk_finite(dir_x)?; chk_finite(dir_z)?; chk_finite(range)?
+        return Event.Shot { player, weapon, x, z, dir_x, dir_z, range, hit }
+    }
+    if tag == 1u8 {
+        let player = dec_u8(b, mut i)?
+        let x = dec_f32(b, mut i)?
+        let z = dec_f32(b, mut i)?
+        let dir_x = dec_f32(b, mut i)?
+        let dir_z = dec_f32(b, mut i)?
+        let weapon = dec_u8(b, mut i)?
+        let hit = dec_bool(b, mut i)?
+        ev_chk_player(player)?; ev_chk_weapon(weapon)?; chk_pos(x)?; chk_pos(z)?
+        chk_finite(dir_x)?; chk_finite(dir_z)?
+        return Event.Melee { player, x, z, dir_x, dir_z, weapon, hit }
+    }
+    if tag == 2u8 {
+        let x = dec_f32(b, mut i)?
+        let z = dec_f32(b, mut i)?
+        let amount = dec_u16(b, mut i)?
+        let crit = dec_bool(b, mut i)?
+        let kind = dec_u8(b, mut i)?
+        chk_pos(x)?; chk_pos(z)?
+        if kind > HIT_PLAYER { fail SnapError.Bad }
+        return Event.Hit { x, z, amount, crit, kind }
+    }
+    if tag == 3u8 {
+        let id = dec_u32(b, mut i)?
+        let kind = dec_u8(b, mut i)?
+        let x = dec_f32(b, mut i)?
+        let z = dec_f32(b, mut i)?
+        let xp = dec_u8(b, mut i)?
+        if kind >= NUM_ZOMBIE_KINDS { fail SnapError.Bad }
+        chk_pos(x)?; chk_pos(z)?
+        return Event.ZombieDied { id, kind, x, z, xp }
+    }
+    if tag == 4u8 {
+        let x = dec_f32(b, mut i)?
+        let z = dec_f32(b, mut i)?
+        let radius = dec_f32(b, mut i)?
+        chk_pos(x)?; chk_pos(z)?; chk_finite(radius)?
+        return Event.Explosion { x, z, radius }
+    }
+    if tag == 5u8 {
+        let x = dec_f32(b, mut i)?
+        let z = dec_f32(b, mut i)?
+        chk_pos(x)?; chk_pos(z)?
+        return Event.AcidSplat { x, z }
+    }
+    if tag == 6u8 {
+        let ax = dec_f32(b, mut i)?
+        let az = dec_f32(b, mut i)?
+        let bx = dec_f32(b, mut i)?
+        let bz = dec_f32(b, mut i)?
+        chk_pos(ax)?; chk_pos(az)?; chk_pos(bx)?; chk_pos(bz)?
+        return Event.ShockZap { ax, az, bx, bz }
+    }
+    if tag == 7u8 {
+        let pad = dec_u8(b, mut i)?
+        let kind = dec_u8(b, mut i)?
+        if pad >= 14u8 || kind >= NUM_STRUCTURES { fail SnapError.Bad }
+        return Event.StructureBuilt { pad, kind }
+    }
+    if tag == 8u8 {
+        let x = dec_f32(b, mut i)?
+        let z = dec_f32(b, mut i)?
+        let kind = dec_u8(b, mut i)?
+        chk_pos(x)?; chk_pos(z)?
+        if kind >= NUM_STRUCTURES { fail SnapError.Bad }
+        return Event.StructureBroken { x, z, kind }
+    }
+    if tag == 9u8 {
+        let x = dec_f32(b, mut i)?
+        let z = dec_f32(b, mut i)?
+        let amount = dec_u16(b, mut i)?
+        chk_pos(x)?; chk_pos(z)?
+        return Event.Repaired { x, z, amount }
+    }
+    if tag == 10u8 {
+        let x = dec_f32(b, mut i)?
+        let z = dec_f32(b, mut i)?
+        let scrap = dec_u16(b, mut i)?
+        let medkit = dec_bool(b, mut i)?
+        let weapon = dec_bool(b, mut i)?
+        chk_pos(x)?; chk_pos(z)?
+        return Event.CrateOpened { x, z, scrap, medkit, weapon }
+    }
+    if tag == 11u8 {
+        let weapon = dec_u8(b, mut i)?
+        let tier = dec_u8(b, mut i)?
+        let a = dec_u8(b, mut i)?
+        let c = dec_u8(b, mut i)?
+        if weapon >= NUM_WEAPONS || tier > 3u8 { fail SnapError.Bad }
+        if a != AFFIX_NONE && a >= NUM_AFFIXES { fail SnapError.Bad }
+        if c != AFFIX_NONE && c >= NUM_AFFIXES { fail SnapError.Bad }
+        return Event.WeaponDropped { weapon, tier, affix_a: a, affix_b: c }
+    }
+    if tag == 12u8 {
+        let player = dec_u8(b, mut i)?
+        let amount = dec_u16(b, mut i)?
+        ev_chk_player(player)?
+        return Event.Healed { player, amount }
+    }
+    if tag == 13u8 {
+        let player = dec_u8(b, mut i)?
+        let cls = dec_u8(b, mut i)?
+        ev_chk_player(player)?
+        if cls >= NUM_CLASSES { fail SnapError.Bad }
+        return Event.Ability { player, class: cls }
+    }
+    if tag == 14u8 {
+        let player = dec_u8(b, mut i)?
+        ev_chk_player(player)?
+        return Event.PlayerDowned { player }
+    }
+    if tag == 15u8 {
+        let player = dec_u8(b, mut i)?
+        ev_chk_player(player)?
+        return Event.PlayerRevived { player }
+    }
+    if tag == 16u8 {
+        let player = dec_u8(b, mut i)?
+        ev_chk_player(player)?
+        return Event.PlayerDied { player }
+    }
+    if tag == 17u8 {
+        let wave = dec_u8(b, mut i)?
+        if wave >= WAVE_COUNT { fail SnapError.Bad }
+        return Event.WaveStarted { wave }
+    }
+    if tag == 18u8 {
+        let kind = dec_u8(b, mut i)?
+        if kind > BOSS_ZERO { fail SnapError.Bad }
+        return Event.BossSpawned { kind }
+    }
+    if tag == 19u8 {
+        let kind = dec_u8(b, mut i)?
+        if kind > BOSS_ZERO { fail SnapError.Bad }
+        return Event.BossEnraged { kind }
+    }
+    if tag == 20u8 {
+        let amount = dec_u16(b, mut i)?
+        return Event.HearthHit { amount }
+    }
+    if tag == 21u8 { return Event.Dawn }
+    if tag == 22u8 {
+        let reason = dec_u8(b, mut i)?
+        if reason > DEFEAT_CREW { fail SnapError.Bad }
+        return Event.Defeat { reason }
+    }
+    if tag == 23u8 {
+        let phase = dec_u8(b, mut i)?
+        if phase > PHASE_DEFEAT { fail SnapError.Bad }
+        return Event.PhaseChanged { phase }
+    }
+    if tag == 24u8 {
+        let amount = dec_u16(b, mut i)?
+        return Event.ScrapGained { amount }
+    }
+    if tag == 25u8 {
+        let x = dec_f32(b, mut i)?
+        let z = dec_f32(b, mut i)?
+        chk_pos(x)?; chk_pos(z)?
+        return Event.Overclock { x, z }
+    }
+    if tag == 26u8 {
+        let x = dec_f32(b, mut i)?
+        let z = dec_f32(b, mut i)?
+        chk_pos(x)?; chk_pos(z)?
+        return Event.Summon { x, z }
+    }
+    fail SnapError.Bad
+}
