@@ -1,0 +1,57 @@
+namespace lh.render
+
+// Tests for the static terrain cache — rendering.md §3, §7.
+
+test "terrain cache builds for all three maps within budget" {
+    for id in 0..3u8 {
+        let t = build_terrain(lh.core.map_def(id))
+        let n = terrain_tri_count(t)
+        assert n > 1000 && n < 3000
+        assert t.map_id == id
+        assert t.ground.len() == 1120
+        assert t.pads.len() == 14
+        assert t.props.len() == lh.core.map_def(id).props.len()
+        assert t.prop_tris.len() > 0
+    }
+}
+
+test "terrain cache is deterministic across builds" {
+    for id in 0..3u8 {
+        let a = build_terrain(lh.core.map_def(id))
+        let b = build_terrain(lh.core.map_def(id))
+        let n = terrain_tri_count(a)
+        assert n == terrain_tri_count(b)
+        let first_a = terrain_tri_at(a, 0)
+        let first_b = terrain_tri_at(b, 0)
+        assert first_a.ax == first_b.ax && first_a.az == first_b.az && first_a.col == first_b.col
+        let last_a = terrain_tri_at(a, n - 1)
+        let last_b = terrain_tri_at(b, n - 1)
+        assert last_a.cx == last_b.cx && last_a.cz == last_b.cz && last_a.cy == last_b.cy && last_a.col == last_b.col
+        assert first_a.col != last_a.col || first_a.ax != last_a.ax
+    }
+}
+
+test "ground cells tile the whole 56 by 40 map" {
+    let t = build_terrain(lh.core.map_def(0))
+    let g = t.ground
+    let last = g[g.len() - 1]
+    // last cell is the far corner cell (x 54..56, z 38..40)
+    assert last.ax == 54.0 && last.az == 38.0
+    assert last.bx == 56.0 && last.bz == 40.0
+    // every ground triangle lies on y = 0
+    for i in 0..g.len() {
+        assert g[i].ay == 0.0 && g[i].by == 0.0 && g[i].cy == 0.0
+    }
+}
+
+test "every prop is recorded with blocking info and triangles" {
+    let t = build_terrain(lh.core.map_def(2))
+    assert t.props.len() > 0
+    for i in 0..t.props.len() {
+        let p = t.props[i]
+        assert p.count > 0
+        assert p.blocking
+        assert p.start.to_u64() + p.count.to_u64() <= t.prop_tris.len()
+        assert p.hw > 0.0 && p.hd > 0.0
+    }
+}

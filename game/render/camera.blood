@@ -1,0 +1,113 @@
+namespace lh.render
+
+// Camera and projection — 02_direction/output/art_direction.md §1,
+// 03_engineering/output/rendering.md §1.
+
+/// sin(55°) — pitch downward from horizontal (art_direction.md §1).
+pub const PITCH_SIN: f32 = 0.8192
+/// cos(55°).
+pub const PITCH_COS: f32 = 0.5736
+/// sin(28°) — fixed yaw.
+pub const YAW_SIN: f32 = 0.4695
+/// cos(28°).
+pub const YAW_COS: f32 = 0.8829
+
+/// Playfield bounds with the 1 m camera margin (maps are 56 × 40 m).
+pub const VIEW_MIN_X: f32 = 1.0
+pub const VIEW_MAX_X: f32 = 55.0
+pub const VIEW_MIN_Z: f32 = 1.0
+pub const VIEW_MAX_Z: f32 = 39.0
+
+@derive(Copy)
+pub struct P2 {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct Camera {
+    pub cx: f32 = 28.0
+    pub cz: f32 = 20.0
+    pub zoom: f32 = 20.0
+    pub vw: f32 = 1280.0
+    pub vh: f32 = 720.0
+    pub shake_x: f32 = 0.0
+    pub shake_z: f32 = 0.0
+}
+
+/// World point `(x, y, z)` → screen pixel. `y` is height in metres above the ground.
+@budget(max_heap_allocs: 0)
+pub fn project(c: Camera, x: f32, y: f32, z: f32) -> P2 {
+    let dx = x - (c.cx + c.shake_x)
+    let dz = z - (c.cz + c.shake_z)
+    let rx = dx * YAW_COS - dz * YAW_SIN
+    let rz = dx * YAW_SIN + dz * YAW_COS
+    P2 { x: rx * c.zoom + c.vw * 0.5, y: (rz * PITCH_SIN - y * PITCH_COS) * c.zoom + c.vh * 0.5 }
+}
+
+/// Screen pixel → world `(x, z)` on the ground plane `y = 0` (art_direction.md §1).
+@budget(max_heap_allocs: 0)
+pub fn unproject_ground(c: Camera, sx: f32, sy: f32) -> P2 {
+    let inv = 1.0 / c.zoom
+    let rx = (sx - c.vw * 0.5) * inv
+    let rz = (sy - c.vh * 0.5) * inv / PITCH_SIN
+    P2 {
+        x: c.cx + c.shake_x + rx * YAW_COS + rz * YAW_SIN,
+        y: c.cz + c.shake_z - rx * YAW_SIN + rz * YAW_COS,
+    }
+}
+
+/// Camera-space depth (`rz`); larger values are nearer the viewer. Painter sort key.
+@budget(max_heap_allocs: 0)
+pub fn depth(c: Camera, x: f32, z: f32) -> f32 {
+    (x - (c.cx + c.shake_x)) * YAW_SIN + (z - (c.cz + c.shake_z)) * YAW_COS
+}
+
+/// `clamp(min(vw / 50, vh / 38) * 1.05, 14, 28)` px/m (art_direction.md §1).
+@budget(max_heap_allocs: 0)
+pub fn default_zoom(vw: f32, vh: f32) -> f32 {
+    let z = std.f32.min(vw / 50.0, vh / 38.0) * 1.05
+    lh.core.clampf(z, 14.0, 28.0)
+}
+
+/// Axis-aligned world half-extents of the projected viewport footprint on the ground.
+/// Returned as `P2 { x: half_x, y: half_z }`.
+@budget(max_heap_allocs: 0)
+pub fn view_half_extents(zoom: f32, vw: f32, vh: f32) -> P2 {
+    let rx = (vw * 0.5) / zoom
+    let rz = (vh * 0.5) / (zoom * PITCH_SIN)
+    P2 { x: rx * YAW_COS + rz * YAW_SIN, y: rx * YAW_SIN + rz * YAW_COS }
+}
+
+/// Clamp the camera centre so the view stays inside the 56 × 40 map with a 1 m margin.
+/// When the viewport is larger than the playfield at this zoom, the centre pins to the map middle.
+pub fn clamp_camera(cx: f32, cz: f32, zoom: f32, vw: f32, vh: f32) -> P2 {
+    let ex = view_half_extents(zoom, vw, vh)
+    let lx = VIEW_MIN_X + ex.x
+    let hx = VIEW_MAX_X - ex.x
+    let x = if lx <= hx { lh.core.clampf(cx, lx, hx) } else { (VIEW_MIN_X + VIEW_MAX_X) * 0.5 }
+    let lz = VIEW_MIN_Z + ex.y
+    let hz = VIEW_MAX_Z - ex.y
+    let z = if lz <= hz { lh.core.clampf(cz, lz, hz) } else { (VIEW_MIN_Z + VIEW_MAX_Z) * 0.5 }
+    P2 { x, y: z }
+}
+
+/// Centre the camera on the centroid of living players, clamped to the map.
+/// Non-living crew steps are skipped; if nobody is alive the camera is returned unchanged.
+/// Caller-side smoothing is a lerp between the old and returned `cx/cz`.
+pub fn camera_follow(cam: Camera, sim: lh.core.Sim) -> Camera {
+    let sx: f32 = 0.0
+    let sz: f32 = 0.0
+    let n: u32 = 0
+    for i in 0..4u64 {
+        let p = sim.players[i]
+        if p.active && p.alive {
+            sx += p.x
+            sz += p.z
+            n += 1
+        }
+    }
+    if n == 0u32 { return cam }
+    let c = clamp_camera(sx / n.to_f32(), sz / n.to_f32(), cam.zoom, cam.vw, cam.vh)
+    Camera { cx: c.x, cz: c.y, ..cam }
+}

@@ -1,0 +1,524 @@
+namespace lh.render
+
+// FX state: particles, tracers, rings, slashes, flashes, decals and screen shake derived
+// from sim events. 03_engineering/output/rendering.md §5, art_direction.md §5.
+// Pure and deterministic: jitter comes from a splitmix hash of an incrementing counter.
+
+pub const MAX_PARTICLES: u64 = 400
+pub const MAX_DECALS: u64 = 60
+pub const MAX_TRACERS: u64 = 80
+pub const MAX_RINGS: u64 = 24
+pub const MAX_SLASHES: u64 = 24
+pub const MAX_FLASHES: u64 = 32
+
+pub const PK_SPARK: u8 = 0
+pub const PK_BLOOD: u8 = 1
+pub const PK_EMBER: u8 = 2
+pub const PK_SHARD: u8 = 3
+
+pub const TK_LINE: u8 = 0
+pub const TK_SHOCK: u8 = 1
+
+pub const RK_RING: u8 = 0
+pub const RK_DISC: u8 = 1
+
+pub const DK_BLOOD: u8 = 0
+pub const DK_SCORCH: u8 = 1
+
+@derive(Copy)
+pub struct Particle {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub z: f32 = 0.0
+    pub vx: f32 = 0.0
+    pub vy: f32 = 0.0
+    pub vz: f32 = 0.0
+    pub life: f32 = 0.0
+    pub max_life: f32 = 0.1
+    pub size: f32 = 0.1
+    pub grav: f32 = 0.0
+    pub col: u32 = 0
+    pub kind: u8 = 0
+}
+
+@derive(Copy)
+pub struct Tracer {
+    pub ax: f32 = 0.0
+    pub ay: f32 = 0.0
+    pub az: f32 = 0.0
+    pub bx: f32 = 0.0
+    pub by: f32 = 0.0
+    pub bz: f32 = 0.0
+    pub life: f32 = 0.0
+    pub max_life: f32 = 0.05
+    pub width: f32 = 0.035
+    pub col: u32 = 0
+    pub kind: u8 = 0
+}
+
+@derive(Copy)
+pub struct Ring {
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    pub r0: f32 = 0.0
+    pub r1: f32 = 1.0
+    pub life: f32 = 0.0
+    pub max_life: f32 = 0.3
+    pub width: f32 = 0.14
+    pub y: f32 = 0.06
+    pub col: u32 = 0
+    pub kind: u8 = 0
+}
+
+@derive(Copy)
+pub struct Slash {
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    pub dx: f32 = 1.0
+    pub dz: f32 = 0.0
+    pub life: f32 = 0.0
+    pub max_life: f32 = 0.12
+    pub range: f32 = 1.9
+    pub arc: f32 = 1.9
+    pub col: u32 = 0
+}
+
+@derive(Copy)
+pub struct Flash {
+    pub x: f32 = 0.0
+    pub y: f32 = 1.0
+    pub z: f32 = 0.0
+    pub life: f32 = 0.0
+    pub max_life: f32 = 0.06
+    pub size: f32 = 0.35
+    pub col: u32 = 0
+}
+
+@derive(Copy)
+pub struct Decal {
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    pub r: f32 = 0.5
+    pub seed: u32 = 0
+    pub life: f32 = 0.0
+    pub max_life: f32 = 6.0
+    pub col: u32 = 0
+    pub kind: u8 = 0
+}
+
+pub struct FxState {
+    pub particles: Vec<Particle> = []
+    pub tracers: Vec<Tracer> = []
+    pub rings: Vec<Ring> = []
+    pub slashes: Vec<Slash> = []
+    pub flashes: Vec<Flash> = []
+    pub decals: Vec<Decal> = []
+    pub shake_px: f32 = 0.0
+    pub shake_t: f32 = 0.0
+    pub shake_dur: f32 = 0.25
+    pub shake_seed: u32 = 1
+    pub time: f32 = 0.0
+    pub seq: u32 = 1
+    pub flame_t: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    pub heal_t: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    pub ability_t: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    pub ability_cls: [u8; 4] = [0, 0, 0, 0]
+    pub pulse_t: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    pub pulse_col: [u32; 4] = [0, 0, 0, 0]
+    pub class_of: [u8; 4] = [0, 0, 0, 0]
+    pub pad_built_t: [f32; 14] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    pub pad_built_kind: [u8; 14] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    pub want_hearth_ring: bool = false
+    pub want_boss_ring: bool = false
+}
+
+priv fn rnd01(mut fx: FxState) -> f32 {
+    fx.seq = fx.seq.wrapping_add(1)
+    hash01(fx.seq.to_u64() * 0x9E3779B1u64 + fx.time.to_bits().to_u64())
+}
+
+priv fn rnd_s(mut fx: FxState) -> f32 {
+    rnd01(mut fx) * 2.0 - 1.0
+}
+
+priv fn add_shake(mut fx: FxState, px: f32) {
+    if px >= fx.shake_px {
+        fx.shake_px = px
+        fx.shake_t = fx.shake_dur
+        fx.shake_seed = fx.shake_seed.wrapping_add(17)
+    }
+}
+
+priv fn push_particle(mut fx: FxState, p: Particle) {
+    if fx.particles.len() >= MAX_PARTICLES { fx.particles.drop_front(1) }
+    fx.particles.push(p)
+}
+
+priv fn push_tracer(mut fx: FxState, t: Tracer) {
+    if fx.tracers.len() >= MAX_TRACERS { fx.tracers.drop_front(1) }
+    fx.tracers.push(t)
+}
+
+priv fn push_ring(mut fx: FxState, r: Ring) {
+    if fx.rings.len() >= MAX_RINGS { fx.rings.drop_front(1) }
+    fx.rings.push(r)
+}
+
+priv fn push_slash(mut fx: FxState, s: Slash) {
+    if fx.slashes.len() >= MAX_SLASHES { fx.slashes.drop_front(1) }
+    fx.slashes.push(s)
+}
+
+priv fn push_flash(mut fx: FxState, f: Flash) {
+    if fx.flashes.len() >= MAX_FLASHES { fx.flashes.drop_front(1) }
+    fx.flashes.push(f)
+}
+
+priv fn push_decal(mut fx: FxState, d: Decal) {
+    if fx.decals.len() >= MAX_DECALS { fx.decals.drop_front(1) }
+    fx.decals.push(d)
+}
+
+/// Scatter `n` particles from `(x, y, z)` with deterministic jitter.
+priv fn burst(mut fx: FxState, x: f32, y: f32, z: f32, n: u32, speed: f32, up: f32, life: f32, size: f32, col: u32, kind: u8, grav: f32) {
+    for _ in 0..n {
+        let ang = rnd01(mut fx) * 6.2831853
+        let sp = speed * (0.35 + 0.65 * rnd01(mut fx))
+        let px = x + rnd_s(mut fx) * 0.12
+        let pz = z + rnd_s(mut fx) * 0.12
+        push_particle(mut fx, Particle {
+            x: px,
+            y,
+            z: pz,
+            vx: std.f32.cos(ang) * sp,
+            vy: up * (0.5 + rnd01(mut fx)),
+            vz: std.f32.sin(ang) * sp,
+            life: life * (0.65 + 0.35 * rnd01(mut fx)),
+            max_life: life,
+            size: size * (0.7 + 0.5 * rnd01(mut fx)),
+            grav,
+            col,
+            kind,
+        })
+    }
+}
+
+priv fn add_decal(mut fx: FxState, x: f32, z: f32, r: f32, life: f32, col: u32, kind: u8) {
+    let s = fx.seq
+    fx.seq = fx.seq.wrapping_add(1)
+    push_decal(mut fx, Decal { x, z, r, seed: s, life, max_life: life, col, kind })
+}
+
+/// Apply simulation events to the FX state (rendering.md §5).
+pub fn fx_apply_events(mut fx: FxState, events: [lh.core.Event]) {
+    for i in 0..events.len() {
+        let e = events[i]
+        if e is .Shot { player, weapon, x, z, dir_x, dir_z, range, hit } {
+            let wd = lh.core.weapon_def(weapon)
+            let mx = x + dir_x * 0.55
+            let mz = z + dir_z * 0.55
+            if wd.kind == lh.core.WKIND_FLAME {
+                fx.flame_t[player.to_u64()] = 0.15
+                push_flash(mut fx, Flash { x: mx, y: 1.0, z: mz, life: 0.06, max_life: 0.06, size: 0.22, col: PAL_EMBER })
+            } else if wd.kind == lh.core.WKIND_LAUNCH {
+                push_flash(mut fx, Flash { x: mx, y: 1.0, z: mz, life: 0.06, max_life: 0.06, size: 0.34, col: PAL_AMBER })
+                burst(mut fx, mx, 1.0, mz, 2u32, 1.2, 0.6, 0.18, 0.07, PAL_BONE_DIM, PK_EMBER, 0.0)
+            } else if wd.kind == lh.core.WKIND_PELLET {
+                // 7-tracer fan across ±17° (art_direction.md §5)
+                for k in 0..7u64 {
+                    let ang = -0.30 + k.to_f32() * 0.10
+                    let ca = std.f32.cos(ang)
+                    let sa = std.f32.sin(ang)
+                    let dx = dir_x * ca - dir_z * sa
+                    let dz = dir_x * sa + dir_z * ca
+                    let len = range * (0.70 + 0.30 * rnd01(mut fx))
+                    let col = with_alpha(PAL_EYE, 0x99)
+                    push_tracer(mut fx, Tracer {
+                        ax: mx, ay: 1.05, az: mz,
+                        bx: mx + dx * len, by: 0.9, bz: mz + dz * len,
+                        life: 0.05, max_life: 0.05, width: 0.03, col, kind: TK_LINE,
+                    })
+                }
+                push_flash(mut fx, Flash { x: mx, y: 1.05, z: mz, life: 0.06, max_life: 0.06, size: 0.42, col: PAL_AMBER })
+            } else {
+                let len = if hit { range * 0.72 } else { range }
+                let col = with_alpha(mix(PAL_EYE, PAL_AMBER, 0.4), 0x99)
+                push_tracer(mut fx, Tracer {
+                    ax: mx, ay: 1.05, az: mz,
+                    bx: mx + dir_x * len, by: 1.0, bz: mz + dir_z * len,
+                    life: 0.05, max_life: 0.05, width: 0.035, col, kind: TK_LINE,
+                })
+                push_flash(mut fx, Flash { x: mx, y: 1.05, z: mz, life: 0.06, max_life: 0.06, size: 0.34, col: PAL_AMBER })
+            }
+        } else if e is .Melee { player, x, z, dir_x, dir_z, weapon, .. } {
+            let wd = lh.core.weapon_def(weapon)
+            let cc = class_color(fx.class_of[player.to_u64()])
+            let t = lh.core.deg_to_rad(wd.arc)
+            push_slash(mut fx, Slash {
+                x, z, dx: dir_x, dz: dir_z,
+                life: 0.12, max_life: 0.12,
+                range: wd.range, arc: if t > 0.2 { t } else { 1.7 },
+                col: with_alpha(cc, 0xCC),
+            })
+            let mx = x + dir_x * 0.5
+            let mz = z + dir_z * 0.5
+            push_flash(mut fx, Flash { x: mx, y: 0.95, z: mz, life: 0.05, max_life: 0.05, size: 0.24, col: cc })
+        } else if e is .Hit { x, z, crit, kind, .. } {
+            if kind == lh.core.HIT_ZOMBIE {
+                let n: u32 = if crit { 5u32 } else { 3u32 }
+                burst(mut fx, x, 1.0, z, n, 2.6, 1.4, 0.28, 0.07, PAL_BLOOD, PK_BLOOD, 6.0)
+                if crit {
+                    burst(mut fx, x, 1.15, z, 4u32, 3.2, 0.6, 0.16, 0.06, PAL_EYE, PK_SPARK, 0.0)
+                }
+            } else if kind == lh.core.HIT_STRUCT {
+                burst(mut fx, x, 0.8, z, 3u32, 2.2, 1.2, 0.2, 0.05, PAL_AMBER, PK_SPARK, 5.0)
+            } else if kind == lh.core.HIT_HEARTH {
+                burst(mut fx, x, 1.2, z, 4u32, 2.4, 1.5, 0.26, 0.06, PAL_EMBER, PK_EMBER, 4.0)
+            } else {
+                burst(mut fx, x, 1.0, z, 3u32, 2.0, 1.2, 0.24, 0.06, PAL_CRIMSON, PK_BLOOD, 6.0)
+            }
+        } else if e is .ZombieDied { kind, x, z, .. } {
+            let skin = zombie_skin(kind)
+            let n: u32 = if kind == lh.core.Z_BOSS { 10u32 } else if kind == lh.core.Z_BRUTE { 9u32 } else { 7u32 }
+            burst(mut fx, x, 0.9, z, 4u32, 2.4, 1.6, 0.35, 0.09, PAL_BLOOD, PK_BLOOD, 7.0)
+            burst(mut fx, x, 1.0, z, n - 4u32, 1.9, 1.2, 0.33, 0.08, skin, PK_SHARD, 6.0)
+            add_decal(mut fx, x, z, 0.42 + rnd01(mut fx) * 0.3, 6.0, with_alpha(PAL_BLOOD, 0x4D), DK_BLOOD)
+        } else if e is .Explosion { x, z, radius } {
+            push_ring(mut fx, Ring { x, z, r0: 0.5, r1: radius, life: 0.3, max_life: 0.3, width: 0.25, y: 0.07, col: with_alpha(PAL_EMBER, 0xCC), kind: RK_DISC })
+            burst(mut fx, x, 0.3, z, 10u32, 4.5, 2.6, 0.32, 0.1, PAL_EMBER, PK_EMBER, 5.0)
+            add_decal(mut fx, x, z, radius * 0.55, 6.0, pack_srgb(0x0B0E13, 0x73), DK_SCORCH)
+            add_shake(mut fx, 6.0)
+        } else if e is .AcidSplat { x, z } {
+            burst(mut fx, x, 0.3, z, 5u32, 1.8, 1.2, 0.3, 0.08, PAL_ACID, PK_BLOOD, 6.0)
+        } else if e is .ShockZap { ax, az, bx, bz } {
+            push_tracer(mut fx, Tracer {
+                ax, ay: 1.15, az, bx, by: 1.1, bz,
+                life: 0.12, max_life: 0.12, width: 0.06, col: PAL_VIOLET, kind: TK_SHOCK,
+            })
+            burst(mut fx, ax, 1.15, az, 2u32, 1.6, 0.6, 0.16, 0.06, PAL_VIOLET, PK_SPARK, 0.0)
+            burst(mut fx, bx, 1.05, bz, 2u32, 1.6, 0.6, 0.16, 0.06, PAL_VIOLET, PK_SPARK, 0.0)
+        } else if e is .StructureBuilt { pad, kind } {
+            if pad < 14u8 {
+                fx.pad_built_t[pad.to_u64()] = 0.35
+                fx.pad_built_kind[pad.to_u64()] = kind
+            }
+        } else if e is .StructureBroken { x, z, .. } {
+            burst(mut fx, x, 0.8, z, 6u32, 2.6, 1.6, 0.32, 0.09, PAL_BONE_DIM, PK_SHARD, 7.0)
+            push_ring(mut fx, Ring { x, z, r0: 0.3, r1: 1.6, life: 0.25, max_life: 0.25, width: 0.14, y: 0.06, col: with_alpha(PAL_AMBER, 0xAA), kind: RK_RING })
+            add_shake(mut fx, 3.0)
+        } else if e is .Repaired { x, z, .. } {
+            burst(mut fx, x, 0.7, z, 3u32, 1.2, 1.2, 0.3, 0.06, PAL_HEAL, PK_SPARK, 2.0)
+        } else if e is .CrateOpened { x, z, medkit, weapon, .. } {
+            burst(mut fx, x, 0.7, z, 4u32, 1.6, 1.4, 0.35, 0.07, PAL_GOLD, PK_SPARK, 3.0)
+            if medkit { burst(mut fx, x, 0.7, z, 2u32, 1.2, 1.2, 0.35, 0.07, PAL_HEAL, PK_SPARK, 3.0) }
+            if weapon { burst(mut fx, x, 0.7, z, 2u32, 1.2, 1.2, 0.35, 0.07, PAL_VIOLET, PK_SPARK, 3.0) }
+            push_ring(mut fx, Ring { x, z, r0: 0.25, r1: 0.95, life: 0.25, max_life: 0.25, width: 0.1, y: 0.06, col: with_alpha(PAL_GOLD, 0xBB), kind: RK_RING })
+        } else if e is .Healed { player, .. } {
+            fx.heal_t[player.to_u64()] = 0.45
+        } else if e is .Ability { player, class } {
+            fx.ability_t[player.to_u64()] = 0.45
+            fx.ability_cls[player.to_u64()] = class
+        } else if e is .PlayerDowned { player } {
+            fx.pulse_t[player.to_u64()] = 0.5
+            fx.pulse_col[player.to_u64()] = PAL_CRIMSON
+            add_shake(mut fx, 2.0)
+        } else if e is .PlayerRevived { player } {
+            fx.pulse_t[player.to_u64()] = 0.5
+            fx.pulse_col[player.to_u64()] = PAL_HEAL
+        } else if e is .PlayerDied { player } {
+            fx.pulse_t[player.to_u64()] = 0.6
+            fx.pulse_col[player.to_u64()] = PAL_CRIMSON
+            add_shake(mut fx, 3.0)
+        } else if e is .BossSpawned { .. } {
+            add_shake(mut fx, 6.0)
+            fx.want_boss_ring = true
+        } else if e is .BossEnraged { .. } {
+            add_shake(mut fx, 8.0)
+            fx.want_boss_ring = true
+        } else if e is .HearthHit { .. } {
+            fx.want_hearth_ring = true
+            add_shake(mut fx, 3.0)
+        } else if e is .Defeat { .. } {
+            add_shake(mut fx, 5.0)
+        } else if e is .Overclock { x, z } {
+            push_ring(mut fx, Ring { x, z, r0: 0.5, r1: 1.9, life: 0.4, max_life: 0.4, width: 0.14, y: 0.06, col: with_alpha(PAL_VIOLET, 0xCC), kind: RK_RING })
+            burst(mut fx, x, 0.9, z, 5u32, 2.0, 1.4, 0.35, 0.07, PAL_VIOLET, PK_SPARK, 2.0)
+        } else if e is .Summon { x, z } {
+            push_ring(mut fx, Ring { x, z, r0: 0.3, r1: 2.0, life: 0.5, max_life: 0.5, width: 0.16, y: 0.06, col: with_alpha(PAL_VIOLET, 0xBB), kind: RK_RING })
+            burst(mut fx, x, 0.4, z, 4u32, 1.8, 1.6, 0.4, 0.08, PAL_VIOLET, PK_EMBER, 2.0)
+        }
+    }
+}
+
+priv fn compact_particles(mut v: Vec<Particle>) {
+    let w: u64 = 0
+    for i in 0..v.len() {
+        if v[i].life > 0.0 {
+            v[w] = v[i]
+            w += 1
+        }
+    }
+    v.truncate(w)
+}
+
+priv fn compact_tracers(mut v: Vec<Tracer>) {
+    let w: u64 = 0
+    for i in 0..v.len() {
+        if v[i].life > 0.0 {
+            v[w] = v[i]
+            w += 1
+        }
+    }
+    v.truncate(w)
+}
+
+priv fn compact_rings(mut v: Vec<Ring>) {
+    let w: u64 = 0
+    for i in 0..v.len() {
+        if v[i].life > 0.0 {
+            v[w] = v[i]
+            w += 1
+        }
+    }
+    v.truncate(w)
+}
+
+priv fn compact_slashes(mut v: Vec<Slash>) {
+    let w: u64 = 0
+    for i in 0..v.len() {
+        if v[i].life > 0.0 {
+            v[w] = v[i]
+            w += 1
+        }
+    }
+    v.truncate(w)
+}
+
+priv fn compact_flashes(mut v: Vec<Flash>) {
+    let w: u64 = 0
+    for i in 0..v.len() {
+        if v[i].life > 0.0 {
+            v[w] = v[i]
+            w += 1
+        }
+    }
+    v.truncate(w)
+}
+
+priv fn compact_decals(mut v: Vec<Decal>) {
+    let w: u64 = 0
+    for i in 0..v.len() {
+        if v[i].life > 0.0 {
+            v[w] = v[i]
+            w += 1
+        }
+    }
+    v.truncate(w)
+}
+
+/// Advance timers, integrate particles and expire effects (allocation-free compaction).
+pub fn fx_step(mut fx: FxState, dt: f32, sim: lh.core.Sim) {
+    let step = if dt < 0.0 { 0.0 } else { dt }
+    fx.time += step
+    for i in 0..4u64 {
+        fx.class_of[i] = sim.players[i].class_id
+    }
+    // resolve events that need a world position from the sim
+    if fx.want_hearth_ring {
+        fx.want_hearth_ring = false
+        push_ring(mut fx, Ring { x: sim.hearth_x, z: sim.hearth_z, r0: 2.2, r1: 4.4, life: 0.4, max_life: 0.4, width: 0.2, y: 0.08, col: with_alpha(PAL_CRIMSON, 0xD0), kind: RK_RING })
+        for k in 0..4u64 {
+            let ang = k.to_f32() * 1.5708
+            push_particle(mut fx, Particle {
+                x: sim.hearth_x + std.f32.cos(ang) * 1.6,
+                y: 0.7, z: sim.hearth_z + std.f32.sin(ang) * 1.6,
+                vx: std.f32.cos(ang) * 1.5, vy: 2.2, vz: std.f32.sin(ang) * 1.5,
+                life: 0.35, max_life: 0.35, size: 0.08, grav: 3.0, col: PAL_EMBER, kind: PK_EMBER,
+            })
+        }
+    }
+    if fx.want_boss_ring {
+        fx.want_boss_ring = false
+        let bx: f32 = 0.0
+        let bz: f32 = 0.0
+        let found = false
+        for i in 0..sim.zombies.len() {
+            let z = sim.zombies[i]
+            if z.boss || z.kind == lh.core.Z_BOSS {
+                bx = z.x
+                bz = z.z
+                found = true
+                break
+            }
+        }
+        if found {
+            push_ring(mut fx, Ring { x: bx, z: bz, r0: 1.6, r1: 4.6, life: 0.5, max_life: 0.5, width: 0.22, y: 0.07, col: with_alpha(PAL_ELITE_RIM, 0xCC), kind: RK_RING })
+        } else {
+            push_ring(mut fx, Ring { x: sim.hearth_x, z: sim.hearth_z, r0: 1.6, r1: 4.6, life: 0.5, max_life: 0.5, width: 0.22, y: 0.07, col: with_alpha(PAL_ELITE_RIM, 0xCC), kind: RK_RING })
+        }
+    }
+    // per-player timers
+    for i in 0..4u64 {
+        fx.flame_t[i] = if fx.flame_t[i] > step { fx.flame_t[i] - step } else { 0.0 }
+        fx.heal_t[i] = if fx.heal_t[i] > step { fx.heal_t[i] - step } else { 0.0 }
+        fx.ability_t[i] = if fx.ability_t[i] > step { fx.ability_t[i] - step } else { 0.0 }
+        fx.pulse_t[i] = if fx.pulse_t[i] > step { fx.pulse_t[i] - step } else { 0.0 }
+    }
+    for i in 0..14u64 {
+        fx.pad_built_t[i] = if fx.pad_built_t[i] > step { fx.pad_built_t[i] - step } else { 0.0 }
+    }
+    // screen shake decay
+    if fx.shake_t > 0.0 {
+        fx.shake_t -= step
+        if fx.shake_t <= 0.0 {
+            fx.shake_t = 0.0
+            fx.shake_px = 0.0
+        }
+    } else {
+        fx.shake_px = 0.0
+    }
+    // particles
+    for i in 0..fx.particles.len() {
+        let p = fx.particles[i]
+        fx.particles[i].life = p.life - step
+        fx.particles[i].vy = p.vy - p.grav * step
+        fx.particles[i].x = p.x + p.vx * step
+        fx.particles[i].y = p.y + p.vy * step
+        fx.particles[i].z = p.z + p.vz * step
+        if fx.particles[i].y < 0.0 {
+            fx.particles[i].y = 0.0
+            fx.particles[i].vy = 0.0
+            fx.particles[i].vx = fx.particles[i].vx * 0.7
+            fx.particles[i].vz = fx.particles[i].vz * 0.7
+        }
+    }
+    compact_particles(mut fx.particles)
+    for i in 0..fx.tracers.len() { fx.tracers[i].life = fx.tracers[i].life - step }
+    compact_tracers(mut fx.tracers)
+    for i in 0..fx.rings.len() { fx.rings[i].life = fx.rings[i].life - step }
+    compact_rings(mut fx.rings)
+    for i in 0..fx.slashes.len() { fx.slashes[i].life = fx.slashes[i].life - step }
+    compact_slashes(mut fx.slashes)
+    for i in 0..fx.flashes.len() { fx.flashes[i].life = fx.flashes[i].life - step }
+    compact_flashes(mut fx.flashes)
+    for i in 0..fx.decals.len() { fx.decals[i].life = fx.decals[i].life - step }
+    compact_decals(mut fx.decals)
+}
+
+/// Screen-shake offset in world metres (assumes ~20 px/m; shake up to 6 px, 2× on boss slam).
+/// Returns `P2 { x: dx, y: dz }`; zero when the shake timer has expired.
+pub fn fx_shake(fx: FxState) -> P2 {
+    fx_shake_at(fx, 20.0)
+}
+
+/// Screen-shake offset in world metres for a camera at `zoom` px/m.
+pub fn fx_shake_at(fx: FxState, zoom: f32) -> P2 {
+    if fx.shake_t <= 0.0 || fx.shake_dur <= 0.0 || fx.shake_px <= 0.0 { return P2 { x: 0.0, y: 0.0 } }
+    let zz = if zoom < 1.0 { 1.0 } else { zoom }
+    let amp = (fx.shake_px / zz) * (fx.shake_t / fx.shake_dur)
+    let s = fx.shake_seed.to_f32()
+    P2 {
+        x: std.f32.sin(fx.time * 95.0 + s * 1.7) * amp,
+        y: std.f32.cos(fx.time * 83.0 + s * 2.3) * amp * 0.7,
+    }
+}

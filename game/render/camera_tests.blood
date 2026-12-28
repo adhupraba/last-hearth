@@ -1,0 +1,93 @@
+namespace lh.render
+
+// Tests for camera projection/unprojection — art_direction.md §1, rendering.md §7.
+
+@budget(max_heap_allocs: 0)
+priv fn budget_project(c: Camera, x: f32, y: f32, z: f32) -> P2 {
+    project(c, x, y, z)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn budget_unproject(c: Camera, sx: f32, sy: f32) -> P2 {
+    unproject_ground(c, sx, sy)
+}
+
+test "projection and unprojection round-trip on the ground" {
+    let c = Camera { cx: 28.0, cz: 20.0, zoom: 19.9, vw: 1280.0, vh: 720.0, shake_x: 0.0, shake_z: 0.0 }
+    let pts: [[f32; 2]; 6] = [[28.0, 20.0], [10.0, 6.0], [50.0, 36.0], [1.0, 1.0], [55.0, 39.0], [34.25, 12.5]]
+    for i in 0..6u64 {
+        let x = pts[i][0]
+        let z = pts[i][1]
+        let p = project(c, x, 0.0, z)
+        let q = unproject_ground(c, p.x, p.y)
+        let dx = q.x - x
+        let dz = q.y - z
+        assert std.f32.sqrt(dx * dx + dz * dz) < 0.01
+    }
+}
+
+test "projection matches the art-direction formula at a known point" {
+    let c = Camera { cx: 28.0, cz: 20.0, zoom: 20.0, vw: 1280.0, vh: 720.0, shake_x: 0.0, shake_z: 0.0 }
+    let dx = 3.0
+    let dz = 4.0
+    let rx = dx * YAW_COS - dz * YAW_SIN
+    let rz = dx * YAW_SIN + dz * YAW_COS
+    let p = project(c, 31.0, 0.0, 24.0)
+    assert std.f32.abs(p.x - (rx * 20.0 + 640.0)) < 0.001
+    assert std.f32.abs(p.y - (rz * PITCH_SIN * 20.0 + 360.0)) < 0.001
+    // height moves the point up the screen
+    let up = project(c, 31.0, 1.0, 24.0)
+    assert up.y < p.y
+    assert std.f32.abs((p.y - up.y) - PITCH_COS * 20.0) < 0.001
+}
+
+test "depth grows toward the viewer along +z and is shift-invariant" {
+    let c = Camera { cx: 28.0, cz: 20.0, zoom: 20.0, vw: 1280.0, vh: 720.0, shake_x: 0.0, shake_z: 0.0 }
+    let d0 = depth(c, 28.0, 18.0)
+    let d1 = depth(c, 28.0, 20.0)
+    let d2 = depth(c, 28.0, 22.0)
+    assert d0 < d1 && d1 < d2
+    // shifted in x only, depth depends on the yawed axis
+    assert depth(c, 30.0, 20.0) > depth(c, 26.0, 20.0)
+}
+
+test "default zoom stays inside its bounds and matches the formula" {
+    assert default_zoom(1280.0, 720.0) > 19.0 && default_zoom(1280.0, 720.0) < 21.0
+    assert default_zoom(400.0, 300.0) == 14.0
+    assert default_zoom(4000.0, 4000.0) == 28.0
+    assert std.f32.abs(default_zoom(1280.0, 720.0) - 18.947368 * 1.05) < 0.01
+}
+
+test "clamp_camera keeps the view inside the map margin" {
+    let p = clamp_camera(-100.0, -100.0, 28.0, 640.0, 360.0)
+    assert p.x >= 1.0 && p.x <= 55.0 && p.y >= 1.0 && p.y <= 39.0
+    let q = clamp_camera(100.0, 100.0, 28.0, 640.0, 360.0)
+    assert q.x >= 1.0 && q.x <= 55.0 && q.y >= 1.0 && q.y <= 39.0
+    // zoomed in at a small viewport the clamp allows panning
+    assert p.x > 1.0 && p.y > 1.0
+    assert q.x < 55.0 && q.y < 39.0
+    // a viewport wider than the map pins to the map centre
+    let mid = clamp_camera(5.0, 5.0, 14.0, 1280.0, 720.0)
+    assert std.f32.abs(mid.x - 28.0) < 0.001 && std.f32.abs(mid.y - 20.0) < 0.001
+}
+
+test "camera follows the centroid of living players" {
+    let sim = lh.core.Sim {}
+    let cam = Camera { zoom: 28.0, vw: 640.0, vh: 360.0, ..Camera {} }
+    // no active players: camera unchanged
+    let c0 = camera_follow(cam, sim)
+    assert c0.cx == cam.cx && c0.cz == cam.cz
+    let sim2 = lh.core.Sim {}
+    sim2.players[0] = lh.core.Player { active: true, alive: true, x: 28.0, z: 22.0 }
+    sim2.players[1] = lh.core.Player { active: true, alive: true, x: 32.0, z: 26.0 }
+    sim2.players[2] = lh.core.Player { active: true, alive: false, x: 5.0, z: 5.0 }
+    let c = camera_follow(cam, sim2)
+    assert std.f32.abs(c.cx - 30.0) < 0.001 && std.f32.abs(c.cz - 24.0) < 0.001
+    assert c.zoom == cam.zoom && c.vw == cam.vw
+}
+
+test "projection helpers allocate no heap" {
+    let c = Camera {}
+    assert budget_project(c, 31.0, 1.0, 24.0).x > 0.0
+    assert budget_unproject(c, 640.0, 360.0).x > 0.0
+}
