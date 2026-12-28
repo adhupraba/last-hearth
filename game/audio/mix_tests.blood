@@ -1,0 +1,128 @@
+/// Tests for `audio/mix.blood` adaptive music targets.
+namespace lh.audio
+
+priv fn night_at(alive: u16, total: u16, hearth: f32, since_hit: f32) -> MusicTargets {
+    music_targets(PHASE_NIGHT, 1.0, false, alive, total, hearth, since_hit)
+}
+
+test "mix: title screen targets only the title theme" {
+    let t = title_targets()
+    assert t.title == 1.0 && t.day == 0.0 && t.hush == 0.0
+    assert t.pressure == 0.0 && t.horde == 0.0 && t.boss == 0.0
+    let flagged = music_targets_for(PHASE_NIGHT, 1.0, true, 100, 100, 0.1, 0.0, true)
+    assert flagged.title == 1.0 && flagged.boss == 0.0 && flagged.hush == 0.0
+}
+
+test "mix: a quiet night is hush only and day is day only" {
+    let quiet = night_at(0, 20, 1.0, 99.0)
+    assert quiet.hush == 1.0 && quiet.pressure == 0.0 && quiet.horde == 0.0 && quiet.boss == 0.0
+    assert quiet.day == 0.0 && quiet.title == 0.0
+    let day = music_targets(PHASE_DAY, 0.0, false, 0, 20, 1.0, 99.0)
+    assert day.day == 1.0 && day.hush == 0.0 && day.pressure == 0.0 && day.horde == 0.0
+}
+
+test "mix: pressure starts at 25 percent alive and stays below the horde line" {
+    // 24 / 100 is below 25%, 25 / 100 is exactly on it.
+    let below = night_at(24, 100, 1.0, 99.0)
+    assert below.pressure == 0.0 && below.horde == 0.0
+    let at = night_at(25, 100, 1.0, 99.0)
+    assert at.pressure == 1.0 && at.horde == 0.0 && at.hush == 1.0
+    // 54 / 100 is below 55%: still pressure, no horde.
+    let near = night_at(54, 100, 1.0, 99.0)
+    assert near.pressure == 1.0 && near.horde == 0.0
+    // Non-round wave sizes use exact integer comparison: 7/28 = 25%, 6/28 < 25%.
+    assert night_at(7, 28, 1.0, 99.0).pressure == 1.0
+    assert night_at(6, 28, 1.0, 99.0).pressure == 0.0
+}
+
+test "mix: a recent hearth hit fades pressure in for ten seconds" {
+    let hit = night_at(0, 20, 0.9, 3.0)
+    assert hit.pressure == 1.0 && hit.horde == 0.0
+    let edge = night_at(0, 20, 0.9, 10.0)
+    assert edge.pressure == 1.0
+    let stale = night_at(0, 20, 0.9, 10.5)
+    assert stale.pressure == 0.0
+}
+
+test "mix: horde starts at 55 percent alive and ducks pressure to half" {
+    let at = night_at(55, 100, 1.0, 99.0)
+    assert at.horde == 1.0 && at.pressure == 0.5 && at.hush == 1.0
+    let below = night_at(54, 100, 1.0, 99.0)
+    assert below.horde == 0.0 && below.pressure == 1.0
+    // Horde without pressure condition (no recent hit, hearth healthy) leaves pressure at zero.
+    let only = night_at(55, 100, 1.0, 99.0)
+    assert only.horde == 1.0 && only.pressure == 0.5
+    let horde_quiet = night_at(55, 100, 1.0, 99.0)
+    assert horde_quiet.horde == 1.0
+}
+
+test "mix: hearth below 50 percent triggers horde even with no zombies" {
+    let low = night_at(0, 20, 0.49, 99.0)
+    assert low.horde == 1.0 && low.pressure == 0.0 && low.hush == 1.0
+    let half = night_at(0, 20, 0.5, 99.0)
+    assert half.horde == 0.0 && half.pressure == 0.0
+    // Low hearth plus a recent hit: pressure is the ducked 0.5 bed under horde.
+    let both = night_at(0, 20, 0.4, 2.0)
+    assert both.horde == 1.0 && both.pressure == 0.5
+}
+
+test "mix: a boss replaces pressure and horde and keeps the hush floor" {
+    let boss = music_targets(PHASE_NIGHT, 1.0, true, 100, 100, 0.1, 0.0)
+    assert boss.boss == 1.0 && boss.hush == 1.0
+    assert boss.pressure == 0.0 && boss.horde == 0.0 && boss.day == 0.0 && boss.title == 0.0
+    // Even at full health / no zombies, a live boss drives the boss layer.
+    let calm = music_targets(PHASE_NIGHT, 1.0, true, 0, 20, 1.0, 99.0)
+    assert calm.boss == 1.0 && calm.pressure == 0.0 && calm.horde == 0.0
+}
+
+test "mix: zero wave total never invents pressure or horde" {
+    let empty = night_at(10, 0, 1.0, 99.0)
+    assert empty.hush == 1.0 && empty.pressure == 0.0 && empty.horde == 0.0
+    let empty_low = night_at(0, 0, 0.3, 99.0)
+    assert empty_low.horde == 1.0 && empty_low.pressure == 0.0
+}
+
+test "mix: dawn and defeat stop every night stem" {
+    for phase in [PHASE_DAWN, PHASE_DEFEAT] {
+        let t = music_targets(phase, 1.0, true, 100, 100, 0.1, 0.0)
+        assert t.title == 0.0 && t.day == 0.0 && t.hush == 0.0
+        assert t.pressure == 0.0 && t.horde == 0.0 && t.boss == 0.0
+    }
+}
+
+test "mix: darkness crossfades day into night and is clamped" {
+    let dusk = music_targets(PHASE_DAY, 0.5, false, 30, 100, 0.9, 99.0)
+    assert (dusk.day - 0.5).abs() < 1.0e-6
+    assert (dusk.hush - 0.5).abs() < 1.0e-6
+    assert (dusk.pressure - 0.5).abs() < 1.0e-6
+    assert dusk.horde == 0.0
+    let full = music_targets(PHASE_DAY, 1.0, false, 0, 20, 1.0, 99.0)
+    assert full.day == 0.0 && full.hush == 1.0
+    let under = music_targets(PHASE_DAY, -3.0, false, 0, 20, 1.0, 99.0)
+    assert under.day == 1.0 && under.hush == 0.0
+    let over = music_targets(PHASE_DAY, 4.0, false, 0, 20, 1.0, 99.0)
+    assert over.day == 0.0 && over.hush == 1.0
+    let nan = music_targets(PHASE_DAY, std.f32.NAN, false, 0, 20, 1.0, 99.0)
+    assert nan.day == 1.0 && nan.hush == 0.0
+    // Night phase ignores darkness: hush is always on at night.
+    let night_low = music_targets(PHASE_NIGHT, 0.0, false, 0, 20, 1.0, 99.0)
+    assert night_low.hush == 1.0
+}
+
+test "mix: every target gain stays within zero and one" {
+    let darks: [f32; 5] = [0.0, 0.3, 0.5, 0.8, 1.0]
+    let hearths: [f32; 4] = [0.0, 0.49, 0.5, 1.0]
+    for phase in 0..4u8 {
+        for d in darks {
+            for hearth in hearths {
+                for boss in [false, true] {
+                    let t = music_targets(phase, d, boss, 60, 100, hearth, 5.0)
+                    let vals: [f32; 6] = [t.title, t.day, t.hush, t.pressure, t.horde, t.boss]
+                    for v in vals {
+                        assert std.f32.is_finite(v) && v >= 0.0 && v <= 1.0
+                    }
+                }
+            }
+        }
+    }
+}

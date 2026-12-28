@@ -1,0 +1,189 @@
+/// Sound and music ids for LAST HEARTH (audio_direction.md §2–3).
+///
+/// Every constant is the asset base name (no extension, no folder): the baked file lives at
+/// `game/assets/audio/<id>.wav`. `all_sfx()` / `all_music()` are the single source of truth for
+/// the baker and the client preloader.
+namespace lh.audio
+
+pub const KIND_SFX: u8 = 0
+pub const KIND_MUSIC: u8 = 1
+
+// ── Music (8 files: 6 seamless loops + dawn/defeat one-shots) ──────────────────────────────────
+pub const MUS_TITLE: str = "mus_title"
+pub const MUS_DAY: str = "mus_day"
+pub const MUS_NIGHT_HUSH: str = "mus_night_hush"
+pub const MUS_NIGHT_PRESSURE: str = "mus_night_pressure"
+pub const MUS_NIGHT_HORDE: str = "mus_night_horde"
+pub const MUS_BOSS: str = "mus_boss"
+pub const MUS_DAWN: str = "mus_dawn"
+pub const MUS_DEFEAT: str = "mus_defeat"
+
+// ── SFX (49 files, one per row/variant of the audio direction SFX table) ───────────────────────
+// UI
+pub const SFX_UI_CLICK: str = "sfx_ui_click"
+pub const SFX_UI_HOVER: str = "sfx_ui_hover"
+pub const SFX_UI_BACK: str = "sfx_ui_back"
+pub const SFX_UI_CONFIRM: str = "sfx_ui_confirm"
+pub const SFX_UI_ERROR: str = "sfx_ui_error"
+// Weapons
+pub const SFX_SHOT_PISTOL: str = "sfx_shot_pistol"
+pub const SFX_SHOT_SMG: str = "sfx_shot_smg"
+pub const SFX_SHOT_SHOTGUN: str = "sfx_shot_shotgun"
+pub const SFX_SHOT_RIFLE: str = "sfx_shot_rifle"
+pub const SFX_SHOT_FLAMER: str = "sfx_shot_flamer"
+pub const SFX_SHOT_LAUNCHER: str = "sfx_shot_launcher"
+pub const SFX_RELOAD_PISTOL: str = "sfx_reload_pistol"
+pub const SFX_RELOAD_LONG: str = "sfx_reload_long"
+pub const SFX_MELEE_SWING: str = "sfx_melee_swing"
+pub const SFX_MELEE_HIT: str = "sfx_melee_hit"
+// Enemies
+pub const SFX_ZOMBIE_GROAN_1: str = "sfx_zombie_groan_1"
+pub const SFX_ZOMBIE_GROAN_2: str = "sfx_zombie_groan_2"
+pub const SFX_ZOMBIE_GROAN_3: str = "sfx_zombie_groan_3"
+pub const SFX_ZOMBIE_HIT: str = "sfx_zombie_hit"
+pub const SFX_ZOMBIE_DEATH_1: str = "sfx_zombie_death_1"
+pub const SFX_ZOMBIE_DEATH_2: str = "sfx_zombie_death_2"
+pub const SFX_RUNNER_SHRIEK: str = "sfx_runner_shriek"
+pub const SFX_BRUTE_GROWL: str = "sfx_brute_growl"
+pub const SFX_BOSS_ROAR: str = "sfx_boss_roar"
+pub const SFX_SPITTER_SPIT: str = "sfx_spitter_spit"
+pub const SFX_ACID_SPLAT: str = "sfx_acid_splat"
+pub const SFX_EXPLOSION: str = "sfx_explosion"
+// World / build
+pub const SFX_BUILD_HAMMER: str = "sfx_build_hammer"
+pub const SFX_REPAIR_WELD: str = "sfx_repair_weld"
+pub const SFX_STRUCTURE_BREAK: str = "sfx_structure_break"
+pub const SFX_CRATE_OPEN: str = "sfx_crate_open"
+pub const SFX_PICKUP_SCRAP: str = "sfx_pickup_scrap"
+pub const SFX_MEDKIT_USE: str = "sfx_medkit_use"
+pub const SFX_HEAL_PULSE: str = "sfx_heal_pulse"
+// Abilities / players
+pub const SFX_ABILITY_VANGUARD: str = "sfx_ability_vanguard"
+pub const SFX_ABILITY_RANGER: str = "sfx_ability_ranger"
+pub const SFX_ABILITY_ENGINEER: str = "sfx_ability_engineer"
+pub const SFX_ABILITY_MEDIC: str = "sfx_ability_medic"
+pub const SFX_DODGE: str = "sfx_dodge"
+pub const SFX_PLAYER_HURT_1: str = "sfx_player_hurt_1"
+pub const SFX_PLAYER_HURT_2: str = "sfx_player_hurt_2"
+pub const SFX_PLAYER_DOWNED: str = "sfx_player_downed"
+pub const SFX_REVIVE: str = "sfx_revive"
+pub const SFX_LEVEL_UP: str = "sfx_level_up"
+pub const SFX_CARD_PICK: str = "sfx_card_pick"
+// Hearth / wave / dawn
+pub const SFX_WAVE_HORN: str = "sfx_wave_horn"
+pub const SFX_HEARTH_HIT: str = "sfx_hearth_hit"
+pub const SFX_HEARTH_ALARM: str = "sfx_hearth_alarm"
+pub const SFX_DAWN_BELL: str = "sfx_dawn_bell"
+
+/// Number of baked SFX files (rows + variants in audio_direction.md §3).
+pub const SFX_COUNT: u64 = 49
+/// Number of baked music files.
+pub const MUSIC_COUNT: u64 = 8
+
+/// Normalizes an SFX id (bare `"shot_pistol"` or full `"sfx_shot_pistol"`) to its asset base name.
+pub fn sfx_file(id: str) -> str {
+    if id.starts_with("sfx_") { id.clone() } else { "sfx_${id}" }
+}
+
+/// Normalizes a music id (bare `"title"` or full `"mus_title"`) to its asset base name.
+pub fn music_file(id: str) -> str {
+    if id.starts_with("mus_") { id.clone() } else { "mus_${id}" }
+}
+
+/// Resolves a sound id to its WAV base name. `kind` is `KIND_SFX` or `KIND_MUSIC`.
+pub fn sound_file(kind: u8, id: str) -> str {
+    if kind == KIND_MUSIC { music_file(id) } else { sfx_file(id) }
+}
+
+/// All 49 SFX base names in delivery order.
+pub fn all_sfx() -> Vec<str> {
+    let out: Vec<str> = []
+    out.push(SFX_UI_CLICK.clone())
+    out.push(SFX_UI_HOVER.clone())
+    out.push(SFX_UI_BACK.clone())
+    out.push(SFX_UI_CONFIRM.clone())
+    out.push(SFX_UI_ERROR.clone())
+    out.push(SFX_SHOT_PISTOL.clone())
+    out.push(SFX_SHOT_SMG.clone())
+    out.push(SFX_SHOT_SHOTGUN.clone())
+    out.push(SFX_SHOT_RIFLE.clone())
+    out.push(SFX_SHOT_FLAMER.clone())
+    out.push(SFX_SHOT_LAUNCHER.clone())
+    out.push(SFX_RELOAD_PISTOL.clone())
+    out.push(SFX_RELOAD_LONG.clone())
+    out.push(SFX_MELEE_SWING.clone())
+    out.push(SFX_MELEE_HIT.clone())
+    out.push(SFX_ZOMBIE_GROAN_1.clone())
+    out.push(SFX_ZOMBIE_GROAN_2.clone())
+    out.push(SFX_ZOMBIE_GROAN_3.clone())
+    out.push(SFX_ZOMBIE_HIT.clone())
+    out.push(SFX_ZOMBIE_DEATH_1.clone())
+    out.push(SFX_ZOMBIE_DEATH_2.clone())
+    out.push(SFX_RUNNER_SHRIEK.clone())
+    out.push(SFX_BRUTE_GROWL.clone())
+    out.push(SFX_BOSS_ROAR.clone())
+    out.push(SFX_SPITTER_SPIT.clone())
+    out.push(SFX_ACID_SPLAT.clone())
+    out.push(SFX_EXPLOSION.clone())
+    out.push(SFX_BUILD_HAMMER.clone())
+    out.push(SFX_REPAIR_WELD.clone())
+    out.push(SFX_STRUCTURE_BREAK.clone())
+    out.push(SFX_CRATE_OPEN.clone())
+    out.push(SFX_PICKUP_SCRAP.clone())
+    out.push(SFX_MEDKIT_USE.clone())
+    out.push(SFX_HEAL_PULSE.clone())
+    out.push(SFX_ABILITY_VANGUARD.clone())
+    out.push(SFX_ABILITY_RANGER.clone())
+    out.push(SFX_ABILITY_ENGINEER.clone())
+    out.push(SFX_ABILITY_MEDIC.clone())
+    out.push(SFX_DODGE.clone())
+    out.push(SFX_PLAYER_HURT_1.clone())
+    out.push(SFX_PLAYER_HURT_2.clone())
+    out.push(SFX_PLAYER_DOWNED.clone())
+    out.push(SFX_REVIVE.clone())
+    out.push(SFX_LEVEL_UP.clone())
+    out.push(SFX_CARD_PICK.clone())
+    out.push(SFX_WAVE_HORN.clone())
+    out.push(SFX_HEARTH_HIT.clone())
+    out.push(SFX_HEARTH_ALARM.clone())
+    out.push(SFX_DAWN_BELL.clone())
+    out
+}
+
+/// All 8 music base names in delivery order (title, day, four night/boss loops, dawn, defeat).
+pub fn all_music() -> Vec<str> {
+    let out: Vec<str> = []
+    out.push(MUS_TITLE.clone())
+    out.push(MUS_DAY.clone())
+    out.push(MUS_NIGHT_HUSH.clone())
+    out.push(MUS_NIGHT_PRESSURE.clone())
+    out.push(MUS_NIGHT_HORDE.clone())
+    out.push(MUS_BOSS.clone())
+    out.push(MUS_DAWN.clone())
+    out.push(MUS_DEFEAT.clone())
+    out
+}
+
+/// True when `id` is one of the bake ids (accepts bare or prefixed forms).
+pub fn is_known_sfx(id: str) -> bool {
+    let full = sfx_file(id)
+    for known in all_sfx() {
+        if known == full { return true }
+    }
+    false
+}
+
+/// True when `id` is one of the 8 music ids (accepts bare or prefixed forms).
+pub fn is_known_music(id: str) -> bool {
+    let full = music_file(id)
+    for known in all_music() {
+        if known == full { return true }
+    }
+    false
+}
+
+/// True for the six seamless music loops; false for the dawn/defeat one-shots.
+pub fn is_loop_music(id: str) -> bool {
+    let full = music_file(id)
+    full != MUS_DAWN && full != MUS_DEFEAT
+}
