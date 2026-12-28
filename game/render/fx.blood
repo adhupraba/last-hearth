@@ -441,16 +441,14 @@ pub fn fx_step(mut fx: FxState, dt: f32, sim: lh.core.Sim) {
         fx.want_boss_ring = false
         let bx: f32 = 0.0
         let bz: f32 = 0.0
-        let found = false
-        for i in 0..sim.zombies.len() {
+        let found = for i in 0..sim.zombies.len() {
             let z = sim.zombies[i]
             if z.boss || z.kind == lh.core.Z_BOSS {
                 bx = z.x
                 bz = z.z
-                found = true
-                break
+                break true
             }
-        }
+        } else { false }
         if found {
             push_ring(mut fx, Ring { x: bx, z: bz, r0: 1.6, r1: 4.6, life: 0.5, max_life: 0.5, width: 0.22, y: 0.07, col: with_alpha(PAL_ELITE_RIM, 0xCC), kind: RK_RING })
         } else {

@@ -83,7 +83,6 @@ test "tracers cap at 80, dropping the oldest" {
 
 test "explosion, shock zap and summon add world effects" {
     let fx = FxState {}
-    let sim = lh.core.Sim {}
     fx_apply_events(mut fx, [
         lh.core.Event.Explosion { x: 20.0, z: 20.0, radius: 2.6 },
         lh.core.Event.ShockZap { ax: 21.0, az: 22.0, bx: 25.0, bz: 22.0 },

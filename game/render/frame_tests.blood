@@ -137,7 +137,6 @@ test "standing items are sorted far to near by depth" {
     let first_z = sorted[0].depth
     assert first_z <= depth(cam, 28.0, 20.0)
     // first zombie in the sorted list has the smaller depth
-    let zi = 0u64
     let found = false
     for i in 0..s2.len() {
         if s2[i].kind == SK_ZOMBIE {

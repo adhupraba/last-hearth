@@ -9,8 +9,7 @@ pub const SK_CRATE: u8 = 2
 pub const SK_ZOMBIE: u8 = 3
 pub const SK_PLAYER: u8 = 4
 
-/// Per-frame render context (copied by value into emitters).
-@derive(Copy)
+/// Per-frame render context (borrowed by emitters).
 pub struct Ctx {
     pub cam: Camera = Camera {}
     pub light: Light = Light {}

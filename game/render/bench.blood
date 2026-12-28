@@ -1,0 +1,92 @@
+namespace lh.render
+
+// Native micro-benchmarks (`blood bench -k render`). Not called by the game.
+
+priv fn bench_peak_sim() -> lh.core.Sim {
+    let sim = lh.core.Sim {}
+    sim.map_id = 0
+    sim.night = 9
+    sim.phase = lh.core.PHASE_NIGHT
+    sim.darkness = 0.85
+    sim.tick = 1234
+    sim.hearth_x = 28.0
+    sim.hearth_z = 24.0
+    sim.player_count = 4
+    sim.players[0] = lh.core.Player { active: true, alive: true, class_id: 0, x: 26.5, z: 24.0, face_x: 1.0, face_z: 0.0 }
+    sim.players[1] = lh.core.Player { active: true, alive: true, class_id: 1, x: 29.5, z: 24.0, face_x: -0.7, face_z: 0.7 }
+    sim.players[2] = lh.core.Player { active: true, alive: true, class_id: 2, x: 28.0, z: 25.5, face_x: 0.0, face_z: -1.0 }
+    sim.players[3] = lh.core.Player { active: true, alive: true, class_id: 3, x: 28.0, z: 22.5, face_x: 0.6, face_z: 0.8 }
+    for i in 0..14u64 {
+        let px = 12.0 + (i % 7u64).to_f32() * 5.0
+        let pz = 12.0 + (i / 7u64).to_f32() * 12.0
+        sim.pad_used[i] = 1
+        sim.structures.push(lh.core.Structure {
+            id: (i + 1u64).to_u32(), kind: (i % 6u64).to_u8(), pad: i.to_u8(), x: px, z: pz,
+            hp: 140, max_hp: 140, radius: 0.8, aim_x: 1.0, aim_z: 0.0,
+        })
+    }
+    for i in 0..350u64 {
+        let h = hash64(i * 7919u64 + 3u64)
+        let x = 2.5 + hash01(h ^ 1u64) * 51.0
+        let z = 2.5 + hash01(h ^ 2u64) * 35.0
+        let kind: u8 = if i < 300u64 { 0 } else if i < 320u64 { 1 } else if i < 335u64 { 2 } else if i < 349u64 { 3 } else { 4 }
+        let max_hp: i32 = if kind == 4 { 1800 } else if kind == 3 { 320 } else { 30 }
+        sim.zombies.push(lh.core.Zombie {
+            id: (i + 1u64).to_u32(), kind, x, z, hp: max_hp, max_hp,
+            radius: lh.core.zombie_def(kind).radius,
+            boss: kind == 4, boss_kind: if kind == 4 { lh.core.BOSS_BUTCHER } else { lh.core.BOSS_NONE },
+            elite: kind == 0 && (i % 37u64) == 0u64,
+            walk_phase: hash01(h ^ 3u64) * 6.28,
+        })
+    }
+    sim.boss_alive = true
+    sim
+}
+
+/// Peak synthetic frame (350 zombies, 14 structures, 4 players), reused Frame buffer.
+pub fn bench_peak_frame(mut b: std.perf.Bencher) -> u64 {
+    let terrain = build_terrain(lh.core.map_def(0))
+    let sim = bench_peak_sim()
+    let cam = Camera { cx: 28.0, cz: 20.0, zoom: default_zoom(1280.0, 720.0), vw: 1280.0, vh: 720.0, shake_x: 0.0, shake_z: 0.0 }
+    let fx = FxState {}
+    let f = Frame {}
+    let acc: u64 = 0u64
+    while b.step() {
+        build_frame(mut f, sim, cam, fx, terrain, 0u8)
+        acc = acc.wrapping_add(f.tris.len())
+    }
+    acc
+}
+
+/// Static terrain build for one map (cold path, one-off per map).
+pub fn bench_build_terrain(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0u64
+    while b.step() {
+        let t = build_terrain(lh.core.map_def(0))
+        acc = acc.wrapping_add(terrain_tri_count(t))
+    }
+    acc
+}
+
+/// Busy frame: 30 mixed events (10 shots, 10 hits, 10 deaths) applied + stepped + drawn.
+pub fn bench_fx_events(mut b: std.perf.Bencher) -> u64 {
+    let terrain = build_terrain(lh.core.map_def(0))
+    let sim = bench_peak_sim()
+    let cam = Camera { cx: 28.0, cz: 20.0, zoom: default_zoom(1280.0, 720.0), vw: 1280.0, vh: 720.0, shake_x: 0.0, shake_z: 0.0 }
+    let events: Vec<lh.core.Event> = []
+    for i in 0..10u64 {
+        events.push(lh.core.Event.Shot { player: (i % 4u64).to_u8(), weapon: lh.core.W_PISTOL, x: 28.0, z: 24.0, dir_x: 1.0, dir_z: 0.0, range: 20.0, hit: false })
+        events.push(lh.core.Event.Hit { x: 20.0, z: 20.0, amount: 12, crit: false, kind: lh.core.HIT_ZOMBIE })
+        events.push(lh.core.Event.ZombieDied { id: i.to_u32() + 1u32, kind: 0, x: 18.0, z: 18.0, xp: 2 })
+    }
+    let fx = FxState {}
+    let f = Frame {}
+    let acc: u64 = 0u64
+    while b.step() {
+        fx_apply_events(mut fx, events)
+        fx_step(mut fx, 0.016, sim)
+        build_frame(mut f, sim, cam, fx, terrain, 0u8)
+        acc = acc.wrapping_add(f.tris.len())
+    }
+    acc
+}
