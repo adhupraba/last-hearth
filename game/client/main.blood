@@ -1,6 +1,10 @@
 namespace lh.client
 
 pub fn main() -> u8 {
-    dbg("lh.client: placeholder")
-    0
+    provide { std.sys.Host } {
+        provide { ui.WindowHost } {
+            let app = load_profile_native(move App {})
+            ui.run("LAST HEARTH", 1280.0, 720.0, move app, draw, |mut s, move msg, move cmds| on(mut s, move msg, move cmds))
+        }
+    }
 }

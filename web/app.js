@@ -1,12 +1,12 @@
-// LAST HEARTH — browser host boot + exports-only bridge (S2 spike).
-// Boots the patched stock ui.web host against probe.wasm, then runs the
+// LAST HEARTH — browser host boot + exports-only bridge.
+// Boots the patched stock ui.web host against last-hearth.wasm, then runs the
 // polling bridge described in 03_engineering/output/netcode.md §5.
 import { start } from './vendor/blood-ui/host.js'
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8')
 const params = new URLSearchParams(location.search)
-const WASM_URL = params.get('wasm') || 'probe.wasm'
+const WASM_URL = params.get('wasm') || 'last-hearth.wasm'
 const SCRATCH_BYTES = 64 * 1024
 
 const state = {
@@ -352,8 +352,10 @@ async function boot() {
   state.booted = true
   window.__lh.booted = true
 
-  // Blood has no mutable globals, so the probe's tick loop is armed by its first
-  // message: send the `.Boot` key binding (`~`) through the host's real key path.
+  // Drain once so boot-time outbox frames (store_get for save + settings) are answered
+  // synchronously into the inbox, then kick the client's `.Boot` binding (`~`) so its
+  // first tick processes the replies before the player clicks anything.
+  drainOutbox()
   surface.focus?.({ preventScroll: true })
   surface.dispatchEvent(new KeyboardEvent('keydown', { key: '~', bubbles: true, cancelable: true }))
 
@@ -382,6 +384,24 @@ window.__lh = {
   get audioLog() { return state.audioLog },
   get errors() { return state.errors },
   get frames() { return state.frames },
+  gameState() {
+    const e = state.exports
+    if (!e || !state.handle || typeof e.lh_test_state !== 'function') return null
+    const cap = 65536
+    const ptr = e.blood_alloc(cap, 16) >>> 0
+    if (!ptr) return null
+    try {
+      const n = e.lh_test_state(state.handle, ptr, cap) >>> 0
+      if (!n || n > cap) return null
+      const bytes = new Uint8Array(e.memory.buffer, ptr, n)
+      return JSON.parse(decoder.decode(bytes.slice()))
+    } catch (err) {
+      logCap(state.errors, `gameState: ${err}`)
+      return null
+    } finally {
+      e.blood_free(ptr, cap)
+    }
+  },
   teardown() { state.teardown?.() },
 }
 

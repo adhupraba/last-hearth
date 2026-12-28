@@ -925,6 +925,7 @@ export async function start(opts = {}) {
   }
 
   function paint(frame) {
+    if (typeof window !== 'undefined') window.__lhFrame = { quads: frame.count, tris: frame.triCount, runs: frame.runs.length, labels: frame.runs.slice(0, 10).map(r => ({ t: r.text, x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.w), h: Math.round(r.h), b: r.bounds && Array.from(r.bounds).map(Math.round) })) }
     lastInterleaved = !!draw(frame, width, height, scale, { baseInk: ink, overlayInk, showShapes, showLabels })
   }
 

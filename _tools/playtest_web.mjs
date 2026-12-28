@@ -1,0 +1,462 @@
+#!/usr/bin/env node
+// LAST HEARTH — automated browser playtest (headless Chrome via puppeteer-core + system Chrome).
+//
+//   node _tools/playtest_web.mjs --smoke
+//   node _tools/playtest_web.mjs --flow title|night1|card|save|codex|fail|coop2 [--shots DIR] [--report FILE]
+//
+// Serves web/ + game/assets on an ephemeral local port, drives the real UI with mouse/keyboard
+// events, captures screenshots + console/page errors, and asserts on DOM + test-hook state
+// (`window.__lh.gameState()`, which only *queries* client state; it never mutates results).
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import { readFile, writeFile, stat, mkdir } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+import path from 'node:path'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const root = path.resolve(here, '..')
+const webDir = path.join(root, 'web')
+const assetsDir = path.join(root, 'game', 'assets')
+
+const argv = process.argv.slice(2)
+function arg(name, dflt = null) {
+  const i = argv.indexOf(name)
+  return i >= 0 && i + 1 < argv.length ? argv[i + 1] : dflt
+}
+const FLOW = argv.includes('--smoke') ? 'smoke' : (arg('--flow') || 'smoke')
+const SHOTS = arg('--shots', path.join(root, '05_playtest', 'output', 'screenshots', FLOW))
+const REPORT = arg('--report', null)
+const HEADFUL = argv.includes('--headed')
+
+const require = createRequire(import.meta.url)
+let puppeteer
+try {
+  puppeteer = require('puppeteer-core')
+} catch {
+  puppeteer = require('/tmp/opencode/node_modules/puppeteer-core')
+}
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm',
+  '.json': 'application/json', '.wav': 'audio/wav', '.png': 'image/png', '.css': 'text/css; charset=utf-8',
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, 'http://127.0.0.1')
+    let rel = decodeURIComponent(url.pathname)
+    if (rel === '/') rel = '/index.html'
+    let file = path.normalize(path.join(webDir, rel))
+    if (!file.startsWith(webDir)) { res.writeHead(403); res.end(); return }
+    if (rel.startsWith('/assets/')) {
+      try { await stat(file) } catch { file = path.join(assetsDir, rel.slice('/assets'.length)) }
+    }
+    const data = await readFile(file)
+    res.writeHead(200, {
+      'content-type': MIME[path.extname(file)] || 'application/octet-stream',
+      'cache-control': 'no-store',
+    })
+    res.end(data)
+  } catch (err) {
+    res.writeHead(404, { 'content-type': 'text/plain' })
+    res.end(`not found: ${req.url}`)
+  }
+})
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+const port = server.address().port
+const base = `http://127.0.0.1:${port}`
+const url = `${base}/index.html`
+
+await mkdir(SHOTS, { recursive: true })
+const consoleErrors = []
+const pageErrors = []
+const failedRequests = []
+const consoleLog = []
+const steps = []
+const report = { flow: FLOW, started: new Date().toISOString(), url, shots: [], steps, checks: [] }
+const check = (ok, msg) => { report.checks.push({ ok: !!ok, msg }); assert.ok(ok, msg) }
+
+const browser = await puppeteer.launch({
+  executablePath: process.env.CHROME_PATH || '/usr/bin/google-chrome',
+  headless: HEADFUL ? false : true,
+  args: ['--no-sandbox', '--disable-dev-shm-usage', '--window-size=1280,720', '--autoplay-policy=no-user-gesture-required', '--mute-audio'],
+  defaultViewport: { width: 1280, height: 720, deviceScaleFactor: 1 },
+})
+
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+let page
+
+async function shot(name) {
+  const file = path.join(SHOTS, `${name}.png`)
+  await page.screenshot({ path: file })
+  report.shots.push(file)
+  console.log('SHOT', file)
+}
+
+async function boot() {
+  page = await browser.newPage()
+  page.on('console', msg => {
+    const entry = { type: msg.type(), text: msg.text() }
+    consoleLog.push(entry)
+    if (entry.type === 'error') consoleErrors.push(entry.text)
+  })
+  page.on('pageerror', err => pageErrors.push(String(err?.stack || err)))
+  page.on('requestfailed', req => failedRequests.push(`${req.url()} ${req.failure()?.errorText || ''}`))
+  await page.goto(url, { waitUntil: 'load' })
+  await page.waitForFunction(() => window.__lh && window.__lh.booted === true, { timeout: 20000 })
+  // Wait for the first real frame + the boot store replies to be applied.
+  await sleep(900)
+}
+
+async function controls() {
+  return page.evaluate(() => Array.from(document.querySelectorAll('#access button, #access-overlay button'))
+    .map(b => ({ label: (b.getAttribute('aria-label') || b.textContent || '').trim(), rect: (() => { const r = b.getBoundingClientRect(); return [r.x, r.y, r.width, r.height] })() }))
+    .filter(c => c.rect[2] > 0 && c.rect[3] > 0))
+}
+
+async function clickMatch(text, opts = {}) {
+  const { exact = false, nth = 0, must = true } = opts
+  const list = (await controls()).filter(c => exact ? c.label === text : c.label.toLowerCase().includes(text.toLowerCase()))
+  if (list.length === 0) {
+    if (!must) return false
+    const all = (await controls()).map(c => c.label).slice(0, 60)
+    throw Error(`control not found: "${text}" (have: ${JSON.stringify(all)})`)
+  }
+  const c = list[Math.min(nth, list.length - 1)]
+  const [x, y, w, h] = c.rect
+  await page.mouse.click(x + w / 2, y + h / 2)
+  await sleep(opts.wait ?? 180)
+  return true
+}
+
+async function press(key) {
+  await page.keyboard.press(key)
+  await sleep(60)
+}
+
+async function state() {
+  return page.evaluate(() => (window.__lh && window.__lh.gameState) ? window.__lh.gameState() : null)
+}
+
+async function waitState(pred, timeoutMs = 8000, label = 'state') {
+  const t0 = Date.now()
+  let last = null
+  while (Date.now() - t0 < timeoutMs) {
+    last = await state()
+    if (last && pred(last)) return last
+    await sleep(100)
+  }
+  throw Error(`timeout waiting for ${label}; last=${JSON.stringify(last)?.slice(0, 900)}`)
+}
+
+async function canvasStats() {
+  return page.evaluate(() => {
+    const canvases = Array.from(document.querySelectorAll('#surface canvas'))
+    const out = []
+    for (const c of canvases.slice(0, 2)) {
+      const ctx = c.getContext('2d')
+      let nonBg = 0, bright = 0
+      if (ctx && c.width > 0 && c.height > 0) {
+        const img = ctx.getImageData(0, 0, c.width, c.height).data
+        for (let i = 0; i < img.length; i += 4) {
+          const r = img[i], g = img[i + 1], b = img[i + 2], a = img[i + 3]
+          if (a > 10 && (Math.abs(r - 11) > 8 || Math.abs(g - 14) > 8 || Math.abs(b - 19) > 8)) nonBg++
+          if (a > 10 && Math.max(r, g, b) - Math.min(r, g, b) > 60) bright++
+        }
+      }
+      out.push({ w: c.width, h: c.height, nonBg, bright })
+    }
+    return out
+  })
+}
+
+async function saveJson() {
+  return page.evaluate(() => {
+    const raw = localStorage.getItem('last-hearth/save/v1')
+    try { return raw ? JSON.parse(raw) : null } catch { return { parse_error: true, raw: raw.slice(0, 200) } }
+  })
+}
+
+function finish(extra = {}) {
+  const rc = { ...report, ...extra, consoleErrors, pageErrors, failedRequests, consoleWarnings: consoleLog.filter(c => c.type === 'warning').map(c => c.text) }
+  const ok = consoleErrors.length === 0 && pageErrors.length === 0
+  rc.ok = ok
+  if (REPORT) require('node:fs').writeFileSync(REPORT, JSON.stringify(rc, null, 2))
+  console.log(JSON.stringify({ flow: FLOW, ok, checks: rc.checks.length, shots: rc.shots.length, consoleErrors, pageErrors }, null, 2))
+  return ok
+}
+
+// ---------------------------------------------------------------- flows
+
+async function flowSmoke() {
+  await boot()
+  const s = await canvasStats()
+  console.log('CANVAS', JSON.stringify(s))
+  const nonBg = s.reduce((n, c) => n + c.nonBg, 0)
+  check(nonBg > 4000, `title screen painted (nonBg=${nonBg})`)
+  await shot('01-title')
+  // Opening the settings from the title proves ui buttons are wired.
+  await clickMatch('How to Play')
+  await sleep(250)
+  await shot('02-howto')
+  await clickMatch('Back')
+  await sleep(200)
+  await clickMatch('Settings')
+  await sleep(250)
+  await shot('03-settings')
+  await clickMatch('Back')
+  await sleep(200)
+  check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors (${JSON.stringify(consoleErrors.concat(pageErrors)).slice(0, 300)})`)
+}
+
+async function flowTitle() {
+  await boot()
+  await shot('01-title')
+  await clickMatch('Story')
+  await sleep(250)
+  await shot('02-create')
+  await clickMatch('Warden')
+  await sleep(120)
+  await clickMatch('Begin the Watch')
+  await sleep(350)
+  await shot('03-campaign')
+  const saved = await saveJson()
+  check(saved && saved.campaign_night === 1 && saved.members && saved.members.length === 1, `new save written with Warden (${JSON.stringify(saved && { night: saved.campaign_night, scrap: saved.scrap_bank })})`)
+  await clickMatch('Enter Night')
+  await sleep(300)
+  await shot('04-briefing')
+  await clickMatch('Start Night')
+  await sleep(1200)
+  await shot('05-game-day')
+  const st = await state()
+  check(st && st.screen === 'game' && st.has_sim === true, `entered the game (${JSON.stringify(st && { screen: st.screen, phase: st.phase })})`)
+  check(st && st.phase === 'day' && st.hearth_hp === 1000, 'day phase started with a full Hearth')
+  check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors`)
+}
+
+
+async function walkTo(kind, id, tol, timeoutMs = 12000) {
+  const t0 = Date.now()
+  let down = false
+  try {
+    while (Date.now() - t0 < timeoutMs) {
+      const st = await state()
+      if (!st || st.screen !== 'game') break
+      const p = st.player
+      const list = kind === 'crate' ? st.crates : st.pads
+      const tgt = kind === 'crate' ? list.find(t => t.id === id) : list.find(t => t.i === id)
+      if (!tgt) break
+      const dist = Math.hypot(tgt.x - p.x, tgt.y - p.y)
+      if (dist <= tol) break
+      // steer toward the target using the on-screen direction from player to target,
+      // keeping the click point inside the world viewport (away from HUD panels)
+      let vx = tgt.sx - p.sx, vy = tgt.sy - p.sy
+      const len = Math.hypot(vx, vy) || 1
+      const stepLen = Math.max(50, Math.min(len, 200))
+      let cx = p.sx + vx / len * stepLen
+      let cy = p.sy + vy / len * stepLen
+      cx = Math.max(45, Math.min(1235, cx))
+      cy = Math.max(95, Math.min(520, cy))
+      await page.mouse.move(cx, cy)
+      if (!down) { await page.mouse.down(); down = true }
+      await sleep(85)
+    }
+  } finally { if (down) await page.mouse.up() }
+  await sleep(80)
+}
+
+async function flowNight1() {
+  await boot()
+  await clickMatch('Story'); await sleep(250)
+  await clickMatch('Warden'); await sleep(150)
+  await clickMatch('Begin the Watch'); await sleep(350)
+  // cycle class Vanguard -> Ranger for the rifle
+  await clickMatch('Class: Vanguard'); await sleep(250)
+  let st = await state()
+  check(st && st.class_id === 1, `class switched to Ranger (class_id=${st && st.class_id})`)
+  await clickMatch('Enter Night'); await sleep(300)
+  await clickMatch('Start Night'); await sleep(900)
+  st = await waitState(s => s.screen === 'game' && s.has_sim && s.phase === 'day', 5000, 'day begin')
+  check(st.hearth_hp === 1000 && st.player.hp > 0, 'night 1 day begins with full Hearth and Warden')
+  await shot('05-day-start')
+
+  // scavenge up to 3 crates
+  for (let n = 0; n < 3; n++) {
+    st = await state()
+    if (st.day_left < 500) break
+    const open = st.crates.filter(c => !c.opened)
+    const p = st.player
+    open.sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))
+    const c = open[0]
+    if (!c) break
+    const d0 = Math.hypot(c.x - p.x, c.y - p.y)
+    console.log('CRATE', n, 'id', c.id, 'dist', d0.toFixed(1))
+    if (d0 > 30) break
+    await walkTo('crate', c.id, 1.5, 9000)
+    st = await state()
+    const dist = Math.hypot(c.x - st.player.x, c.y - st.player.y)
+    console.log('  reached crate dist', dist.toFixed(2))
+    if (dist <= 2.4) { await press('e'); await sleep(450) } else { await sleep(100); await press('e'); await sleep(300) }
+  }
+  st = await state()
+  console.log('CRATES', JSON.stringify({ scrap: st.scrap, opened: st.crates.filter(c => c.opened).length }))
+  check(st.crates.filter(c => c.opened).length >= 1, `at least one crate opened (${st.crates.filter(c => c.opened).length})`)
+
+  // build: autogun (2) on pad 9, generator (5) on pad 10, autoguns on pads 3 and 4
+  for (const [padIx, choice] of [[9, '2'], [10, '5'], [3, '2'], [4, '2']]) {
+    st = await state()
+    const pad = st.pads.find(q => q.i === padIx)
+    if (!pad || pad.occupied) continue
+    if (st.scrap < (choice === '5' ? 30 : 40)) continue
+    await walkTo('pad', padIx, 1.9, 9000)
+    await press('e'); await sleep(260)
+    st = await state()
+    if (!st.build_open) { console.log('build panel did not open at pad', padIx, 'player', st.player.x, st.player.y); continue }
+    if (padIx === 9) await shot('06-build-panel')
+    await press(choice)
+    await sleep(320)
+    st = await state()
+    console.log('BUILD pad', padIx, 'choice', choice, 'structure', st.structures, 'scrap', st.scrap, 'power', st.power_used + '/' + st.power_cap)
+  }
+  await shot('07-day-built')
+
+  // ready up -> night
+  await press('r'); await sleep(400)
+  st = await waitState(s => s.phase === 'night', 6000, 'night start')
+  await shot('08-night-start')
+
+  // fight bot: kite when the dead get close, snipe the nearest when safe, use Deadeye + medkits
+  const t0 = Date.now()
+  let lastLog = 0
+  let lastAbility = 0
+  while (Date.now() - t0 < 200000) {
+    st = await state()
+    if (!st || st.screen !== 'game') break
+    const p = st.player
+    if (p.downed || !p.alive) { await sleep(150); continue }
+    if (p.hp < p.max_hp * 0.5 && p.medkits > 0) {
+      await page.mouse.up().catch(() => {})
+      await press('h'); await sleep(1700)
+      continue
+    }
+    if (Date.now() - lastAbility > 9000) {
+      // fire toward the nearest zombie while the ability is up (Deadeye lasts 3 s)
+      lastAbility = Date.now()
+      await press('q')
+    }
+    // nearest zombie to the player
+    let near = null, nearD = 1e9
+    for (const z of st.zombies) {
+      const d = Math.hypot(z.x - p.x, z.y - p.y)
+      if (d < nearD) { nearD = d; near = z }
+    }
+    if (near && nearD < 6.5) {
+      // kite: walk on screen away from the nearest zombie
+      let ax = p.sx - near.sx, ay = p.sy - near.sy
+      const l = Math.hypot(ax, ay) || 1
+      let cx = Math.max(50, Math.min(1230, p.sx + ax / l * 230))
+      let cy = Math.max(95, Math.min(525, p.sy + ay / l * 190))
+      await page.mouse.move(cx, cy)
+      await page.mouse.down(); await sleep(320); await page.mouse.up()
+    } else if (near) {
+      const x = Math.max(30, Math.min(1250, near.sx))
+      const y = Math.max(82, Math.min(534, near.sy))
+      await page.mouse.move(x, y)
+      await page.mouse.down(); await sleep(130); await page.mouse.up()
+    } else {
+      await sleep(120)
+    }
+    if (Date.now() - lastLog > 8000) {
+      lastLog = Date.now()
+      st = await state()
+      if (st && st.screen === 'game') {
+        console.log('FIGHT', JSON.stringify({ t: Math.round((Date.now() - t0) / 1000), phase: st.phase, wave: st.wave + 1, z: st.zombies.length, hp: st.player.hp, hearth: st.hearth_hp, scrap: st.scrap, structs: st.structures }))
+      }
+    }
+  }
+  st = await waitState(s => s.screen === 'dawn' || s.screen === 'defeat', 15000, 'dawn or defeat')
+  await shot(st.screen === 'dawn' ? '09-dawn' : '09-defeat')
+  console.log('END', JSON.stringify({ screen: st.screen, phase: st.phase, kills: st.dawn_kills, hearth_hp: st.hearth_hp, level: st.level, pending: st.pending_picks, offers: st.offers, scrap_bank: st.scrap_bank }))
+  check(st.screen === 'dawn', `night 1 reached Dawn (got ${st.screen}, hearth=${st.hearth_hp}, kills=${st.dawn_kills})`)
+  const saved = await saveJson()
+  check(saved && saved.campaign_night === 2, `campaign advanced to night 2 (${saved && saved.campaign_night})`)
+
+  // pick upgrade cards with keys 1..3 until no picks remain
+  let picks = 0
+  while (picks < 6) {
+    st = await state()
+    if (!st || st.screen !== 'dawn') break
+    if (!st.has_pending && st.offers.every(o => o === 255)) break
+    await press('1'); await sleep(260)
+    picks++
+  }
+  st = await state()
+  check(st.screen === 'dawn' && !st.has_pending, `level-up picks resolved (picks=${picks}, pending=${st.pending_picks})`)
+  await shot('10-dawn-picked')
+  await clickMatch('Next Night'); await sleep(350)
+  st = await state()
+  check(st.screen === 'briefing' && st.night_pick === 2, `advanced to briefing for night 2 (screen=${st.screen}, night=${st.night_pick})`)
+  await shot('11-briefing-night2')
+  check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors (${JSON.stringify(consoleErrors.concat(pageErrors)).slice(0, 300)})`)
+}
+
+async function flowSave() {
+  await boot()
+  await clickMatch('Story'); await sleep(250)
+  await clickMatch('Begin the Watch'); await sleep(350)
+  let st = await state()
+  check(st.screen === 'campaign' && st.has_save, 'new save created and campaign shown')
+  // reload the page: the save must come back from localStorage and skip the create screen
+  await page.reload({ waitUntil: 'load' })
+  await page.waitForFunction(() => window.__lh && window.__lh.booted === true, { timeout: 20000 })
+  await sleep(900)
+  st = await state()
+  check(st && st.has_save === true && st.campaign_night === 1, `save reloaded from localStorage (has_save=${st && st.has_save})`)
+  await clickMatch('Story'); await sleep(300)
+  st = await state()
+  check(st.screen === 'campaign', `Story on an existing save opens Campaign (screen=${st.screen})`)
+  await shot('01-campaign-reloaded')
+  // settings persist too: open settings, raise SFX, reload, check value came back
+  await clickMatch('Title'); await sleep(200)
+  await clickMatch('Settings'); await sleep(250)
+  await clickMatch('+', { nth: 0 }); await sleep(200)
+  const ls = await page.evaluate(() => localStorage.getItem('last-hearth/settings/v1'))
+  check(ls && ls.includes('"sfx":90'), `settings written to localStorage (${ls})`)
+  await page.reload({ waitUntil: 'load' })
+  await page.waitForFunction(() => window.__lh && window.__lh.booted === true, { timeout: 20000 })
+  await sleep(900)
+  await clickMatch('Settings'); await sleep(250)
+  await shot('02-settings-reloaded')
+  const ls2 = await page.evaluate(() => localStorage.getItem('last-hearth/settings/v1'))
+  check(ls2 && ls2.includes('"sfx":90'), `settings persisted across reload (${ls2})`)
+  check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors`)
+}
+
+const flows = { smoke: flowSmoke, title: flowTitle, night1: flowNight1, save: flowSave }
+
+let ok = false
+let failure = null
+try {
+  const fn = flows[FLOW]
+  if (!fn) throw Error(`unknown flow: ${FLOW} (have ${Object.keys(flows).join(', ')})`)
+  await fn()
+  ok = finish({ failure: null })
+} catch (err) {
+  failure = String(err?.stack || err)
+  console.error('FLOW FAILED:', failure)
+  try {
+    const dbg = await page.evaluate(() => ({
+      outbox: (window.__lh?.outboxLog || []).slice(-8), store: (window.__lh?.storeLog || []).slice(-6),
+      errors: window.__lh?.errors, state: window.__lh?.gameState?.(), ls: Object.keys(localStorage),
+    }))
+    console.error('DEBUG', JSON.stringify(dbg).slice(0, 2500))
+  } catch {}
+  try { await shot('zz-failure') } catch {}
+  ok = finish({ failure }) && false
+} finally {
+  await browser.close()
+  server.close()
+}
+process.exit(ok ? 0 : 1)

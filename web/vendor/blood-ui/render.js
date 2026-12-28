@@ -1340,17 +1340,22 @@ function paintRun(ink, r, scale) {
   ink.save()
   try {
     reset2dPaintState(ink)
-    const clipState = clip(ink, bounds, radii)
+    // LAST HEARTH patch: Canvas 2D system fonts run wider than the wasm layout's estimated text
+    // metrics, so expand every run's horizontal clip slack or labels get truncated mid-word.
+    const slack = Math.max(16, w * 0.6)
+    const hasBounds = bounds && !(bounds[0] === 0 && bounds[1] === 0 && bounds[2] === 0 && bounds[3] === 0)
+    const cb = hasBounds ? [bounds[0] - slack, bounds[1], bounds[2] + slack * 3, bounds[3]] : null
+    const clipState = cb ? clip(ink, cb, radii) : 'none'
     if (clipState === 'empty') return
     // Intersect with the shifted screen-space run box (before scaleY) instead of passing `w`
     // as fillText's maxWidth, which horizontally squeezes overflowing text.
     if (
-      clipState === 'none' ||
-      bounds[0] < x || bounds[1] < y ||
-      endExceeds(bounds[0], bounds[2], x, w) || endExceeds(bounds[1], bounds[3], y, h)
+      clipState === 'none' || !cb ||
+      cb[0] > x || cb[1] > y ||
+      endExceeds(cb[0], cb[2], x, w + slack) || endExceeds(cb[1], cb[3], y, h)
     ) {
       ink.beginPath()
-      ink.rect(x, y, w, h)
+      ink.rect(x - slack, y, w + slack * 3, h)
       ink.clip()
     }
     ink.font = (FACES[face] ?? FACES[0]).replace('{s}', String(size))

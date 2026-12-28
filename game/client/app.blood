@@ -1,0 +1,503 @@
+namespace lh.client
+
+// Application state machine: screens, message handling, profile flow for solo play.
+// The game-session fields live in game_state.blood (added with the render/sim merge).
+
+pub const SCREEN_TITLE: u8 = 0
+pub const SCREEN_CREATE: u8 = 1
+pub const SCREEN_CAMPAIGN: u8 = 2
+pub const SCREEN_BRIEFING: u8 = 3
+pub const SCREEN_GAME: u8 = 4
+pub const SCREEN_DAWN: u8 = 5
+pub const SCREEN_DEFEAT: u8 = 6
+pub const SCREEN_HOWTO: u8 = 7
+pub const SCREEN_SETTINGS: u8 = 8
+pub const SCREEN_LOBBY: u8 = 9
+
+pub const HK_ABILITY: u8 = 1
+pub const HK_INTERACT: u8 = 2
+pub const HK_DODGE: u8 = 3
+pub const HK_MEDKIT: u8 = 4
+pub const HK_SWAP: u8 = 5
+pub const HK_READY: u8 = 6
+pub const HK_PAUSE: u8 = 7
+
+@derive(Copy, Eq)
+pub enum Msg {
+    // navigation
+    GoTitle
+    GoCreate
+    GoCreateOrCampaign
+    GoCampaign
+    LongNight
+    Quit
+    GoHowTo
+    GoSettings
+    GoLobby
+    Back
+    CreateSave
+    PickDifficulty(u8)
+    EnterBriefing(u8)
+    StartNight
+    RetryNight
+    NextNight
+    ReturnToCampaign
+    // loadout
+    CycleClass
+    CycleGun(i32)
+    CycleMelee(i32)
+    // settings
+    SfxDelta(i32)
+    MusicDelta(i32)
+    ToggleShake
+    ToggleFps
+    ToggleFullscreen
+    ToggleResetConfirm
+    ResetSave
+    // camp / cards
+    ToggleCards
+    PickCard(u8)
+    // game
+    Boot
+    Tick(u64)
+    PointerMove(f32, f32, f32, f32)
+    PointerDown(f32, f32, f32, f32)
+    PointerUp
+    PointerCancel
+    Hotkey(u8)
+    BuildPick(u8)
+    CloseBuild
+    TogglePause
+    Resume
+    AbandonNight
+    // info tabs
+    InfoTab(u8)
+}
+
+pub struct App {
+    pub screen: u8 = SCREEN_TITLE
+    pub prev_screen: u8 = SCREEN_TITLE,
+    pub has_save: bool = false,
+    pub save: lh.core.RunSave = lh.core.RunSave {},
+    pub settings: Settings = Settings {},
+    pub difficulty_pick: u8 = lh.core.DIFF_WARDEN,
+    pub night_pick: u8 = 1,
+    pub replay: bool = false,
+    pub show_cards: bool = false,
+    pub reset_confirm: bool = false,
+    pub info_tab: u8 = 0,
+    // dawn / defeat results (solo)
+    pub offers: [u8; 3] = [255, 255, 255],
+    pub offer_member: u64 = 0,
+    pub dawn_xp: u32 = 0,
+    pub dawn_scrap: u32 = 0,
+    pub dawn_kills: u32 = 0,
+    pub dawn_time_s: u32 = 0,
+    pub dawn_night: u8 = 1,
+    pub dawn_unlock: u8 = 255,
+    pub dawn_cleared_campaign: bool = false,
+    pub defeat_reason: u8 = 0,
+    pub defeat_kills: u32 = 0,
+    pub defeat_wave: u8 = 0,
+    pub defeat_night: u8 = 1,
+    pub toast: str = "",
+    pub toast_frames: u32 = 0,
+    pub frames: u64 = 0,
+    // transient status line for unavailable features (e.g. co-op before M4)
+    pub status_line: str = "",
+    // ---- live game session (solo) ----
+    pub has_sim: bool = false,
+    pub sim: lh.core.Sim = lh.core.Sim {},
+    pub cam: lh.render.Camera = lh.render.Camera {},
+    pub fx: lh.render.FxState = lh.render.FxState {},
+    pub terrain: lh.render.TerrainCache = lh.render.TerrainCache {},
+    pub terrain_map: u8 = 255,
+    pub cursor_sx: f32 = 640.0,
+    pub cursor_sy: f32 = 360.0,
+    pub cursor_wx: f32 = 28.0,
+    pub cursor_wz: f32 = 24.0,
+    pub view_w: f32 = 1280.0,
+    pub view_h: f32 = 720.0,
+    pub pointer_down: bool = false,
+    pub fire_hold: bool = false,
+    pub walk_hold: bool = false,
+    pub interact_latch: bool = false,
+    pub build_open: bool = false,
+    pub build_pad: u8 = 255,
+    pub paused: bool = false,
+    pub e_ability: bool = false,
+    pub e_interact: bool = false,
+    pub e_dodge: bool = false,
+    pub e_medkit: bool = false,
+    pub e_swap: bool = false,
+    pub e_ready: bool = false,
+    pub e_build_choice: u8 = 0,
+    pub e_build_pad: u8 = 255,
+    pub last_now_ns: u64 = 0,
+    pub acc_ns: u64 = 0,
+    pub night_xp: u32 = 0,
+    pub night_start_scrap: u32 = 0,
+    pub pre_night_save: str = "",
+    pub fps_value: f32 = 0.0,
+    // web host bridge + tick ownership
+    pub web_mode: bool = false,
+    pub outbox: BridgeQueue = BridgeQueue {},
+    pub inbox: BridgeQueue = BridgeQueue {},
+    pub now_hint: u64 = 0,
+    pub tick_running: bool = false,
+}
+
+fn decode_save_or(text: str) -> (lh.core.RunSave, bool) {
+    let value: lh.core.RunSave = try { lh.core.save_decode(text)? } catch { _ => return (lh.core.RunSave {}, false) }
+    (value, true)
+}
+
+pub fn load_profile_native(move app: App) -> App needs { std.sys.Fs, std.sys.Env } {
+    app.settings = load_settings_native(app.settings)
+    let text = load_save_text_native() ?? ""
+    if text.len() > 0u64 {
+        let (sv, ok) = decode_save_or(text)
+        if ok {
+            app.save = sv
+            app.has_save = true
+            app.difficulty_pick = app.save.difficulty
+            app.night_pick = if app.save.campaign_night > 12u8 { 12u8 } else { app.save.campaign_night }
+        }
+    }
+    app
+}
+
+pub fn persist_save_native(mut app: App) -> () needs { std.sys.Fs, std.sys.Env } {
+    if app.web_mode {
+        push_store_put(mut app, SAVE_KEY, lh.core.save_encode(app.save))
+    } else {
+        store_save_text_native(lh.core.save_encode(app.save))
+    }
+}
+
+pub fn persist_settings_native(mut app: App) -> () needs { std.sys.Fs, std.sys.Env } {
+    if app.web_mode {
+        push_store_put(mut app, SETTINGS_KEY, encode_settings(app.settings))
+    } else {
+        store_settings_native(app.settings)
+    }
+}
+
+pub fn toast(mut app: App, text: str) {
+    app.toast = text.clone()
+    app.toast_frames = 120u32
+}
+
+pub fn push_screen(mut app: App, screen: u8) {
+    app.prev_screen = app.screen
+    app.screen = screen
+}
+
+/// Recompute the current card offers for `offer_member` (solo: member 0) from the save + night seed.
+pub fn refresh_offers(mut app: App) {
+    app.offers = [255, 255, 255]
+    if !app.has_save { return }
+    let m = app.offer_member
+    if m >= app.save.members.len() { return }
+    if app.save.members[m].pending_picks == 0u8 { return }
+    let seed = app.save.seed ^ (app.save.campaign_night.to_u64() * 0x9E37u64) ^ (app.save.members[m].level.to_u64() * 7919u64)
+    let rng = lh.core.rng_new(seed)
+    let rr = rng
+    let o = lh.core.draw_offers(app.save, m, mut rr)
+    app.offers = [o.a, o.b, o.c]
+}
+
+/// First member (index) that still has pending picks, or 255 if none.
+pub fn next_member_with_picks(sv: lh.core.RunSave) -> u64 {
+    for i in 0..sv.members.len() {
+        if sv.members[i].pending_picks > 0u8 { return i }
+    }
+    255u64
+}
+
+pub fn draw(s: App, mut v: ui.View<Msg>) {
+    let root = st_root(mut v)
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root, align: .Center, justify: .Center }) { mut v =>
+        bind_hotkeys(s, mut v)
+        if s.screen == SCREEN_TITLE { draw_title(s, mut v) }
+        else if s.screen == SCREEN_CREATE { draw_create(s, mut v) }
+        else if s.screen == SCREEN_CAMPAIGN { draw_campaign(s, mut v) }
+        else if s.screen == SCREEN_BRIEFING { draw_briefing(s, mut v) }
+        else if s.screen == SCREEN_GAME { draw_game_screen(s, mut v) }
+        else if s.screen == SCREEN_DAWN { draw_dawn(s, mut v) }
+        else if s.screen == SCREEN_DEFEAT { draw_defeat(s, mut v) }
+        else if s.screen == SCREEN_HOWTO { draw_howto(s, mut v) }
+        else if s.screen == SCREEN_SETTINGS { draw_settings(s, mut v) }
+        else if s.screen == SCREEN_LOBBY { draw_lobby(s, mut v) }
+    }
+}
+
+/// Global window shortcuts. Handlers check the current screen before acting.
+fn bind_hotkeys(s: App, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Char { ch: 126u32 }, ui.Mods {}, Msg.Boot)
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Hotkey(HK_PAUSE))
+    if s.screen == SCREEN_DAWN || s.screen == SCREEN_BRIEFING {
+        v.key(ui.KeyIn.Char { ch: '1' }, ui.Mods {}, Msg.PickCard(0))
+        v.key(ui.KeyIn.Char { ch: '2' }, ui.Mods {}, Msg.PickCard(1))
+        v.key(ui.KeyIn.Char { ch: '3' }, ui.Mods {}, Msg.PickCard(2))
+    }
+    if s.screen == SCREEN_GAME {
+        v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods {}, Msg.Hotkey(HK_ABILITY))
+        v.key(ui.KeyIn.Char { ch: 'e' }, ui.Mods {}, Msg.Hotkey(HK_INTERACT))
+        v.key(ui.KeyIn.Space, ui.Mods {}, Msg.Hotkey(HK_DODGE))
+        v.key(ui.KeyIn.Char { ch: 'h' }, ui.Mods {}, Msg.Hotkey(HK_MEDKIT))
+        v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods {}, Msg.Hotkey(HK_SWAP))
+        v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods {}, Msg.Hotkey(HK_READY))
+        v.key(ui.KeyIn.Char { ch: '1' }, ui.Mods {}, Msg.BuildPick(1))
+        v.key(ui.KeyIn.Char { ch: '2' }, ui.Mods {}, Msg.BuildPick(2))
+        v.key(ui.KeyIn.Char { ch: '3' }, ui.Mods {}, Msg.BuildPick(3))
+        v.key(ui.KeyIn.Char { ch: '4' }, ui.Mods {}, Msg.BuildPick(4))
+        v.key(ui.KeyIn.Char { ch: '5' }, ui.Mods {}, Msg.BuildPick(5))
+        v.key(ui.KeyIn.Char { ch: '6' }, ui.Mods {}, Msg.BuildPick(6))
+    }
+}
+
+pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    s.frames += 1u64
+    if s.toast_frames > 0u32 { s.toast_frames -= 1u32 }
+    match msg {
+        Msg.GoTitle => { s.screen = SCREEN_TITLE; s.status_line = "" }
+        Msg.GoCreate => { s.screen = SCREEN_CREATE }
+        Msg.GoCreateOrCampaign => { s.screen = if s.has_save { SCREEN_CAMPAIGN } else { SCREEN_CREATE } }
+        Msg.LongNight => {
+            if !s.has_save { s.screen = SCREEN_CREATE }
+            else if !s.save.endless_unlocked { toast(mut s, "Clear night 12 to open the Long Night.") }
+            else { s.night_pick = 13u8; s.replay = false; s.offer_member = 0u64; refresh_offers(mut s); s.screen = SCREEN_BRIEFING }
+        }
+        Msg.Quit => { cmds.quit() }
+        Msg.GoCampaign => { s.screen = SCREEN_CAMPAIGN }
+        Msg.GoHowTo => { s.prev_screen = s.screen; s.screen = SCREEN_HOWTO; s.info_tab = 0u8 }
+        Msg.GoSettings => { s.prev_screen = s.screen; s.screen = SCREEN_SETTINGS; s.reset_confirm = false }
+        Msg.GoLobby => {
+            s.status_line = "Co-op needs the crew server (next milestone). Solo is ready now."
+            s.screen = SCREEN_LOBBY
+        }
+        Msg.Back => { s.screen = s.prev_screen }
+        Msg.PickDifficulty(d) => { s.difficulty_pick = d }
+        Msg.CreateSave => {
+            let sv = lh.core.new_save("Warden", s.difficulty_pick, 20261228u64)
+            s.save = sv
+            s.has_save = true
+            s.night_pick = 1u8
+            s.replay = false
+            persist_save_native(mut s)
+            s.screen = SCREEN_CAMPAIGN
+        }
+        Msg.EnterBriefing(n) => {
+            if !s.has_save { s.screen = SCREEN_CREATE; return move cmds }
+            s.night_pick = n
+            s.replay = n < s.save.campaign_night && s.save.campaign_night <= 12u8
+            s.offer_member = 0u64
+            refresh_offers(mut s)
+            s.screen = SCREEN_BRIEFING
+        }
+        Msg.CycleClass => {
+            if !s.has_save || s.save.members.len() == 0u64 { return move cmds }
+            let c = (s.save.members[0].class_id + 1u8) % lh.core.NUM_CLASSES
+            s.save.members[0].class_id = c
+            let (g, me) = lh.core.default_loadout(s.save, c)
+            s.save.members[0].equipped_gun = g
+            s.save.members[0].equipped_melee = me
+            persist_save_native(mut s)
+        }
+        Msg.CycleGun(dir) => {
+            if !s.has_save || s.save.members.len() == 0u64 { return move cmds }
+            let cur = s.save.members[0].equipped_gun.to_u64()
+            let next = cycle_weapon(s.save, cur, dir, false)
+            s.save.members[0].equipped_gun = next.to_u16()
+            persist_save_native(mut s)
+        }
+        Msg.CycleMelee(dir) => {
+            if !s.has_save || s.save.members.len() == 0u64 { return move cmds }
+            let cur = s.save.members[0].equipped_melee.to_u64()
+            let next = cycle_weapon(s.save, cur, dir, true)
+            s.save.members[0].equipped_melee = next.to_u16()
+            persist_save_native(mut s)
+        }
+        Msg.SfxDelta(d) => { s.settings.sfx = clamp_u8_delta(s.settings.sfx, d); persist_settings_native(mut s) }
+        Msg.MusicDelta(d) => { s.settings.music = clamp_u8_delta(s.settings.music, d); persist_settings_native(mut s) }
+        Msg.ToggleShake => { s.settings.shake = !s.settings.shake; persist_settings_native(mut s) }
+        Msg.ToggleFps => { s.settings.fps = !s.settings.fps; persist_settings_native(mut s) }
+        Msg.ToggleFullscreen => { cmds.fullscreen() }
+        Msg.ToggleResetConfirm => { s.reset_confirm = !s.reset_confirm }
+        Msg.ResetSave => {
+            s.reset_confirm = false
+            s.has_save = false
+            s.save = lh.core.RunSave {}
+            store_save_text_native("")
+            s.screen = SCREEN_TITLE
+            toast(mut s, "Save cleared.")
+        }
+        Msg.ToggleCards => { s.show_cards = !s.show_cards }
+        Msg.ReturnToCampaign => { s.screen = SCREEN_CAMPAIGN; s.show_cards = false }
+        Msg.InfoTab(t) => { s.info_tab = t }
+        Msg.PickCard(i) => {
+            if i > 2u8 || s.offers[i.to_u64()] == 255u8 { return move cmds }
+            let card = s.offers[i.to_u64()]
+            if lh.core.apply_card(mut s.save, s.offer_member, card) {
+                s.offers = [255, 255, 255]
+                refresh_offers(mut s)
+                persist_save_native(mut s)
+            }
+        }
+        Msg.NextNight => {
+            if s.dawn_night >= 13u8 {
+                s.night_pick = s.dawn_night + 1u8
+                s.replay = false
+                s.offer_member = 0u64
+                refresh_offers(mut s)
+                s.screen = SCREEN_BRIEFING
+                return move cmds
+            }
+            if s.dawn_night == 12u8 && s.dawn_cleared_campaign {
+                s.screen = SCREEN_CAMPAIGN
+                return move cmds
+            }
+            if s.has_save {
+                s.night_pick = if s.save.campaign_night > 12u8 { 12u8 } else { s.save.campaign_night }
+                s.replay = false
+                s.offer_member = 0u64
+                refresh_offers(mut s)
+                s.screen = SCREEN_BRIEFING
+            }
+        }
+        Msg.RetryNight => {
+            // save was restored on defeat
+            s.offer_member = 0u64
+            refresh_offers(mut s)
+            s.screen = SCREEN_BRIEFING
+        }
+        Msg.StartNight => { start_night(mut s, mut cmds) }
+        Msg.Boot => {
+            if s.web_mode {
+                process_inbox(mut s)
+                if !s.tick_running {
+                    s.tick_running = true
+                    cmds.after(std.time.millis(60), Msg.Tick(0u64))
+                }
+            }
+        }
+        Msg.Tick(now_ns) => {
+            s.tick_running = false
+            if s.web_mode { process_inbox(mut s) }
+            if s.screen == SCREEN_GAME && s.has_sim {
+                game_tick(mut s, now_ns, mut cmds)
+            }
+            if !s.tick_running && s.web_mode {
+                s.tick_running = true
+                cmds.after(std.time.millis(200), Msg.Tick(0u64))
+            }
+        }
+        Msg.PointerMove(x, y, w, h) => { game_pointer_move(mut s, x, y, w, h) }
+        Msg.PointerDown(x, y, w, h) => { game_pointer_down(mut s, x, y, w, h) }
+        Msg.PointerUp => { game_pointer_up(mut s) }
+        Msg.PointerCancel => { game_pointer_cancel(mut s) }
+        Msg.Hotkey(hk) => { game_hotkey(mut s, hk, mut cmds) }
+        Msg.BuildPick(n) => { game_build_pick(mut s, n) }
+        Msg.CloseBuild => { game_close_build(mut s) }
+        Msg.TogglePause => { game_toggle_pause(mut s) }
+        Msg.Resume => { game_resume(mut s) }
+        Msg.AbandonNight => { game_abandon(mut s) }
+    }
+    move cmds
+}
+
+priv fn clamp_u8_delta(v: u8, d: i32) -> u8 {
+    let x = v.to_i32() + d
+    if x < 0 { return 0u8 }
+    if x > 100 { return 100u8 }
+    x.to_u8()
+}
+
+priv fn cycle_weapon(sv: lh.core.RunSave, cur: u64, dir: i32, want_melee: bool) -> u64 {
+    let n = sv.armory.len()
+    if n == 0u64 { return 0u64 }
+    let step = if dir < 0 { -1i64 } else { 1i64 }
+    let m = n.to_i64()
+    let v = cur.to_i64()
+    for _ in 0..n {
+        v += step
+        while v < 0 { v += m }
+        while v >= m { v -= m }
+        let def = lh.core.weapon_def(sv.armory[v.to_u64()].base)
+        let is_melee = def.kind == lh.core.WKIND_MELEE
+        if is_melee == want_melee { return v.to_u64() }
+    }
+    cur
+}
+
+// ---------------------------------------------------------------- web bridge payload helpers
+
+fn push_bridge_json(mut app: App, kind: u8, json: str) {
+    let bytes = std.bytes.of_str(json)
+    let _ = app.outbox.push_frame(kind, bytes.view_of())
+}
+
+pub fn push_store_put(mut app: App, key: str, value: str) {
+    let json = std.json.encode(StorePutReq { key: key.clone(), value: value.clone() })
+    push_bridge_json(mut app, 2u8, json)
+}
+
+pub fn push_store_get(mut app: App, id: str, key: str) {
+    let json = std.json.encode(StoreGetReq { id: id.clone(), key: key.clone() })
+    push_bridge_json(mut app, 3u8, json)
+}
+
+@derive(std.Json)
+struct StorePutReq { pub key: str, pub value: str }
+
+@derive(std.Json)
+struct StoreGetReq { pub id: str, pub key: str }
+
+@derive(std.Json)
+struct StoreReply { pub id: str = "", pub key: str = "", pub value: str = "" }
+
+/// Drain inbound bridge frames: currently store replies (kind 2). Unknown kinds are skipped.
+pub fn process_inbox(mut app: App) {
+    if app.inbox.is_empty() { return }
+    let buf: [u8; 65536] = [0u8; 65536]
+    let guard = 0u32
+    while guard < 32u32 {
+        guard += 1u32
+        let frame_len = app.inbox.next_frame_len()
+        if frame_len == 0u64 { break }
+        if frame_len > 65536u64 {
+            let _ = app.inbox.skip_frame()
+            continue
+        }
+        let n = app.inbox.take_frame(mut buf).to_u64()
+        if n < 5u64 { break }
+        let kind = buf[0u64]
+        if kind == 2u8 {
+            let payload = buf[5u64..n]
+            let text = try { std.text.from_utf8_slice(payload)? } catch { _ => continue }
+            let msg = try { std.json.decode<StoreReply>(text)? } catch { _ => continue }
+            if msg.id == "save" && msg.value.len() > 0u64 {
+                let (sv, ok) = decode_save_or(msg.value)
+                if ok {
+                    app.save = sv
+                    app.has_save = true
+                    app.difficulty_pick = app.save.difficulty
+                    app.night_pick = if app.save.campaign_night > 12u8 { 12u8 } else { app.save.campaign_night }
+                }
+            } else if msg.id == "settings" && msg.value.len() > 0u64 {
+                app.settings = parse_settings(msg.value) ?? app.settings
+            }
+        }
+    }
+}
+
+test "store bridge frames encode and decode" {
+    let app = App { web_mode: true }
+    push_store_put(mut app, "k", "v")
+    assert app.outbox.peek_kind() == 2u8
+    let bytes = std.bytes.of_str("{\"id\":\"settings\",\"key\":\"k\",\"value\":\"{\\\"sfx\\\":33}\"}")
+    assert app.inbox.push_frame(2u8, bytes.view_of())
+    process_inbox(mut app)
+    assert app.settings.sfx == 33u8
+}
