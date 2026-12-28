@@ -247,3 +247,116 @@ test "client inbox routes snapshot, lobby and action replies" {
     assert app.coop_error == "no such crew"
     assert app.pending_action_kind == ACT_NONE
 }
+
+test "client auto-reconnects after server restart when the token is gone" {
+    let sv = lh.core.new_save("Warden", 1u8, 9u64)
+    let svj = lh.core.save_encode(sv)
+    let app = App { web_mode: true }
+    app.coop_mode = true
+    app.crew_code = "ABCD"
+    app.crew_member = 0u8
+    app.crew_token = 0x1111u64
+    app.save = sv
+    app.screen = SCREEN_GAME
+    app.has_sim = true
+    app.has_snapshot = true
+    app.crew_phase = COOP_PHASE_PLAYING
+
+    // a sync reply framed as a JSON error "bad token" (server restarted, room/tokens reloaded)
+    let err_frame: Vec<u8> = []
+    err_frame.push_u16_le(0x4C48u16)
+    err_frame.push_byte(1u8)
+    err_frame.push_byte(1u8)
+    err_frame.push_u32_le(0u32)
+    err_frame.push_bytes(std.bytes.of_str("{\"error\":\"bad token\"}").view_of())
+    app.sync_inflight = true
+    push_http_reply_frame(mut app, "sync-11", 200u16, b64_encode(err_frame.view_of()), "")
+    process_inbox(mut app)
+    assert app.pending_action_kind == ACT_REJOIN
+    assert app.coop_busy
+    assert app.coop_error == "Reconnecting to crew…"
+    let buf: [u8; 4096] = [0u8; 4096]
+    let req = take_outbox_json(mut app, mut buf)
+    assert req.contains("/api/action")
+    assert req.contains("\\\"action\\\":\\\"join\\\"")
+    assert req.contains("ABCD")
+    assert req.contains("Warden")
+    let rb = std.bytes.of_str(req)
+    let rc = std.json.Cursor.new(rb.view_of())
+    let id = try { rc.str_or("id", "")? } catch { _ => "" }
+    assert id.len() > 0u64
+
+    // server hands back a fresh token + the reloaded crew; client returns to the lobby
+    let reply = "{\"ok\":true,\"code\":\"ABCD\",\"member\":0,\"token\":\"00000000000000ff\",\"crew\":${svj}}"
+    push_http_reply_frame(mut app, id, 200u16, "", reply)
+    process_inbox(mut app)
+    assert app.crew_token == 255u64
+    assert app.screen == SCREEN_LOBBY
+    assert app.crew_phase == COOP_PHASE_LOBBY
+    assert !app.has_sim && !app.coop_busy
+    assert app.coop_error == ""
+    assert app.coop_mode
+    // lobby poll was kicked off with the new token
+    assert app.lobby_inflight
+    let lb = take_outbox_json(mut app, mut buf)
+    assert lb.contains("/api/action")
+    assert lb.contains("00000000000000ff")
+}
+
+test "stale sync idle replies with older crew rev are ignored" {
+    let sv = lh.core.new_save("Warden", 1u8, 11u64)
+    let stale = lh.core.new_save("Warden", 1u8, 11u64)
+    stale.members[0].pending_picks = 2u8
+    let app = App { web_mode: true }
+    app.coop_mode = true
+    app.crew_code = "ABCD"
+    app.crew_member = 0u8
+    app.screen = SCREEN_DAWN
+    app.crew_phase = COOP_PHASE_DAWN
+    app.save = sv
+    app.crew_rev = 5u64
+    app.offers = [255, 255, 255]
+    // in-flight sync idle reply (rev 4) from before the pick reply (rev 5) was applied
+    let idle = "{\"phase\":\"dawn\",\"night\":2,\"rev\":4,\"offers\":[{\"a\":4,\"b\":9,\"c\":17},{\"a\":4,\"b\":9,\"c\":17}],\"crew\":${lh.core.save_encode(stale)},\"dawn\":{\"night\":1,\"kills\":12,\"xp\":62,\"scrap\":55,\"unlock\":4,\"cleared\":false,\"time_s\":30},\"defeat\":{\"reason\":0,\"kills\":0,\"wave\":0,\"night\":1}}"
+    let frame_idle: Vec<u8> = []
+    frame_idle.push_u16_le(0x4C48u16)
+    frame_idle.push_byte(1u8)
+    frame_idle.push_byte(1u8)
+    frame_idle.push_u32_le(0u32)
+    frame_idle.push_bytes(std.bytes.of_str(idle).view_of())
+    push_http_reply_frame(mut app, "sync-21", 200u16, b64_encode(frame_idle.view_of()), "")
+    process_inbox(mut app)
+    assert app.save.members[0].pending_picks == 0u8
+    assert app.offers[0u64] == 255u8 && app.offers[1u64] == 255u8 && app.offers[2u64] == 255u8
+}
+
+test "coop pick reply applies crew and offers with a newer revision" {
+    let before = lh.core.new_save("Warden", 1u8, 13u64)
+    let _ = lh.core.add_member(mut before, "Tess", 1u8)
+    before.members[0].pending_picks = 2u8
+    before.members[1].pending_picks = 2u8
+    let after = lh.core.new_save("Warden", 1u8, 13u64)
+    let _ = lh.core.add_member(mut after, "Tess", 1u8)
+    after.members[0].pending_picks = 1u8
+    after.members[1].pending_picks = 2u8
+    let app = App { web_mode: true }
+    app.coop_mode = true
+    app.crew_code = "ABCD"
+    app.crew_member = 0u8
+    app.crew_token = 1u64
+    app.crew_rev = 4u64
+    app.save = before
+    app.screen = SCREEN_DAWN
+    app.crew_phase = COOP_PHASE_DAWN
+    app.offers = [21, 11, 20]
+    app.pending_action_kind = ACT_PICK
+    app.pending_action_id = "act-7"
+    app.coop_busy = true
+    let body = "{\"ok\":true,\"rev\":5,\"offers\":{\"a\":4,\"b\":9,\"c\":17},\"crew\":${lh.core.save_encode(after)}}"
+    push_http_reply_frame(mut app, "act-7", 200u16, "", body)
+    process_inbox(mut app)
+    assert !app.coop_busy
+    assert app.crew_rev == 5u64
+    assert app.save.members[0].pending_picks == 1u8
+    assert app.offers[0u64] == 4u8 && app.offers[1u64] == 9u8 && app.offers[2u64] == 17u8
+}

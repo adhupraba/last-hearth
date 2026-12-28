@@ -1,5 +1,35 @@
 # Changelog
 
+## [v0.1.1] — 2026-12-29 (campaign breadth, co-op hardening, animated 3D sprites)
+
+### Added / changed
+- **Browser campaign flows:** `boss` plays night 4 (Ashgrove) through the Butcher boss to Dawn and
+  advances the save to night 5; `rail` starts night 5 on the Old Rail map and fights wave 1 at
+  night. Both run in `ci_local.sh` (7 browser flows + co-op).
+- **Co-op auto-reconnect:** after a server restart, clients detect `401 / bad token`, rejoin by
+  crew code + member name, receive a fresh token and return to the lobby with the crew reloaded
+  from disk (`ACT_REJOIN`). Verified in `playtest_coop.mjs` by killing and respawning the server
+  mid-session (42 checks total).
+- **Server hardening:** corrupt crew files are moved to `<CODE>.corrupt` instead of being retried
+  forever; idle rooms (all members gone, 10 min without contact) are swept from memory while crew
+  files stay on disk; 4-player start/sync covered by a server test (218 Blood tests).
+- **Animated 3D sprites:** 4-frame stride cycles for all four Warden classes (gun + melee), the
+  four zombie kinds and three bosses (sim `Player.walk_phase`, snapshot encode/decode, ops `wp`).
+- **Weathering pass** in the model baker: grain speckle, rain/rust streaks, base grime and top
+  sheen on houses, containers, walls, structures, cars, tents and crates.
+- **Co-op sync fixes:** `pick_card` reply now sends offers as `{a,b,c}` (clients previously failed
+  to decode the array form and relied on idle syncs, causing duplicate picks / `412`); every
+  crew-changing reply carries a `rev` and clients drop stale ones; sync inputs merge one-shot
+  edges across step boundaries so ready/ability/dodge/build are never lost; co-op Dawn ignores
+  pick input for ~0.8 s so combat clicks at the Dawn transition can't pick cards.
+- `test_hooks` fixes: negative number formatting (valid JSON on all maps), `map`, `crew_rev`,
+  `dl` (dawn lock) fields.
+- Client version string bumped to `v0.1.1`.
+
+### Known limits
+See `06_release/output/status.md` (native parity, co-op background-tab sync, snapshot size,
+audio payload, Android/iOS gated).
+
 ## [v0.1.0] — 2026-12-29 (solo + co-op; pre-rendered 3D browser renderer)
 
 ### The game

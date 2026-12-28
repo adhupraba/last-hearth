@@ -142,6 +142,7 @@ pub struct App {
     pub e_medkit: bool = false,
     pub e_swap: bool = false,
     pub e_ready: bool = false,
+    pub dawn_lock: u8 = 0,        // co-op: brief input lock when the Dawn screen pops so combat clicks don't pick cards
     pub e_build_choice: u8 = 0,
     pub e_build_pad: u8 = 255,
     pub last_now_ns: u64 = 0,
@@ -168,6 +169,7 @@ pub struct App {
     pub crew_code: str = "",
     pub crew_member: u8 = 0u8,
     pub crew_token: u64 = 0u64,
+    pub crew_rev: u64 = 0u64,   // server-side crew revision of s.save (drops stale replies)
     pub crew_phase: u8 = 0u8,
     pub crew_night: u8 = 1u8,
     pub crew_members: Vec<CoopMember> = [],
@@ -410,7 +412,7 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> ne
         Msg.InfoTab(t) => { s.info_tab = t }
         Msg.PickCard(i) => {
             if s.coop_mode {
-                if s.screen == SCREEN_DAWN && i <= 2u8 && !s.coop_busy && s.offers[i.to_u64()] != 255u8 {
+                if s.screen == SCREEN_DAWN && s.dawn_lock == 0u8 && i <= 2u8 && !s.coop_busy && s.offers[i.to_u64()] != 255u8 {
                     s.coop_busy = true
                     coop_send_pick(mut s, i)
                 }
@@ -527,6 +529,7 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> ne
         }
         Msg.Tick(now_ns) => {
             s.tick_running = false
+            if s.dawn_lock > 0u8 { s.dawn_lock -= 1u8 }
             if s.web_mode { process_inbox(mut s) }
             if s.screen == SCREEN_GAME && s.coop_mode {
                 coop_game_tick(mut s, now_ns, mut cmds)

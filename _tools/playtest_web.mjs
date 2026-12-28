@@ -2,7 +2,7 @@
 // LAST HEARTH — automated browser playtest (headless Chrome via puppeteer-core + system Chrome).
 //
 //   node _tools/playtest_web.mjs --smoke
-//   node _tools/playtest_web.mjs --flow title|night1|card|save|codex|fail|coop2 [--shots DIR] [--report FILE]
+//   node _tools/playtest_web.mjs --flow title|night1|boss|rail|save|codex|fail [--shots DIR] [--report FILE]
 //
 // Serves web/ + game/assets on an ephemeral local port, drives the real UI with mouse/keyboard
 // events, captures screenshots + console/page errors, and asserts on DOM + test-hook state
@@ -274,6 +274,60 @@ async function walkTo(kind, id, tol, timeoutMs = 12000) {
   await sleep(80)
 }
 
+async function fightNight({ timeoutMs = 200000, observe = null } = {}) {
+  // fight bot: kite when the dead get close, snipe the nearest when safe, use Deadeye + medkits
+  const t0 = Date.now()
+  let lastLog = 0
+  let lastAbility = 0
+  let st = null
+  while (Date.now() - t0 < timeoutMs) {
+    st = await state()
+    if (!st || st.screen !== 'game') break
+    if (observe) observe(st)
+    const p = st.player
+    if (p.downed || !p.alive) { await sleep(150); continue }
+    if (p.hp < p.max_hp * 0.5 && p.medkits > 0) {
+      await page.mouse.up().catch(() => {})
+      await press('h'); await sleep(1700)
+      continue
+    }
+    if (Date.now() - lastAbility > 9000) {
+      // fire toward the nearest zombie while the ability is up (Deadeye lasts 3 s)
+      lastAbility = Date.now()
+      await press('q')
+    }
+    // nearest zombie to the player
+    let near = null, nearD = 1e9
+    for (const z of st.zombies) {
+      const d = Math.hypot(z.x - p.x, z.y - p.y)
+      if (d < nearD) { nearD = d; near = z }
+    }
+    if (near && nearD < 6.5) {
+      // kite: walk on screen away from the nearest zombie
+      let ax = p.sx - near.sx, ay = p.sy - near.sy
+      const l = Math.hypot(ax, ay) || 1
+      let cx = Math.max(50, Math.min(1230, p.sx + ax / l * 230))
+      let cy = Math.max(95, Math.min(525, p.sy + ay / l * 190))
+      await page.mouse.move(cx, cy)
+      await page.mouse.down(); await sleep(320); await page.mouse.up()
+    } else if (near) {
+      const x = Math.max(30, Math.min(1250, near.sx))
+      const y = Math.max(82, Math.min(534, near.sy))
+      await page.mouse.move(x, y)
+      await page.mouse.down(); await sleep(130); await page.mouse.up()
+    } else {
+      await sleep(120)
+    }
+    if (Date.now() - lastLog > 8000) {
+      lastLog = Date.now()
+      st = await state()
+      if (st && st.screen === 'game') {
+        console.log('FIGHT', JSON.stringify({ t: Math.round((Date.now() - t0) / 1000), phase: st.phase, wave: st.wave + 1, z: st.zombies.length, hp: st.player.hp, hearth: st.hearth_hp, scrap: st.scrap, structs: st.structures, fps: st.fps }))
+      }
+    }
+  }
+}
+
 async function flowNight1() {
   await boot()
   await clickMatch('Story'); await sleep(250)
@@ -334,55 +388,7 @@ async function flowNight1() {
   st = await waitState(s => s.phase === 'night', 6000, 'night start')
   await shot('08-night-start')
 
-  // fight bot: kite when the dead get close, snipe the nearest when safe, use Deadeye + medkits
-  const t0 = Date.now()
-  let lastLog = 0
-  let lastAbility = 0
-  while (Date.now() - t0 < 200000) {
-    st = await state()
-    if (!st || st.screen !== 'game') break
-    const p = st.player
-    if (p.downed || !p.alive) { await sleep(150); continue }
-    if (p.hp < p.max_hp * 0.5 && p.medkits > 0) {
-      await page.mouse.up().catch(() => {})
-      await press('h'); await sleep(1700)
-      continue
-    }
-    if (Date.now() - lastAbility > 9000) {
-      // fire toward the nearest zombie while the ability is up (Deadeye lasts 3 s)
-      lastAbility = Date.now()
-      await press('q')
-    }
-    // nearest zombie to the player
-    let near = null, nearD = 1e9
-    for (const z of st.zombies) {
-      const d = Math.hypot(z.x - p.x, z.y - p.y)
-      if (d < nearD) { nearD = d; near = z }
-    }
-    if (near && nearD < 6.5) {
-      // kite: walk on screen away from the nearest zombie
-      let ax = p.sx - near.sx, ay = p.sy - near.sy
-      const l = Math.hypot(ax, ay) || 1
-      let cx = Math.max(50, Math.min(1230, p.sx + ax / l * 230))
-      let cy = Math.max(95, Math.min(525, p.sy + ay / l * 190))
-      await page.mouse.move(cx, cy)
-      await page.mouse.down(); await sleep(320); await page.mouse.up()
-    } else if (near) {
-      const x = Math.max(30, Math.min(1250, near.sx))
-      const y = Math.max(82, Math.min(534, near.sy))
-      await page.mouse.move(x, y)
-      await page.mouse.down(); await sleep(130); await page.mouse.up()
-    } else {
-      await sleep(120)
-    }
-    if (Date.now() - lastLog > 8000) {
-      lastLog = Date.now()
-      st = await state()
-      if (st && st.screen === 'game') {
-        console.log('FIGHT', JSON.stringify({ t: Math.round((Date.now() - t0) / 1000), phase: st.phase, wave: st.wave + 1, z: st.zombies.length, hp: st.player.hp, hearth: st.hearth_hp, scrap: st.scrap, structs: st.structures, fps: st.fps }))
-      }
-    }
-  }
+  await fightNight()
   st = await waitState(s => s.screen === 'dawn' || s.screen === 'defeat', 15000, 'dawn or defeat')
   await shot(st.screen === 'dawn' ? '09-dawn' : '09-defeat')
   console.log('END', JSON.stringify({ screen: st.screen, phase: st.phase, kills: st.dawn_kills, hearth_hp: st.hearth_hp, level: st.level, pending: st.pending_picks, offers: st.offers, scrap_bank: st.scrap_bank }))
@@ -406,6 +412,131 @@ async function flowNight1() {
   st = await state()
   check(st.screen === 'briefing' && st.night_pick === 2, `advanced to briefing for night 2 (screen=${st.screen}, night=${st.night_pick})`)
   await shot('11-briefing-night2')
+  check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors (${JSON.stringify(consoleErrors.concat(pageErrors)).slice(0, 300)})`)
+}
+
+
+// Seed an advanced save: create a fresh save through the real UI, rewrite it in localStorage
+// (next night, Ranger with a maxed card build and a scrap bank), reload, and land on Campaign.
+async function seedAdvancedSave(night, scrap = 650) {
+  await clickMatch('Story'); await sleep(250)
+  await clickMatch('Warden'); await sleep(120)
+  await clickMatch('Begin the Watch'); await sleep(350)
+  await page.evaluate(({ night, scrap }) => {
+    const key = 'last-hearth/save/v1'
+    const s = JSON.parse(localStorage.getItem(key))
+    s.campaign_night = night
+    s.best_night_reached = night
+    s.scrap_bank = scrap
+    const m = s.members[0]
+    m.name = 'Tess'
+    m.class_id = 1
+    m.level = 12
+    m.xp = 0
+    m.pending_picks = 0
+    m.equipped_gun = 5      // W_RIFLE in the starter armory
+    m.equipped_melee = 3    // W_CROWBAR
+    m.cards = [
+      { card: 0, stacks: 3 }, { card: 1, stacks: 3 }, { card: 4, stacks: 3 }, { card: 5, stacks: 3 },
+      { card: 6, stacks: 2 }, { card: 7, stacks: 2 }, { card: 8, stacks: 2 }, { card: 16, stacks: 2 },
+      { card: 24, stacks: 2 }, { card: 13, stacks: 2 }, { card: 15, stacks: 2 }, { card: 18, stacks: 2 },
+      { card: 19, stacks: 2 }, { card: 22, stacks: 1 }, { card: 21, stacks: 2 }, { card: 20, stacks: 2 },
+      { card: 17, stacks: 1 },
+    ]
+    localStorage.setItem(key, JSON.stringify(s))
+  }, { night, scrap })
+  await page.reload({ waitUntil: 'load' })
+  await page.waitForFunction(() => window.__lh && window.__lh.booted === true, { timeout: 20000 })
+  await sleep(850)
+  await clickMatch('Story'); await sleep(300)
+  const st = await state()
+  check(st && st.screen === 'campaign' && st.campaign_night === night && st.class_id === 1 && st.level === 12,
+    `seeded night ${night} save loaded (night=${st && st.campaign_night}, class=${st && st.class_id}, lvl=${st && st.level}, cards=${st && st.cards})`)
+}
+
+async function flowBoss() {
+  await boot()
+  await seedAdvancedSave(4)
+  await clickMatch('Enter Night'); await sleep(320)
+  let st = await state()
+  check(st.screen === 'briefing' && st.night_pick === 4, `briefing set to night 4 boss night (screen=${st.screen}, pick=${st.night_pick})`)
+  await shot('01-briefing-boss')
+  await clickMatch('Start Night'); await sleep(1000)
+  st = await waitState(s => s.screen === 'game' && s.has_sim && s.phase === 'day', 6000, 'boss night day begin')
+  check(st.night === 4 && st.hearth_hp === 1000, `night 4 day began (night=${st.night}, hearth=${st.hearth_hp})`)
+  await shot('02-day-night4')
+  // build the base: 3 autoguns + generator
+  for (const [padIx, choice] of [[9, '2'], [10, '5'], [3, '2'], [4, '2']]) {
+    st = await state()
+    const pad = st.pads.find(q => q.i === padIx)
+    if (!pad || pad.occupied) continue
+    if (st.scrap < (choice === '5' ? 30 : 40)) continue
+    await walkTo('pad', padIx, 1.9, 9000)
+    await press('e'); await sleep(260)
+    st = await state()
+    if (!st.build_open) { console.log('build panel did not open at pad', padIx); continue }
+    await press(choice); await sleep(320)
+    st = await state()
+    console.log('BUILD pad', padIx, 'choice', choice, 'structure', st.structures, 'scrap', st.scrap, 'power', st.power_used + '/' + st.power_cap)
+  }
+  await shot('03-day-built-night4')
+  await press('r'); await sleep(400)
+  st = await waitState(s => s.phase === 'night', 7000, 'boss night start')
+  await shot('04-night4-start')
+  let sawBoss = false, bossKind = -1, maxZ = 0, shots = 0
+  await fightNight({
+    timeoutMs: 260000,
+    observe: (s) => {
+      if (s.zombies.length > maxZ) maxZ = s.zombies.length
+      if (s.boss) {
+        if (!sawBoss) { sawBoss = true; shots++; shot('05-boss-fight').catch(() => {}) }
+        const b = s.zombies.find(z => z.boss)
+        if (b) bossKind = b.kind
+      }
+    },
+  })
+  st = await waitState(s => s.screen === 'dawn' || s.screen === 'defeat', 15000, 'boss night end')
+  await shot(st.screen === 'dawn' ? '06-boss-dawn' : '06-boss-defeat')
+  console.log('END', JSON.stringify({ screen: st.screen, night: st.night, kills: st.dawn_kills, hearth: st.hearth_hp, boss: sawBoss, bossKind, maxZ, lvl: st.level }))
+  check(st.dawn_night === 4, `dawn belongs to night 4 (${st.dawn_night})`)
+  check(sawBoss, `night-4 boss spawned during the fight (maxZ=${maxZ}, hearth=${st.hearth_hp})`)
+  check(st.screen === 'dawn', `night 4 boss night cleared to Dawn (got ${st.screen}, kills=${st.dawn_kills}, hearth=${st.hearth_hp})`)
+  const saved = await saveJson()
+  check(saved && saved.campaign_night === 5, `campaign advanced to night 5 / Old Rail (${saved && saved.campaign_night})`)
+  // resolve picks
+  let picks = 0
+  while (picks < 8) {
+    st = await state()
+    if (!st || st.screen !== 'dawn') break
+    if (!st.has_pending && st.offers.every(o => o === 255)) break
+    await press('1'); await sleep(260); picks++
+  }
+  await shot('07-boss-dawn-picked')
+  await clickMatch('Next Night'); await sleep(350)
+  st = await state()
+  check(st.screen === 'briefing' && st.night_pick === 5, `advanced to briefing for night 5 (screen=${st.screen}, pick=${st.night_pick})`)
+  check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors (${JSON.stringify(consoleErrors.concat(pageErrors)).slice(0, 300)})`)
+}
+
+async function flowRail() {
+  await boot()
+  await seedAdvancedSave(5, 420)
+  await clickMatch('Enter Night'); await sleep(320)
+  let st = await state()
+  check(st.screen === 'briefing' && st.night_pick === 5, `briefing set to night 5 Old Rail (screen=${st.screen}, pick=${st.night_pick})`)
+  await shot('01-briefing-rail')
+  await clickMatch('Start Night'); await sleep(1000)
+  st = await waitState(s => s.screen === 'game' && s.has_sim && s.phase === 'day', 6000, 'rail day begin')
+  check(st.night === 5 && st.map === 1, `night 5 on the Old Rail map (night=${st.night}, map=${st.map})`)
+  await shot('02-rail-day')
+  await press('r'); await sleep(400)
+  st = await waitState(s => s.phase === 'night', 7000, 'rail night start')
+  // let the first wave arrive and fight for a short while, capturing the rail yard at night
+  let maxZ = 0
+  await fightNight({ timeoutMs: 26000, observe: (s) => { if (s.zombies.length > maxZ) maxZ = s.zombies.length } })
+  st = await state()
+  await shot('03-rail-night')
+  check(st && st.screen === 'game' && st.phase === 'night' && maxZ > 0, `rail night wave fought (phase=${st && st.phase}, maxZ=${maxZ}, kills=${st && st.kills})`)
   check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors (${JSON.stringify(consoleErrors.concat(pageErrors)).slice(0, 300)})`)
 }
 
@@ -480,7 +611,7 @@ async function flowFail() {
   await shot('02-retry-briefing')
   check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors (${JSON.stringify(consoleErrors.concat(pageErrors)).slice(0, 300)})`)
 }
-const flows = { smoke: flowSmoke, title: flowTitle, night1: flowNight1, save: flowSave, codex: flowCodex, fail: flowFail }
+const flows = { smoke: flowSmoke, title: flowTitle, night1: flowNight1, boss: flowBoss, rail: flowRail, save: flowSave, codex: flowCodex, fail: flowFail }
 
 let ok = false
 let failure = null

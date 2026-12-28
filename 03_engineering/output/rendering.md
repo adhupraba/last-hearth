@@ -169,8 +169,10 @@ uses a Diablo-style pre-rendered 3D pipeline instead:
   (hearth + poles + flame vent/shock coil/generator/med bay + crate beacons), and depth-sorted
   sprite anchors: props by kind/variant (rotated `car?r`/`cont?r` keys when `hw < hd`),
   structures (`ax/az` aim, overclock, flash, hp), crates (`kd/op/ot`), zombies (`zk/bk/var`,
-  facing vector `fx/fz`, elite/enraged/flash/attack), players (`cls`, facing `fx/fz`, flash,
-  ability, alpha), and the Hearth on top. Positions/sizes in cm; alphas in per-mille.
+  facing `fx/fz`, stride `wp`, elite/enraged/flash/attack), players (`cls`, facing `fx/fz`,
+  stride `wp`, flash, ability, alpha), and the Hearth on top. Positions/sizes in cm; alphas in
+  per-mille. `Player.walk_phase` (in the sim + snapshot) advances with distance moved (2.6 rad/m)
+  and resets to 0 when standing; zombies use their existing `walk_phase`.
 - **`build_overlay`** builds the smaller `Frame` that stays on the `ui` triangle layer:
   acid pools, blood/scorch decals, player pulse rings, hearth-hit ring, vector FX and HP bars.
 - **`web/models.js`** — a small software 3D pipeline. `Mesh` (boxes with subdivided faces,
@@ -178,10 +180,13 @@ uses a Diablo-style pre-rendered 3D pipeline instead:
   camera constants as `camera.blood` (`YAW 0.4695/0.8829`, `PITCH 0.8192/0.5736`), shades with
   key/fill/bounce directional lights, painter-sorts by depth and rasterises at 2x supersampling,
   downsampled to 24 px/m. `bakeUnit()` builds shared-anchor 8-direction frames (plus white/red
-  silhouettes for hit flash and elite/enraged halos). Atlas: 4 Warden classes × (gun, melee,
-  downed), 4 zombie kinds × 2 frames, 3 bosses × 2 frames, barricade, autogun base/barrel,
-  flame vent, shock coil, generator, med bay, Hearth, crate/open, 3 houses, 2 trees, 2 cars,
-  3 containers (+ rotated), 2 tents, lamp pole, wall. Boot bake ≈ 0.7 s in headless Chrome.
+  silhouettes for hit flash and elite/enraged halos). Atlas: 4 Warden classes × (gun, melee) ×
+  4 stride frames + downed, 4 zombie kinds × 4 stride frames, 3 bosses × 4 stride frames,
+  barricade, autogun base/barrel, flame vent, shock coil, generator, med bay, Hearth,
+  crate/open, 3 houses, 2 trees, 2 cars, 3 containers (+ rotated), 2 tents, lamp pole, wall.
+  Static sprites get a deterministic **weathering pass** (`weatherCanvas`: grain speckle,
+  rain/rust streaks, base grime, top sheen). Boot bake ≈ 1.8 s in headless Chrome (was 0.7 s
+  with single-frame units).
 - **`web/world.js`** (`WorldView`) composites each frame: cached per-map ground texture
   (24 px/m, 16 m margin, affine-mapped), dashed pad rings, soft shadows, painter-sorted sprites
   (8-dir units with facing `atan2(fz, fx)`, attack frame, red elite halo, white flash, night

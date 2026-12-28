@@ -86,15 +86,19 @@ const port = await freePort()
 const base = `http://127.0.0.1:${port}`
 const dataDir = await mkdtemp(path.join(os.tmpdir(), 'lh-coop-data-'))
 const serverLog = []
-const server = spawn(serverBin, [], {
-  cwd: root,
-  env: { ...process.env, PORT: String(port), WEB_DIR: webDir, ASSET_DIR: assetsDir, DATA_DIR: dataDir },
-  stdio: ['ignore', 'pipe', 'pipe'],
-})
-server.stdout.on('data', d => serverLog.push(String(d)))
-server.stderr.on('data', d => serverLog.push(String(d)))
 let serverExit = null
-server.on('exit', code => { serverExit = code })
+function spawnServer() {
+  const srv = spawn(serverBin, [], {
+    cwd: root,
+    env: { ...process.env, PORT: String(port), WEB_DIR: webDir, ASSET_DIR: assetsDir, DATA_DIR: dataDir },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  srv.stdout.on('data', d => serverLog.push(String(d)))
+  srv.stderr.on('data', d => serverLog.push(String(d)))
+  srv.on('exit', code => { serverExit = code })
+  return srv
+}
+let server = spawnServer()
 try {
   await waitForServer(base)
 } catch (err) {
@@ -106,6 +110,8 @@ console.log('SERVER', base, 'DATA', dataDir)
 const consoleErrors = []
 const pageErrors = []
 const failedRequests = []
+const httpErrors = []
+const actionLog = []
 const checks = []
 const steps = []
 const shots = []
@@ -129,6 +135,22 @@ async function openClient(name) {
   page.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(`${name}: ${msg.text()}`) })
   page.on('pageerror', err => pageErrors.push(`${name}: ${String(err?.stack || err)}`))
   page.on('requestfailed', req => failedRequests.push(`${name}: ${req.url()} ${req.failure()?.errorText || ''}`))
+  page.on('response', async res => {
+    if (res.url().endsWith('/api/action')) {
+      try {
+        const req = JSON.parse(res.request().postData() || '{}')
+        const txt = await res.text()
+        let info = {}
+        try { const j = JSON.parse(txt); info = { rev: j.rev, pend: j.crew && j.crew.members ? j.crew.members.map(m => m.pending_picks) : undefined, err: j.error } } catch {}
+        actionLog.push({ t: Date.now(), name, action: req.action, member: req.member, status: res.status(), ...info })
+      } catch {}
+    }
+    if (res.status() >= 400) {
+      let body = ''
+      try { body = (await res.text()).slice(0, 160) } catch {}
+      httpErrors.push({ name, status: res.status(), url: res.url(), req: (res.request().postData() || '').slice(0, 240), body, at: Date.now() })
+    }
+  })
   await page.goto(base + '/index.html', { waitUntil: 'load' })
   await page.waitForFunction(() => window.__lh && window.__lh.booted === true, { timeout: 20000 })
   await sleep(800)
@@ -373,7 +395,9 @@ try {
       if (pl.kind === 'heal') pl.C.page.keyboard.press('h').catch(() => {})
     }
     await sleep(110)
-    for (const pl of plans) { if (pl.kind === 'act') await pl.C.page.mouse.up().catch(() => {}) }
+    // release the mouse in a neutral corner: if the night just ended, a pointer-up on the Dawn
+    // screen's card buttons would count as a UI click and silently spend a pick
+    for (const pl of plans) { if (pl.kind === 'act') { await pl.C.page.mouse.move(6, 712).catch(() => {}); await pl.C.page.mouse.up().catch(() => {}) } }
     await sleep(20)
     if (Date.now() - lastLog > 6000) {
       lastLog = Date.now()
@@ -401,14 +425,26 @@ try {
     await A.shot('15-dawn-offers-a')
     await B.shot('16-dawn-offers-b')
 
-    // pick cards until no pending picks remain on either member
+    // pick cards until no pending picks remain on either member. Press both keys together,
+    // then wait for both action replies to land (coop_busy clears in the reply handler) before
+    // re-reading state, so slow frames under load never cause a duplicate press.
     const picked = { A: 0, B: 0 }
-    for (let round = 0; round < 8; round++) {
+    for (let round = 0; round < 16; round++) {
       const [pa, pb] = await Promise.all([A.state(), B.state()])
       if (pa.pending_picks === 0 && pb.pending_picks === 0) break
-      if (pa.pending_picks > 0 && pa.offers[0] !== 255) { await A.key('1', 260); picked.A++ }
-      if (pb.pending_picks > 0 && pb.offers[0] !== 255) { await B.key('1', 260); picked.B++ }
-      await sleep(220)
+      const pressA = pa.pending_picks > 0 && pa.offers[0] !== 255 && !pa.coop_busy && (pa.dl || 0) === 0
+      const pressB = pb.pending_picks > 0 && pb.offers[0] !== 255 && !pb.coop_busy && (pb.dl || 0) === 0
+      if (!pressA && !pressB) { await sleep(200); continue }
+      const jobs = []
+      if (pressA) { picked.A++; jobs.push(A.key('1', 0)) }
+      if (pressB) { picked.B++; jobs.push(B.key('1', 0)) }
+      await Promise.all(jobs)
+      await sleep(120)
+      await Promise.all([
+        A.waitState(s => !s.coop_busy, 6000, 'A pick reply'),
+        B.waitState(s => !s.coop_busy, 6000, 'B pick reply'),
+      ])
+      await sleep(60)
     }
     const [da, db] = await Promise.all([
       A.waitState(s => s.pending_picks === 0, 6000, 'A picks resolved'),
@@ -457,6 +493,22 @@ try {
     check(br.crew_member === 1 && br.crew_code === code && br.class_id === 2, `B reclaimed the same slot with saved class (member=${br.crew_member}, class=${br.class_id})`)
     await A.waitState(s => s.crew_connected === 2, 6000, 'A sees B rejoin')
     await B.shot('19-rejoined')
+
+    // server restart: rooms + tokens are in-memory only; both clients rejoin from the crew file
+    serverExit = null
+    server.kill('SIGTERM')
+    await new Promise(r => { if (serverExit !== null) return r(); server.once('exit', r) })
+    server = spawnServer()
+    await waitForServer(base, 15000)
+    const [rca, rcb] = await Promise.all([
+      A.waitState(s => s.coop_mode && s.screen === 'lobby' && s.crew_phase_name === 'lobby' && s.crew_connected === 2 && !s.coop_busy, 25000, 'A auto-reconnected'),
+      B.waitState(s => s.coop_mode && s.screen === 'lobby' && s.crew_phase_name === 'lobby' && s.crew_connected === 2 && !s.coop_busy, 25000, 'B auto-reconnected'),
+    ])
+    check(rca.crew_member === 0 && rcb.crew_member === 1, `auto-reconnect kept the same seats (A=${rca.crew_member}, B=${rcb.crew_member})`)
+    check(rca.crew_code === code && rcb.crew_code === code, `auto-reconnect kept the crew code (${rca.crew_code}/${rcb.crew_code})`)
+    check(rca.campaign_night === 2 && rcb.campaign_night === 2, `crew state reloaded from disk after restart (night ${rca.campaign_night}/${rcb.campaign_night})`)
+    check(rcb.class_id === 2, `member class survived the restart (B class=${rcb.class_id})`)
+    await A.shot('20-reconnected')
   } else {
     // Defeat lifecycle: host retries, both return to lobby with the crew rolled back
     check(ea.screen === 'defeat' && eb.screen === 'defeat', `both clients reached the Defeat screen (A=${ea.screen}, B=${eb.screen})`)
@@ -487,7 +539,7 @@ try {
 
 const report = {
   flow: 'coop', started: new Date().toISOString(), url: base, port, dataDir,
-  shots, steps, checks, consoleErrors, pageErrors, failedRequests,
+  shots, steps, checks, consoleErrors, pageErrors, failedRequests, httpErrors, actionLog,
   serverLog: serverLog.join('').slice(-2000), ...extra, ok, failure,
 }
 if (REPORT) await writeFile(REPORT, JSON.stringify(report, null, 2))

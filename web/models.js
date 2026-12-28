@@ -57,6 +57,48 @@ function silhouette(src, color) {
   return c
 }
 
+function weatherCanvas(img, seed, strength) {
+  if (strength <= 0) return img
+  const x = img.getContext('2d')
+  const W = img.width, H = img.height
+  let sd = (seed * 2654435761) >>> 0
+  const R = () => { sd = (sd * 1664525 + 1013904223) >>> 0; return sd / 4294967296 }
+  x.save()
+  x.globalCompositeOperation = 'source-atop'
+  // fine grain speckle (stone, plaster, dirt)
+  const n = Math.round(W * H * 0.055 * strength)
+  for (let i = 0; i < n; i++) {
+    const X = R() * W, Y = R() * H, sz = 0.6 + R() * 1.2
+    const dark = R() < 0.55
+    x.fillStyle = dark ? `rgba(18,14,10,${(0.05 + R() * 0.08).toFixed(3)})` : `rgba(255,246,226,${(0.03 + R() * 0.06).toFixed(3)})`
+    x.fillRect(X, Y, sz, sz)
+  }
+  // rain / rust streaks running down from ledges
+  const streaks = Math.round(3 + W * 0.035 * strength)
+  for (let i = 0; i < streaks; i++) {
+    const X = 4 + R() * (W - 8), Y0 = H * (0.18 + R() * 0.45), len = H * (0.12 + R() * 0.3)
+    const g = x.createLinearGradient(0, Y0, 0, Y0 + len)
+    const rusty = R() < 0.35
+    g.addColorStop(0, rusty ? 'rgba(96,52,24,0.16)' : 'rgba(16,14,12,0.15)')
+    g.addColorStop(1, 'rgba(16,14,12,0)')
+    x.fillStyle = g
+    x.fillRect(X, Y0, 1.2 + R() * 2.2, len)
+  }
+  // grime rising from the base + top sheen
+  const bg = x.createLinearGradient(0, H * 0.72, 0, H)
+  bg.addColorStop(0, 'rgba(12,12,14,0)')
+  bg.addColorStop(1, `rgba(10,10,12,${(0.30 * Math.min(1, strength)).toFixed(3)})`)
+  x.fillStyle = bg
+  x.fillRect(0, H * 0.72, W, H * 0.28)
+  const tg = x.createLinearGradient(0, 0, 0, H * 0.22)
+  tg.addColorStop(0, `rgba(255,250,235,${(0.10 * Math.min(1, strength)).toFixed(3)})`)
+  tg.addColorStop(1, 'rgba(255,250,235,0)')
+  x.fillStyle = tg
+  x.fillRect(0, 0, W, H * 0.22)
+  x.restore()
+  return img
+}
+
 // ---------------------------------------------------------------- mesh builder
 
 class Mesh {
@@ -313,20 +355,23 @@ const CLASS_COLS = [
 
 // ---------------------------------------------------------------- Warden (player) models
 
-function wardenMesh(cls, mode) {
+function wardenMesh(cls, mode, frame = 0) {
   const m = new Mesh()
   const Cc = CLASS_COLS[cls]
   const pants = '#2c3340', boots = '#171a20', gear = '#2e333c', metal = '#8b95a2', gunmetal = '#4a525c'
+  const ph = (frame / 4) * Math.PI * 2
+  const stride = Math.sin(ph) * 0.24
 
-  // legs (slight stance)
-  const swing = 0.1
+  // legs: 4-frame stride cycle
   for (const s of [-1, 1]) {
-    const hip = [0.0, 0.86, s * 0.13]
-    const knee = [s * 0.05 + swing * s, 0.48, s * 0.14]
-    const foot = [s * 0.10 + swing * s * 1.6, 0.10, s * 0.15]
+    const sw = stride * s
+    const lift = Math.max(0, Math.sin(ph) * s) * 0.07
+    const hip = [0.0, 0.86 + lift * 0.12, s * 0.13]
+    const knee = [sw * 0.55 + 0.03, 0.48 + lift * 0.55, s * 0.14]
+    const foot = [sw + 0.05, 0.10 + lift, s * 0.15]
     m.limb(hip, knee, 0.105, 0.085, pants, { sides: 8 })
     m.limb(knee, foot, 0.085, 0.07, pants, { sides: 8 })
-    m.box(foot[0] + 0.05, 0, foot[2], 0.30, 0.12, 0.16, boots)
+    m.box(foot[0], lift, foot[2], 0.30, 0.12, 0.16, boots)
   }
   // coat skirt (flared) + torso
   m.limb([0, 0.62, 0], [0, 0.90, 0], 0.30, 0.26, Cc.dark, { sides: 10, capB: false })
@@ -425,7 +470,8 @@ function zombieMesh(kind, frame) {
         : { s0: '#d2b2ea', s1: '#8a6ba1', cloth: '#4a3d56', cloth2: '#2f2538', eye: '#ffbe62', wound: '#5a2440', pants: '#2c2434' }
 
   const big = kind === 3
-  const sw = frame === 0 ? 1 : -1
+  const zph = (frame / 4) * Math.PI * 2
+  const zstride = Math.sin(zph)
   const hunch = kind === 1 ? 0.34 : 0.18
   const scale = big ? 1.45 : 1.0
   const hipY = 0.86 * scale, shY = 1.36 * scale, headY = 1.58 * scale
@@ -433,14 +479,15 @@ function zombieMesh(kind, frame) {
   // legs
   for (const s of [-1, 1]) {
     const hip = [0, hipY, s * 0.14 * scale]
-    const step = 0.14 * sw * s
-    const foot = [step, 0.08, s * 0.15 * scale]
-    const knee = [step * 0.5 + 0.05, hipY * 0.55, s * 0.15 * scale]
+    const step = 0.17 * zstride * s
+    const lift = Math.max(0, Math.sin(zph) * s) * 0.05 * scale
+    const foot = [step, 0.08 + lift, s * 0.15 * scale]
+    const knee = [step * 0.5 + 0.05, hipY * 0.55 + lift * 0.5, s * 0.15 * scale]
     m.limb(hip, knee, legR * 1.05, legR * 0.95, P.pants, { sides: 8 })
     m.limb(knee, foot, legR * 0.95, legR * 0.8, P.pants, { sides: 8 })
-    m.box(foot[0] + 0.04, 0, foot[2], 0.26 * scale, 0.1, 0.17 * scale, big ? '#26202c' : '#1b1d22')
+    m.box(foot[0], lift, foot[2], 0.26 * scale, 0.1, 0.17 * scale, big ? '#26202c' : '#1b1d22')
     // bare shin / torn cuff
-    m.limb([foot[0] * 0.7, 0.3 * scale, s * 0.15 * scale], foot, legR * 0.7, legR * 0.72, P.s1, { sides: 6 })
+    m.limb([foot[0] * 0.7, 0.3 * scale + lift * 0.4, s * 0.15 * scale], foot, legR * 0.7, legR * 0.72, P.s1, { sides: 6 })
   }
   // torso (hunched forward) + shirt
   m.sphere(0.04, hipY + 0.12 * scale, 0, 0.25 * scale, 0.2 * scale, 0.22 * scale, P.s1, { lon: 9, lat: 5 })
@@ -460,11 +507,12 @@ function zombieMesh(kind, frame) {
   // shoulders
   for (const s of [-1, 1]) m.sphere(hunch * 0.35, shY + 0.04 * scale, s * 0.28 * scale, 0.14 * scale, 0.12 * scale, 0.13 * scale, big ? P.s1 : P.cloth2, { lon: 8, lat: 4 })
   // arms reaching forward
-  const armR = big ? 0.115 : 0.07, reach = (big ? 0.62 : 0.5) + (frame === 1 ? 0.06 : 0), armY = shY - 0.06
+  const armSway = Math.sin(zph) * 0.05
+  const armR = big ? 0.115 : 0.07, reach = (big ? 0.62 : 0.5) + armSway * (big ? 1.4 : 1), armY = shY - 0.06
   for (const s of [-1, 1]) {
     const sh = [hunch * 0.4, armY, s * 0.3 * scale]
-    const el = [hunch * 0.4 + reach * 0.55, armY - 0.06 + (frame === 1 ? 0.05 : 0), s * 0.3 * scale]
-    const hand = [hunch * 0.4 + reach, armY - 0.02 + (frame === 1 ? 0.12 : 0), s * 0.24 * scale + s * 0.02]
+    const el = [hunch * 0.4 + reach * 0.55, armY - 0.06 - armSway * 0.4, s * 0.3 * scale]
+    const hand = [hunch * 0.4 + reach, armY - 0.02 - armSway * 0.7, s * 0.24 * scale + s * 0.02]
     m.limb(sh, el, armR * 1.15, armR, P.s1, { sides: 7 })
     m.limb(el, hand, armR, armR * 0.82, P.s0, { sides: 7 })
     m.sphere(hand[0] + 0.04, hand[1], hand[2], armR * 1.05, armR * 0.9, armR * 1.05, P.s0, { lon: 6, lat: 4 })
@@ -495,7 +543,7 @@ function bossMesh(variant, frame) {
     { s0: '#ada3cc', s1: '#6a628c', dark: '#3d375c', bone: '#e6dfcf', crack: '#ffb04a', eye: '#ffc25a', cloth: '#3e4a5c' }, // breaker
     { s0: '#a4cbaa', s1: '#639176', dark: '#395a45', bone: '#e9efd9', crack: '#b6f06a', eye: '#d6ff7a', cloth: '#5a6070' }, // patient zero
   ][variant % 3]
-  const sw = frame === 0 ? 1 : -1
+  const sw = Math.sin((frame / 4) * Math.PI * 2)
   const S = 1.0 // model is ~3.2 m tall
   // legs
   for (const s of [-1, 1]) {
@@ -521,7 +569,7 @@ function bossMesh(variant, frame) {
     m.sphere(0.02, 2.42, s * 0.74, 0.36, 0.34, 0.36, P.s0, { lon: 10, lat: 5 })
     const sh = [0.05, 2.36, s * 0.8]
     const elbow = [0.3, 1.95, s * 0.95]
-    const hand = [0.62 + 0.08 * sw, 1.55 + (frame ? 0.06 : 0), s * 0.98]
+    const hand = [0.62 + 0.08 * sw, 1.55 + Math.max(0, sw) * 0.06, s * 0.98]
     m.limb(sh, elbow, 0.25, 0.22, P.s1, { sides: 9 })
     m.limb(elbow, hand, 0.22, 0.2, P.s0, { sides: 9 })
     m.sphere(hand[0] + 0.06, hand[1], hand[2], 0.2, 0.18, 0.2, P.s1, { lon: 8, lat: 5 })
@@ -871,43 +919,60 @@ function setOut(o) {
   return o
 }
 
-function staticSprite(mesh, pads) {
+function staticSprite(mesh, pads, weather = 0, seed = 1) {
   const r = bake(mesh, { face: 0, pads })
+  if (weather > 0) weatherCanvas(r.img, seed, weather)
   return { img: r.img, white: silhouette(r.img, '#ffffff'), red: silhouette(r.img, '#ff5347'), ax: r.ax, ay: r.ay, pads: r.pads, w: r.w, h: r.h }
+}
+
+
+const WEATHER = {
+  house0: 1.0, house1: 1.0, house2: 1.0, cont0: 0.9, cont1: 0.9, cont2: 0.9, wall0: 1.1,
+  barricade: 0.7, autogun_base: 0.5, flamevent: 0.8, shockcoil: 0.6, generator: 0.7,
+  medbay: 0.8, hearth: 0.85, crate: 0.5, crate_open: 0.5, tent0: 0.8, tent1: 0.8,
+  car0: 0.7, car1: 0.7, tree0: 0.22, tree1: 0.22, pole0: 0.3,
+}
+
+function keySeed(str) {
+  let h = 2166136261
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619) }
+  return h >>> 0
 }
 
 function buildAtlas3D() {
   const A = {}
-  // ---- Wardens: 4 classes x (gun | melee) x 8 dirs (1 frame) + downed
+  // ---- Wardens: 4 classes x (gun | melee) x 8 dirs x 4 stride frames + downed
   for (let c = 0; c < 4; c++) {
-    A['player_gun_' + c] = bakeUnit(() => wardenMesh(c, 'gun'), { frames: 1 })
-    A['player_melee_' + c] = bakeUnit(() => wardenMesh(c, 'melee'), { frames: 1 })
+    A['player_gun_' + c] = bakeUnit(f => wardenMesh(c, 'gun', f), { frames: 4 })
+    A['player_melee_' + c] = bakeUnit(f => wardenMesh(c, 'melee', f), { frames: 4 })
     A['player_down_' + c] = bakeUnit(() => wardenDownMesh(c), { frames: 1 })
   }
-  // ---- zombies: 4 kinds x 8 dirs x 2 frames + 3 bosses
-  A.z0 = bakeUnit(f => zombieMesh(0, f), { frames: 2 })
-  A.z1 = bakeUnit(f => zombieMesh(1, f), { frames: 2 })
-  A.z2 = bakeUnit(f => zombieMesh(2, f), { frames: 2 })
-  A.z3 = bakeUnit(f => zombieMesh(3, f), { frames: 2 })
-  for (let v = 0; v < 3; v++) A['boss' + v] = bakeUnit(f => bossMesh(v, f), { frames: 2 })
+  // ---- zombies: 4 kinds x 8 dirs x 4 stride frames + 3 bosses
+  A.z0 = bakeUnit(f => zombieMesh(0, f), { frames: 4 })
+  A.z1 = bakeUnit(f => zombieMesh(1, f), { frames: 4 })
+  A.z2 = bakeUnit(f => zombieMesh(2, f), { frames: 4 })
+  A.z3 = bakeUnit(f => zombieMesh(3, f), { frames: 4 })
+  for (let v = 0; v < 3; v++) A['boss' + v] = bakeUnit(f => bossMesh(v, f), { frames: 4 })
   // ---- structures
-  A.barricade = staticSprite(structureMesh('barricade'))
-  A.autogun_base = staticSprite(structureMesh('autogun_base'), { pivot: [0, 1.04, 0] })
-  A.autogun_barrel = staticSprite(structureMesh('autogun_barrel'), { pivot: [0, 0, 0] })
-  A.flamevent = staticSprite(structureMesh('flamevent'))
-  A.shockcoil = staticSprite(structureMesh('shockcoil'))
-  A.generator = staticSprite(structureMesh('generator'))
-  A.medbay = staticSprite(structureMesh('medbay'))
-  A.hearth = staticSprite(structureMesh('hearth'), { flame: [0, 1.35, 0], coals: [0, 0.95, 0] })
-  // ---- crates
-  A.crate = staticSprite(structureMesh('crate'))
-  A.crate_open = staticSprite(structureMesh('crate_open'))
-  // ---- props
+  const W = k => WEATHER[k] || 0
+  const bakeStatic = (key, mesh, pads) => {
+    A[key] = staticSprite(mesh, pads, W(key), keySeed(key) % 100000)
+  }
+  bakeStatic('barricade', structureMesh('barricade'))
+  bakeStatic('autogun_base', structureMesh('autogun_base'), { pivot: [0, 1.04, 0] })
+  bakeStatic('autogun_barrel', structureMesh('autogun_barrel'), { pivot: [0, 0, 0] })
+  bakeStatic('flamevent', structureMesh('flamevent'))
+  bakeStatic('shockcoil', structureMesh('shockcoil'))
+  bakeStatic('generator', structureMesh('generator'))
+  bakeStatic('medbay', structureMesh('medbay'))
+  bakeStatic('hearth', structureMesh('hearth'), { flame: [0, 1.35, 0], coals: [0, 0.95, 0] })
+  bakeStatic('crate', structureMesh('crate'))
+  bakeStatic('crate_open', structureMesh('crate_open'))
   for (const k of ['house0', 'house1', 'house2', 'tree0', 'tree1', 'car0', 'car1', 'cont0', 'cont1', 'cont2', 'tent0', 'tent1', 'pole0', 'wall0']) {
-    A[k] = staticSprite(propMesh(k))
+    bakeStatic(k, propMesh(k))
   }
   for (const k of ['car0', 'car1', 'cont0', 'cont1', 'cont2']) {
-    A[k + 'r'] = staticSprite(rotMesh(propMesh(k), Math.PI / 2))
+    A[k + 'r'] = staticSprite(rotMesh(propMesh(k), Math.PI / 2), null, W(k), (keySeed(k) + 7) % 100000)
   }
   return A
 }

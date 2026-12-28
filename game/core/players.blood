@@ -8,6 +8,13 @@ priv fn d2(ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
     dx * dx + dz * dz
 }
 
+fn wrap_walk(ph: f32) -> f32 {
+    let p = ph
+    while p >= 6.2831853 { p -= 6.2831853 }
+    if p < 0.0 { return 0.0 }
+    p
+}
+
 pub fn update_players(mut s: Sim, inputs: [Input; 4]) -> () {
     for i in 0..4u64 {
         if !s.players[i].active || !s.players[i].alive || s.players[i].downed { continue }
@@ -90,6 +97,7 @@ pub fn update_players(mut s: Sim, inputs: [Input; 4]) -> () {
             s.players[i].z = q.z
             s.players[i].face_x = s.players[i].dodge_dx
             s.players[i].face_z = s.players[i].dodge_dz
+            s.players[i].walk_phase = wrap_walk(s.players[i].walk_phase + step * 2.6)
             continue
         }
 
@@ -128,11 +136,21 @@ pub fn update_players(mut s: Sim, inputs: [Input; 4]) -> () {
         }
         let kx = s.players[i].kx
         let kz = s.players[i].kz
-        let nx = s.players[i].x + mx + kx * DT
-        let nz = s.players[i].z + mz + kz * DT
+        let oldx = s.players[i].x
+        let oldz = s.players[i].z
+        let nx = oldx + mx + kx * DT
+        let nz = oldz + mz + kz * DT
         let q = collide_player(s, nx, nz, PLAYER_RADIUS)
         s.players[i].x = q.x
         s.players[i].z = q.z
+        let moved_x = q.x - oldx
+        let moved_z = q.z - oldz
+        let moved = std.f32.sqrt(moved_x * moved_x + moved_z * moved_z)
+        if moved > 0.0005 {
+            s.players[i].walk_phase = wrap_walk(s.players[i].walk_phase + moved * 2.6)
+        } else {
+            s.players[i].walk_phase = 0.0
+        }
         let decay = clampf(PLAYER_KNOCK_DECAY * DT, 0.0, 1.0)
         s.players[i].kx = kx - kx * decay
         s.players[i].kz = kz - kz * decay

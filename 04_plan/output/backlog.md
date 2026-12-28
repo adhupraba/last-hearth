@@ -81,16 +81,27 @@ Dependencies by id. Items are atomic enough for one worktree/branch.
 | M5-2 | director | Final docs sync + CHANGELOG + status.md + tag v0.1.0 | M5-1 | tag exists | todo |
 | M5-3 | qa | Final solo + co-op playtest reports; triage bug log | M5-1 | report | todo |
 
-## Status roll-up — 2026-12-28
+## Status roll-up — 2026-12-29
 
-**Done (on `main`):** M0-1, M0-2, M0-3, M0-4, M0-5 · M1-1 … M1-20 (core sim, renderer, client shell,
-web host, solo playtest) · M2-1 … M2-15 except browser-campaign breadth (full rules sim + audio
-bake + all solo screens + playtest flows done; nights 2–12 not yet browser-playtested) ·
-M3-1 (title diorama + palette), M3-2 partially (browser audio wired; native shim not).
-**In progress:** M4-1 … M4-5 on the `coop` branch (Netcode seat).
-**Pending:** M3-4/M3-6 (campaign bot browser run + bug bash round 2), M5-1 … M5-3 (full matrix,
-final docs, tag `v0.1.0`).
-**Not started (gated):** Android/iOS (post-v1), native audio shim (miniaudio), WebGPU triangle port.
+**Done (v0.1.0, tagged):** M0-1 … M0-5 · M1-1 … M1-20 · M2-1 … M2-15 (full solo game, audio bake,
+all solo screens, solo playtest flows) · M3-1, M3-2 (browser audio; native shim not vendored),
+M3-3 (perf notes; 500-zombie stress in core tests) · M3-4 (campaign bot + boss nights in core
+tests) · M4-1 … M4-5 (crew server, net client, remote loop, 2-client Chrome flow) · M5-1 … M5-3
+(full `ci_local.sh` matrix, docs sync, tag `v0.1.0`) · browser renderer pivot to pre-rendered 3D
+sprites (`web/models.js` + `web/world.js`, `lh.render.build_world_ops`).
 
-Test counts: 196 workspace tests green on `main` (core 130, render 40, audio 14 + bake 7, client 6,
-webprobe 2, misc). Browser flows green: `smoke`, `title`, `night1`, `save`, `codex`, `fail`.
+## Post-v0.1.0 hardening (v0.1.1)
+
+| Id | Owner | Item | Acceptance | Status |
+|---|---|---|---|---|
+| H1 | qa | Browser campaign breadth: `boss` flow (night 4 + Butcher boss to Dawn, advance to 5) and `rail` flow (Old Rail map, night 5, wave 1 fight) | both flows green in `ci_local.sh`; screenshots committed | done |
+| H2 | qa | `test_hooks` fixes: negative `f2` coords (invalid JSON on Old Rail), expose `map` | rail/co-op flows parse state on all maps | done |
+| H3 | netcode | Server hardening: corrupt crew file quarantined to `<CODE>.corrupt`; idle rooms swept after 10 min without connections; crew files reload lazily | 3 new server tests; http tests green | done |
+| H4 | netcode | Client auto-reconnect after server restart (401/"bad token" → rejoin by crew code + name, back to lobby, fresh token) | client unit test + coop flow kills/restarts server and both tabs rejoin | done |
+| H5 | qa | 4-player crew start/sync API test; coop flow now 42 checks | `blood test` 218 green; `playtest_coop.mjs` green | done |
+| H6 | art | 4-frame walk cycles for Wardens (gun/melee), 4 zombie kinds and 3 bosses (player `walk_phase` in sim/protocol/snapshot); weathering pass on static sprites (grain, rain/rust streaks, base grime, top sheen) | atlas bake ~1.8 s; night1/boss/rail/coop flows green | done |
+| H7 | director | Full CI matrix incl. `boss` + `rail` + `coop`; docs/screenshots refreshed; tag `v0.1.1` | `ci_local.sh` PASS; tag pushed | done |
+
+**Still open / next:** native desktop parity (window run, 3D world renderer port, native audio
+host, native co-op transport), co-op background-tab UX + snapshot size trim, full 12-night
+human-like balance pass, audio payload trim (9.5 MB → 3.5 MB), Android/iOS (gated).

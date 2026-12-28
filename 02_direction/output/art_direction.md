@@ -4,8 +4,9 @@
 > The browser client renders the world with a **software 3D model baker** (`web/models.js`):
 > every object is a real 3D mesh built from primitives (ellipsoids, tapered limbs, subdivided
 > boxes, gabled roof prisms) and rasterised with key + fill + bounce lighting and 2x
-> supersampling into anti-aliased sprite sheets (8 compass directions for units; 2-frame lunge
-> cycle for zombies/bosses; single lit bake for static props/structures). `web/world.js`
+> supersampling into anti-aliased sprite sheets (8 compass directions for units, 4-frame stride
+> cycles for Wardens, zombies and bosses; single lit bake for static props/structures with a
+> weathering pass: grain speckle, rain/rust streaks, base grime and top sheen). `web/world.js`
 > composites the 3D-lit sprites over procedural ground textures with soft shadows, rotated
 > autogun barrel, animated Hearth fire, additive lights, moonlit night grade, fog and vignette.
 > The sprite list covers 4 Warden classes (gun / melee / downed), 4 zombie kinds + 3 bosses,

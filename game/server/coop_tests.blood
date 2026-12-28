@@ -604,3 +604,133 @@ test "crew reloads from disk after a restart and reclaims the host slot" {
         assert !st2.rooms[0].slots[1].connected
     }
 }
+
+test "corrupt crew file is quarantined and its code is freed" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("lh-corrupt-")?
+        defer td.close_quiet()
+        let dir = td.path().clone()
+        std.sys.Fs.make_dir_all(crew_dir(dir)) ?? ()
+        std.sys.Fs.write(crew_path(dir, "ABCE"), std.bytes.of_str("{ not a save")) ?? ()
+        assert crew_file_exists(dir, "ABCE")
+        assert load_crew(dir, "ABCE") is .None
+        // moved aside: original gone, .corrupt holds the placeholder, not retried
+        assert !crew_file_exists(dir, "ABCE")
+        let q = std.sys.Fs.read_text(corrupt_path(dir, "ABCE")) ?? ""
+        assert q.len() > 0u64
+        assert load_crew(dir, "ABCE") is .None
+        // a valid save with the same code loads again
+        let st = test_store(dir)
+        let t = 1_000_000_000_000u64
+        let cr = do_act(mut st, "{\"action\":\"create\",\"name\":\"Warden\",\"difficulty\":1}", t)
+        assert cr.status == 200u16
+        let code = code_of(cr.body)
+        let st2 = test_store(dir)
+        let jn = do_act(mut st2, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"Tess\"}", t)
+        assert jn.status == 200u16
+        assert load_crew(dir, code) is .Some(_)
+    }
+}
+
+test "idle rooms are swept after everyone leaves but crews reload from disk" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("lh-sweep-")?
+        defer td.close_quiet()
+        let dir = td.path().clone()
+        let st = test_store(dir)
+        let t0 = 1_000_000_000_000u64
+        let cr = do_act(mut st, "{\"action\":\"create\",\"name\":\"Warden\",\"difficulty\":1}", t0)
+        let code = code_of(cr.body)
+        let ta = token_of(cr.body)
+        let jn = do_act(mut st, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"Tess\"}", t0)
+        assert jn.status == 200u16
+        // connected rooms survive the sweep
+        sweep_idle_rooms(mut st, t0 + ROOM_IDLE_NS * 2u64)
+        assert st.rooms.len() == 1u64
+        // both leave; a short idle period keeps the room
+        assert do_act(mut st, "{\"action\":\"leave\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\"}", t0).status == 200u16
+        assert do_act(mut st, "{\"action\":\"leave\",\"code\":\"$code\",\"member\":1,\"token\":\"${hex_u64(token_of(jn.body))}\"}", t0).status == 200u16
+        sweep_idle_rooms(mut st, t0 + 1000u64)
+        assert st.rooms.len() == 1u64
+        // long idle: an unrelated action sweeps the room, but the crew file remains
+        let t1 = t0 + ROOM_IDLE_NS + 5_000_000_000u64
+        let other = do_act(mut st, "{\"action\":\"create\",\"name\":\"Nova\",\"difficulty\":1}", t1)
+        assert other.status == 200u16
+        assert st.rooms.len() == 1u64 && st.rooms[0].code != code
+        assert crew_file_exists(dir, code)
+        // joining the old code loads it lazily from disk with the saved roster
+        let back = do_act(mut st, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"Tess\"}", t1)
+        assert back.status == 200u16
+        let st_has = false
+        for i in 0..st.rooms.len() { if st.rooms[i].code == code { st_has = true } }
+        assert st_has
+        assert load_crew(dir, code) is .Some(c) && c.members.len() == 2u64
+    }
+}
+
+test "four-player crew starts and every member gets snapshots" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("lh-four-")?
+        defer td.close_quiet()
+        let dir = td.path().clone()
+        let st = test_store(dir)
+        let t = 1_000_000_000_000u64
+        let cr = do_act(mut st, "{\"action\":\"create\",\"name\":\"Warden\",\"difficulty\":1}", t)
+        let code = code_of(cr.body)
+        let t0 = token_of(cr.body)
+        let t1 = token_of(do_act(mut st, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"Tess\"}", t).body)
+        let t2 = token_of(do_act(mut st, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"Rook\"}", t).body)
+        let t3 = token_of(do_act(mut st, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"Moss\"}", t).body)
+        // fifth member is refused
+        assert do_act(mut st, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"Fifth\"}", t).status == 409u16
+        assert st.rooms[0].slots.len() == 4u64
+        let toks = [t0, t1, t2, t3]
+        for i in 0..4u64 {
+            let r = do_act(mut st, "{\"action\":\"ready\",\"code\":\"$code\",\"member\":$i,\"token\":\"${hex_u64(toks[i])}\",\"on\":true}", t)
+            assert r.status == 200u16
+        }
+        let go = do_act(mut st, "{\"action\":\"start\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(t0)}\"}", t)
+        assert go.status == 200u16
+        assert st.rooms[0].phase == PHASE_PLAYING
+        assert st.rooms[0].sim.player_count == 4u8
+        // each member's sync returns a snapshot frame (magic + kind 2)
+        for i in 0..4u64 {
+            let now = t + 33_333_334u64 * (i + 1u64)
+            let frame = do_sync(mut st, sync_req(code.clone(), i.to_u8(), toks[i]), now)
+            assert frame.len() > 8u64
+            assert frame_kind(frame) == RESP_KIND_SNAPSHOT
+        }
+    }
+}
+
+test "sync edges queued between step boundaries are not lost" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("lh-edge-")?
+        defer td.close_quiet()
+        let dir = td.path().clone()
+        let st = test_store(dir)
+        let t0 = 1_000_000_000_000u64
+        let cr = do_act(mut st, "{\"action\":\"create\",\"name\":\"Warden\",\"difficulty\":1}", t0)
+        let code = code_of(cr.body)
+        let ta = token_of(cr.body)
+        let jn = do_act(mut st, "{\"action\":\"join\",\"code\":\"$code\",\"name\":\"Tess\"}", t0)
+        let tb = token_of(jn.body)
+        set_ready_both(mut st, code, ta, tb, t0)
+        assert do_act(mut st, "{\"action\":\"start\",\"code\":\"$code\",\"member\":0,\"token\":\"${hex_u64(ta)}\"}", t0).status == 200u16
+        // align to a step boundary (t0 sync = no step)
+        let _f0 = do_sync(mut st, sync_req(code.clone(), 0u8, ta), t0)
+        assert st.rooms[0].sim.tick == 0u32
+        // ready edge arrives mid-interval: too early for a step
+        let mut_ready = sync_req(code.clone(), 0u8, ta)
+        mut_ready.ready = true
+        let _f1 = do_sync(mut st, mut_ready, t0 + 5_000_000u64)
+        assert st.rooms[0].sim.tick == 0u32
+        // next sync clears ready on the wire but the queued edge must still toggle at the step
+        let _f2 = do_sync(mut st, sync_req(code.clone(), 0u8, ta), t0 + 40_000_000u64)
+        assert st.rooms[0].sim.tick >= 1u32
+        assert st.rooms[0].sim.players[0].ready
+        // edges are cleared once consumed: another step does not toggle again
+        let _f3 = do_sync(mut st, sync_req(code.clone(), 0u8, ta), t0 + 80_000_000u64)
+        assert st.rooms[0].sim.players[0].ready
+    }
+}

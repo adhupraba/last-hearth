@@ -256,6 +256,7 @@ priv fn enc_player(mut out: Vec<u8>, p: Player) -> () {
     enc_f32(mut out, p.kz)
     enc_f32(mut out, p.face_x)
     enc_f32(mut out, p.face_z)
+    enc_f32(mut out, p.walk_phase)
     enc_i32(mut out, p.hp)
     enc_i32(mut out, p.max_hp)
     enc_f32(mut out, p.armor)
@@ -303,6 +304,7 @@ priv fn dec_player(b: [u8], mut i: u64) -> Player fails { SnapError } {
     p.kz = dec_f32(b, mut i)?
     p.face_x = dec_f32(b, mut i)?
     p.face_z = dec_f32(b, mut i)?
+    p.walk_phase = dec_f32(b, mut i)?
     p.hp = dec_i32(b, mut i)?
     p.max_hp = dec_i32(b, mut i)?
     p.armor = dec_f32(b, mut i)?
@@ -338,7 +340,7 @@ priv fn dec_player(b: [u8], mut i: u64) -> Player fails { SnapError } {
     p.interact_t = dec_f32(b, mut i)?
     p.repair_credit = dec_f32(b, mut i)?
     chk_pos(p.x)?; chk_pos(p.z)?
-    chk_finite(p.kx)?; chk_finite(p.kz)?; chk_finite(p.face_x)?; chk_finite(p.face_z)?
+    chk_finite(p.kx)?; chk_finite(p.kz)?; chk_finite(p.face_x)?; chk_finite(p.face_z)?; chk_finite(p.walk_phase)?
     chk_finite(p.armor)?; chk_finite(p.speed)?; chk_finite(p.bleedout)?; chk_finite(p.revive_prog)?
     chk_finite(p.medkit_t)?; chk_finite(p.ability_cd)?; chk_finite(p.ability_cd_max)?
     chk_finite(p.ability_t)?; chk_finite(p.ability_dur)?; chk_finite(p.dodge_t)?; chk_finite(p.dodge_cd)?

@@ -29,9 +29,12 @@ fn json_bool(b: bool) -> str {
 }
 
 fn f2(x: f32) -> str {
-    let t = (x * 10.0 + 0.5).to_i32()
+    let neg = x < -0.05
+    let ax = if neg { -x } else { x }
+    let t = (ax * 10.0 + 0.5).to_i32()
     let w = t / 10
     let d = t % 10
+    if neg { return "-$w.$d" }
     "$w.$d"
 }
 
@@ -42,7 +45,7 @@ pub fn test_state_json(s: App) -> str {
         let sv = s.save
         let mi = s.crew_member.to_u64()
         if s.coop_mode && mi >= sv.members.len() { mi = 0u64 }
-        j.push(",\"campaign_night\":${sv.campaign_night},\"scrap_bank\":${sv.scrap_bank},\"night_pick\":${s.night_pick},\"endless\":${json_bool(sv.endless_unlocked)},\"has_pending\":${json_bool(sv.members.len() > 0u64 && sv.members[mi].pending_picks > 0u8)}")
+        j.push(",\"crew_rev\":${s.crew_rev},\"campaign_night\":${sv.campaign_night},\"scrap_bank\":${sv.scrap_bank},\"night_pick\":${s.night_pick},\"endless\":${json_bool(sv.endless_unlocked)},\"has_pending\":${json_bool(sv.members.len() > 0u64 && sv.members[mi].pending_picks > 0u8)}")
         if sv.members.len() > 0u64 {
             j.push(",\"level\":${sv.members[mi].level},\"pending_picks\":${sv.members[mi].pending_picks},\"class_id\":${sv.members[mi].class_id},\"cards\":${sv.members[mi].cards.len()}")
         }
@@ -51,6 +54,7 @@ pub fn test_state_json(s: App) -> str {
     j.push(",\"offers\":[${s.offers[0]},${s.offers[1]},${s.offers[2]}]")
     j.push(",\"dawn_night\":${s.dawn_night},\"dawn_kills\":${s.dawn_kills},\"defeat_reason\":${s.defeat_reason}")
     j.push(",\"build_open\":${json_bool(s.build_open)},\"paused\":${json_bool(s.paused)},\"fps\":${s.fps_value.to_u32()}")
+    j.push(",\"pak\":${s.pending_action_kind},\"paid\":\"${s.pending_action_id}\",\"dl\":${s.dawn_lock}")
     let conn = 0u32
     for i in 0..s.crew_members.len() {
         if s.crew_members[i].connected { conn += 1u32 }
@@ -61,7 +65,7 @@ pub fn test_state_json(s: App) -> str {
     j.push(",\"coop_mode\":${json_bool(s.coop_mode)},\"crew_code\":\"${s.crew_code}\",\"crew_member\":${s.crew_member},\"crew_phase\":${s.crew_phase},\"crew_phase_name\":\"${coop_phase_name(s.crew_phase)}\",\"crew_night\":${s.crew_night},\"coop_busy\":${json_bool(s.coop_busy)},\"coop_error\":\"${s.coop_error}\",\"join_code\":\"${s.join_code}\",\"coop_members\":${s.crew_members.len()},\"crew_connected\":${conn},\"my_ready\":${json_bool(my_ready)},\"my_name\":\"${coop_member_name(s)}\",\"sync_tick\":${s.last_snapshot_tick},\"has_snapshot\":${json_bool(s.has_snapshot)}")
     if s.has_sim {
         let sim = s.sim
-        j.push(",\"phase\":\"${phase_name(sim.phase)}\",\"outcome\":${sim.outcome},\"night\":${sim.night},\"tick\":${sim.tick}")
+        j.push(",\"phase\":\"${phase_name(sim.phase)}\",\"outcome\":${sim.outcome},\"night\":${sim.night},\"map\":${sim.map_id},\"tick\":${sim.tick}")
         j.push(",\"scrap\":${sim.scrap},\"hearth_hp\":${sim.hearth_hp},\"hearth_max\":${sim.hearth_max},\"kills\":${sim.kills}")
         j.push(",\"wave\":${sim.wave.wave},\"wave_state\":${sim.wave.state},\"boss\":${json_bool(sim.boss_alive)},\"day_left\":${sim.day_ticks_left}")
         let pi = self_ix(s).to_u64()

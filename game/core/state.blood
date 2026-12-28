@@ -123,6 +123,7 @@ pub struct Player {
     pub kz: f32 = 0.0
     pub face_x: f32 = 1.0
     pub face_z: f32 = 0.0
+    pub walk_phase: f32 = 0.0   // stride phase (radians, 0..2pi) while moving (render)
     pub hp: i32 = 100
     pub max_hp: i32 = 100
     pub armor: f32 = 0.0

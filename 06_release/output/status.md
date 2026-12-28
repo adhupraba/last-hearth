@@ -1,6 +1,6 @@
 # Status — LAST HEARTH
 
-_Last updated: 2026-12-29 · solo + co-op playable; pre-rendered 3D browser renderer; tagged `v0.1.0`._
+_Last updated: 2026-12-29 · solo + co-op playable; pre-rendered 3D browser renderer; tagged `v0.1.1`._
 
 ## Milestone
 
@@ -12,6 +12,7 @@ _Last updated: 2026-12-29 · solo + co-op playable; pre-rendered 3D browser rend
 | M3 Polish & feel | **in progress** | title diorama, FX, adaptive music + SFX wired; remaining: balance tuning beyond night 1, codex polish |
 | M4 Co-op | **done** (merged from `coop`) | `_tools/playtest_coop.mjs`: 38 checks, 19 shots, 0 console/page errors |
 | M5 Release candidate | **done** | full `ci_local.sh` matrix green (incl. co-op flow) + tag `v0.1.0` |
+| Post-v0.1.1 hardening | **done** | campaign flows `boss`/`rail`, co-op auto-reconnect + server hardening, 4-frame walk cycles, weathering |
 
 ## What works right now (on `main`)
 
@@ -60,9 +61,16 @@ _Last updated: 2026-12-29 · solo + co-op playable; pre-rendered 3D browser rend
   (`DATA_DIR/crews/*.json`), static web+assets serving.
 - Client: crew lobby (code, 4 slots, class cycle, ready, start, leave), 25 Hz snapshot sync,
   remote game loop (own member HUD, co-op tag, retry/leave, dawn picks per member, host Next),
-  solo save backup on entering co-op. Two-client headless-Chrome flow passes (38 checks, 19 shots).
-- Limits: background tabs throttle sync to ~1 Hz; manual reconnect after server restart; no TLS;
-  native build shows a server-required notice (co-op is browser-first). Details: `coop.md`.
+  solo save backup on entering co-op, **auto-reconnect** after a server restart (`ACT_REJOIN`:
+  401/bad token → join by crew code + name → fresh token → lobby). Two-client headless-Chrome
+  flow passes (42 checks, 20 shots, incl. killing + respawning the server mid-session).
+- Server hardening: corrupt crew files quarantined to `<CODE>.corrupt`; idle rooms (10 min with
+  everyone gone) swept from memory (crew files stay on disk); 4-player crew start/sync tested.
+- Co-op sync fixes: `pick_card` reply offers wire format (`{a,b,c}` — previously failed to decode,
+  causing duplicate picks/412); crew `rev` guard against stale replies; `merge_pending_input`
+  preserves one-shot input edges across step boundaries; 0.8 s Dawn pick lock in co-op.
+- Limits: background tabs throttle sync to ~1 Hz; no TLS; native build shows a server-required
+  notice (co-op is browser-first); snapshot payload above the 6 KB stretch target. Details: `coop.md`.
 
 ## Automated checks (last run on `main`)
 
@@ -70,11 +78,11 @@ _Last updated: 2026-12-29 · solo + co-op playable; pre-rendered 3D browser rend
 |---|---|---|
 | docs links | `python3 -I _tools/links.py` | pass |
 | Blood check | `cd game && blood check` | `ok: check` |
-| Blood tests | `cd game && blood test` | `214 passed, 0 failed` |
+| Blood tests | `cd game && blood test` | `221 passed, 0 failed` |
 | web build | `bash _tools/build_web.sh` | `web/last-hearth.wasm` ~1.9 MB raw / 0.65 MB gzip |
 | native build | `cd game && blood build lh.client.main -o ../build/last-hearth` | ok |
-| browser flows | `node _tools/playtest_web.mjs --flow <name>` | `smoke`, `title`, `night1`, `save`, `codex`, `fail` all pass, 0 console/page errors; night 1 bot run reports 53–60 fps through all 3 waves |
-| browser co-op flow | `node _tools/playtest_coop.mjs` | 38 checks, 19 shots, 0 console/page errors |
+| browser flows | `node _tools/playtest_web.mjs --flow <name>` | `smoke`, `title`, `save`, `codex`, `fail`, `night1`, `boss`, `rail` all pass, 0 console/page errors; night 1 bot run reaches Dawn (43 kills); `boss` clears night 4 (Butcher, 50 kills) into night 5; `rail` fights wave 1 on Old Rail |
+| browser co-op flow | `node _tools/playtest_coop.mjs` | 42 checks, 20 shots, 0 console/page errors (incl. server restart → auto-reconnect) |
 
 ## Known gaps / limitations (honest list)
 
@@ -82,8 +90,9 @@ _Last updated: 2026-12-29 · solo + co-op playable; pre-rendered 3D browser rend
 - **Native window** not verifiable here (missing wgpu-native/XKB dev packages; no sudo). The
   binary builds; macOS/Windows are source-compatible only (untested).
 - **Renderer** (browser): pre-rendered 3D sprite pipeline — `web/models.js` (software 3D mesh
-  baker, ~0.7 s boot, 48 sprite keys: 4 Warden classes × gun/melee/downed × 8 dirs, 4 zombie
-  kinds + 3 bosses × 8 dirs × 2 frames, structures/props/houses/trees/cars/containers) and
+  baker, ~1.8 s boot with 4-frame cycles, 48 sprite keys: 4 Warden classes × gun/melee × 8 dirs
+  × 4 stride frames + downed, 4 zombie kinds + 3 bosses × 8 dirs × 4 stride frames,
+  structures/props/houses/trees/cars/containers with a grain/streak weathering pass) and
   `web/world.js` (`WorldView`: affine procedural ground, soft shadows, painter-sorted sprites,
   rotated 3D autogun barrel, animated Hearth fire, additive lights, moonlit night grade, fog,
   vignette). Blood's `ui` layer draws HUD/menus + vector FX via `build_overlay`. Native builds
@@ -106,5 +115,7 @@ bash _tools/studio_check.sh          # doc links + blood check/test
 bash _tools/ci_local.sh              # full matrix (docs, check, test, web, native, smoke)
 bash _tools/build_web.sh             # -> web/last-hearth.wasm
 node _tools/playtest_web.mjs --flow night1
+node _tools/playtest_web.mjs --flow boss   # night 4 boss night to Dawn
+node _tools/playtest_web.mjs --flow rail   # night 5 Old Rail
 node _tools/playtest_coop.mjs        # two-tab co-op flow (builds server if missing)
 ```

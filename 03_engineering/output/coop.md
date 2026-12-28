@@ -218,3 +218,51 @@ persist nothing, phase → defeat.
 - **Native co-op** is a stub (browser-first); solo native build still passes.
 - **No TLS/accounts**: use Caddy/nginx in front for anything beyond localhost; crew codes +
   tokens are the only access control.
+
+## Hardening (v0.1.1)
+
+- **Auto-reconnect after a server restart** — rooms and tokens are per-process, so a restarted
+  server answers every old token with `401 bad token` (actions) or a kind-1 JSON frame
+  `{"error":"bad token"}` (sync). The client (`net_client.blood`) detects this on action, lobby
+  and sync replies and sends `ACT_REJOIN`: a normal `join` action using its stored crew code and
+  member name. The server reloads the crew from `DATA_DIR/crews/<CODE>.json`, matches the slot by
+  name (same rule as drop-in rejoin), issues a fresh token and returns the crew; the client
+  stores the token, resets to the lobby phase and resumes lobby polling. `playtest_coop.mjs`
+  kills and respawns the server binary mid-session and asserts both tabs reconnect with the same
+  seats/code, `campaign_night=2` and the saved class.
+- **Corrupt crew quarantine** — `load_crew` moves a file that fails `save_decode` aside to
+  `crews/<CODE>.corrupt` so it is not retried on every request and the code becomes available
+  again; a fresh crew with that code loads normally.
+- **Idle room sweep** — `sweep_idle_rooms` runs at the start of every action/sync and drops
+  in-memory rooms with no connected members for more than `ROOM_IDLE_NS` (10 min) since the last
+  contact. Crew files stay on disk and are loaded lazily by `ensure_room` on the next request.
+- **4-player coverage** — a server test starts a 4-member crew and checks every member receives
+  snapshot frames.
+- Still open: snapshot size (above the 6 KB target), background-tab sync throttling (real users
+  sync at ~1 Hz while the tab is hidden), TLS (front with a reverse proxy), >48 KB snapshot guard
+  in the web bridge.
+
+### Card-pick sync bug fixed (v0.1.1)
+
+The co-op flow intermittently logged a browser `412 no pending picks` and failed its
+"no console errors" check. Root causes (all fixed):
+
+- **Pick reply never decoded.** `pick_card` responded with `"offers":[a,b,c]` (array) while the
+  client `PickReply` expects `offers: {a,b,c}` — the JSON decode failed on every pick reply, so
+  clients only caught up when the 400 ms idle sync arrived, and could press again in between.
+  The reply now uses the object form, covered by the client test "coop pick reply applies crew
+  and offers with a newer revision".
+- **Out-of-order replies could roll back crew state.** Every crew-changing reply now carries a
+  monotonic `rev` (`crew_rev`); the client applies a crew payload only if `rev` is at least the
+  last one seen (`apply_crew_if_newer`). Stale lobby polls and idle syncs are dropped.
+- **Input edges lost between step boundaries.** `handle_sync` overwrote the pending input each
+  sync; a ready/ability/dodge/build edge that arrived between 30 Hz steps was erased by the next
+  sync before the step ran. `merge_pending_input` now accumulates one-shot edges (ready XORs,
+  ability/dodge/medkit/swap/interact OR, build choice kept until consumed); tested by "sync edges
+  queued between step boundaries are not lost".
+- **Combat clicks picked Dawn cards.** With the Dawn screen popping up mid-fight, a held mouse
+  click could land on a card button. Co-op Dawn now ignores pick input for 4 Dawn ticks
+  (~800 ms, `dawn_lock`), and `playtest_coop.mjs` releases the mouse in a neutral corner and
+  waits for `dl === 0` before pressing pick keys. The flow also releases both keys together via
+  `Promise.all` and waits for `coop_busy` to clear before re-reading state, and records
+  `actionLog` + `httpErrors` in its report for diagnostics.

@@ -19,6 +19,7 @@ pub const ACT_START: u8 = 5u8
 pub const ACT_PICK: u8 = 6u8
 pub const ACT_NEXT: u8 = 7u8
 pub const ACT_RETRY: u8 = 8u8
+pub const ACT_REJOIN: u8 = 9u8
 
 pub const NET_SYNC_MAGIC: u16 = 0x4C48u16
 pub const NET_SYNC_VERSION: u8 = 1u8
@@ -78,18 +79,21 @@ pub struct CrewReply {
     pub code: str = "",
     pub member: u8 = 0u8,
     pub token: str = "",
+    pub rev: u64 = 0u64,
     pub crew: lh.core.RunSave = lh.core.RunSave {},
 }
 
 @derive(std.Json)
 pub struct CrewOnlyReply {
     pub ok: bool = false,
+    pub rev: u64 = 0u64,
     pub crew: lh.core.RunSave = lh.core.RunSave {},
 }
 
 @derive(std.Json)
 pub struct PickReply {
     pub ok: bool = false,
+    pub rev: u64 = 0u64,
     pub offers: CoopOffers = CoopOffers {},
     pub crew: lh.core.RunSave = lh.core.RunSave {},
 }
@@ -105,6 +109,7 @@ pub struct LobbyReply {
     pub code: str = "",
     pub phase: str = "",
     pub night: u8 = 1u8,
+    pub rev: u64 = 0u64,
     pub members: Vec<CoopMember> = [],
     pub crew: lh.core.RunSave = lh.core.RunSave {},
 }
@@ -132,6 +137,7 @@ pub struct CoopDefeatMsg {
 pub struct SyncIdleMsg {
     pub phase: str = "",
     pub night: u8 = 1u8,
+    pub rev: u64 = 0u64,
     pub offers: Vec<CoopOffers> = [],
     pub crew: lh.core.RunSave = lh.core.RunSave {},
     pub dawn: CoopDawnMsg = CoopDawnMsg {},
@@ -410,6 +416,20 @@ pub fn coop_send_retry(mut s: App) {
     begin_action(mut s, ACT_RETRY)
 }
 
+/// After a server restart the in-memory room and per-process tokens are gone. Reclaim our
+/// seat by joining with the same crew code + member name; the server reloads the crew file
+/// and hands us a fresh token. The reply lands as ACT_REJOIN (keeps us in co-op, back to lobby).
+pub fn coop_try_reconnect(mut s: App) {
+    if !s.web_mode || !s.coop_mode || s.crew_code.len() != 4u64 { return }
+    if s.pending_action_kind != ACT_NONE { return }
+    let mi = s.crew_member.to_u64()
+    let nm = if mi < s.save.members.len() { s.save.members[mi].name } else { "Warden" }
+    let nmj = std.json.encode(nm)
+    s.pending_body = "{\"action\":\"join\",\"code\":\"${s.crew_code}\",\"name\":${nmj}}"
+    begin_action(mut s, ACT_REJOIN)
+    s.coop_error = "Reconnecting to crew…"
+}
+
 pub fn coop_send_leave(mut s: App) {
     if !s.web_mode || !s.coop_mode { return }
     s.net_seq += 1u32
@@ -503,10 +523,15 @@ fn handle_lobby_reply(mut s: App, move r: HttpReply) {
     s.lobby_inflight = false
     if !s.coop_mode { return }
     if r.status != 200u16 {
-        if r.status == 0u16 { s.coop_error = "Crew server unreachable — retrying…" }
-        else {
+        if r.status == 0u16 {
+            s.coop_error = "Crew server unreachable — retrying…"
+        } else {
             let e = json_error_field(r.body_text)
-            s.coop_error = if e.len() > 0u64 { e } else { "Crew request failed (${r.status})" }
+            if r.status == 401u16 || e == "bad token" {
+                coop_try_reconnect(mut s)
+            } else {
+                s.coop_error = if e.len() > 0u64 { e } else { "Crew request failed (${r.status})" }
+            }
         }
         return
     }
@@ -515,7 +540,19 @@ fn handle_lobby_reply(mut s: App, move r: HttpReply) {
     apply_lobby_reply(mut s, move lr)
 }
 
+/// Applies a server crew snapshot only if it is at least as new as the one we hold.
+/// Out-of-order HTTP replies (e.g. a lobby poll or idle sync sent before a card pick)
+/// carry an older `rev` and must not roll back local crew/offers.
+fn apply_crew_if_newer(mut s: App, rev: u64, move crew: lh.core.RunSave) -> bool {
+    if rev < s.crew_rev { return false }
+    if rev > s.crew_rev { s.crew_rev = rev }
+    s.save = crew
+    true
+}
+
 fn apply_lobby_reply(mut s: App, move rep: LobbyReply) {
+    if rep.rev < s.crew_rev { return }
+    if rep.rev > s.crew_rev { s.crew_rev = rep.rev }
     s.save = rep.crew
     s.crew_night = rep.night
     s.crew_members = rep.members
@@ -544,11 +581,15 @@ fn handle_action_reply(mut s: App, move r: HttpReply) {
             s.coop_error = "Crew server unreachable — retrying…"
         } else {
             let e = json_error_field(r.body_text)
-            s.coop_error = if e.len() > 0u64 { e } else { "Crew request failed (${r.status})" }
-            if kind == ACT_JOIN && s.coop_error == "name already in use" && s.join_try < 5u8 {
-                s.join_try += 1u8
-                s.coop_error = ""
-                coop_send_join(mut s)
+            if (r.status == 401u16 || e == "bad token") && kind != ACT_JOIN && kind != ACT_CREATE && kind != ACT_REJOIN {
+                coop_try_reconnect(mut s)
+            } else {
+                s.coop_error = if e.len() > 0u64 { e } else { "Crew request failed (${r.status})" }
+                if kind == ACT_JOIN && s.coop_error == "name already in use" && s.join_try < 5u8 {
+                    s.join_try += 1u8
+                    s.coop_error = ""
+                    coop_send_join(mut s)
+                }
             }
         }
         return
@@ -568,6 +609,7 @@ fn handle_action_reply(mut s: App, move r: HttpReply) {
         s.crew_code = rep.code
         s.crew_member = rep.member
         s.crew_token = parse_hex_u64(rep.token) ?? 0u64
+        s.crew_rev = rep.rev
         s.crew_phase = COOP_PHASE_LOBBY
         s.crew_night = rep.crew.campaign_night
         s.save = rep.crew
@@ -581,13 +623,39 @@ fn handle_action_reply(mut s: App, move r: HttpReply) {
         s.screen = SCREEN_LOBBY
         s.coop_busy = false
         coop_send_lobby(mut s)
+    } else if kind == ACT_REJOIN {
+        let dec: Option<CrewReply> = try { Option.Some<CrewReply>(std.json.decode<CrewReply>(r.body_text)?) } catch { _ => Option.None }
+        let .Some(rep) = dec else { s.coop_error = "Bad crew reply"; return }
+        if !rep.ok || rep.code.len() != 4u64 { s.coop_error = "Bad crew reply"; return }
+        s.crew_code = rep.code
+        s.crew_member = rep.member
+        s.crew_token = parse_hex_u64(rep.token) ?? 0u64
+        s.crew_rev = rep.rev
+        s.crew_night = rep.crew.campaign_night
+        s.save = rep.crew
+        s.crew_phase = COOP_PHASE_LOBBY
+        s.crew_members = []
+        s.offers = [255, 255, 255]
+        s.has_sim = false
+        s.has_snapshot = false
+        s.last_snapshot_tick = 0u32
+        s.sync_inflight = false
+        s.lobby_inflight = false
+        s.last_lobby_send_ns = 0u64
+        s.paused = false
+        s.build_open = false
+        s.screen = SCREEN_LOBBY
+        s.coop_busy = false
+        s.coop_error = ""
+        coop_send_lobby(mut s)
     } else if kind == ACT_LOADOUT {
         let dec: Option<CrewOnlyReply> = try { Option.Some<CrewOnlyReply>(std.json.decode<CrewOnlyReply>(r.body_text)?) } catch { _ => Option.None }
         if dec is .Some(rep) {
-            s.save = rep.crew
-            let mi = s.crew_member.to_u64()
-            if mi < s.crew_members.len() && mi < s.save.members.len() {
-                s.crew_members[mi].class_id = s.save.members[mi].class_id
+            if apply_crew_if_newer(mut s, rep.rev, move rep.crew) {
+                let mi = s.crew_member.to_u64()
+                if mi < s.crew_members.len() && mi < s.save.members.len() {
+                    s.crew_members[mi].class_id = s.save.members[mi].class_id
+                }
             }
         }
     } else if kind == ACT_READY || kind == ACT_START {
@@ -596,12 +664,17 @@ fn handle_action_reply(mut s: App, move r: HttpReply) {
     } else if kind == ACT_PICK {
         let dec: Option<PickReply> = try { Option.Some<PickReply>(std.json.decode<PickReply>(r.body_text)?) } catch { _ => Option.None }
         if dec is .Some(rep) {
-            s.save = rep.crew
             let mi = s.crew_member.to_u64()
-            if mi < s.save.members.len() && s.save.members[mi].pending_picks == 0u8 {
-                s.offers = [255, 255, 255]
-            } else {
-                s.offers = [rep.offers.a, rep.offers.b, rep.offers.c]
+            let pend = if mi < rep.crew.members.len() { rep.crew.members[mi].pending_picks } else { 255u8 }
+            let oa = rep.offers.a
+            let ob = rep.offers.b
+            let oc = rep.offers.c
+            if apply_crew_if_newer(mut s, rep.rev, move rep.crew) {
+                if pend == 0u8 {
+                    s.offers = [255, 255, 255]
+                } else {
+                    s.offers = [oa, ob, oc]
+                }
             }
         }
     } else if kind == ACT_NEXT || kind == ACT_RETRY {
@@ -622,10 +695,12 @@ fn handle_sync_reply(mut s: App, move r: HttpReply) {
     s.sync_inflight = false
     if !s.coop_mode { return }
     if r.status != 200u16 {
-        if r.status == 0u16 { s.coop_error = "Crew server unreachable — retrying…" }
-        else {
+        if r.status == 0u16 {
+            s.coop_error = "Crew server unreachable — retrying…"
+        } else {
             let e = json_error_field(r.body_text)
-            s.coop_error = if e.len() > 0u64 { e } else { "Crew request failed (${r.status})" }
+            if r.status == 401u16 || e == "bad token" { coop_try_reconnect(mut s) }
+            else { s.coop_error = if e.len() > 0u64 { e } else { "Crew request failed (${r.status})" } }
         }
         return
     }
@@ -646,7 +721,8 @@ fn handle_sync_reply(mut s: App, move r: HttpReply) {
         let .Some(txt) = text else { return }
         let err = json_error_field(txt)
         if err.len() > 0u64 {
-            s.coop_error = err
+            if err == "bad token" { coop_try_reconnect(mut s) }
+            else { s.coop_error = err }
             return
         }
         let msg: Option<SyncIdleMsg> = try { Option.Some<SyncIdleMsg>(std.json.decode<SyncIdleMsg>(txt)?) } catch { _ => Option.None }
@@ -688,8 +764,10 @@ fn coop_consume_events(mut s: App) {
 }
 
 fn apply_sync_idle(mut s: App, move m: SyncIdleMsg) {
-    s.save = m.crew
-    s.crew_night = m.night
+    // Drop stale idle payloads (older crew revision than an action reply we already applied).
+    let applied = apply_crew_if_newer(mut s, m.rev, move m.crew)
+    let mi = s.crew_member.to_u64()
+    if applied { s.crew_night = m.night }
     if m.phase == "dawn" {
         s.crew_phase = COOP_PHASE_DAWN
         s.dawn_night = m.dawn.night
@@ -699,11 +777,12 @@ fn apply_sync_idle(mut s: App, move m: SyncIdleMsg) {
         s.dawn_unlock = m.dawn.unlock
         s.dawn_cleared_campaign = m.dawn.cleared
         s.dawn_time_s = m.dawn.time_s
-        s.offer_member = s.crew_member.to_u64()
-        s.offers = offers_for(m.offers, s.crew_member)
-        let mi = s.crew_member.to_u64()
-        if mi < s.save.members.len() && s.save.members[mi].pending_picks == 0u8 {
-            s.offers = [255, 255, 255]
+        if applied {
+            s.offer_member = s.crew_member.to_u64()
+            s.offers = offers_for(m.offers, s.crew_member)
+            if mi < s.save.members.len() && s.save.members[mi].pending_picks == 0u8 {
+                s.offers = [255, 255, 255]
+            }
         }
         if s.screen != SCREEN_DAWN {
             s.has_sim = false
@@ -713,6 +792,7 @@ fn apply_sync_idle(mut s: App, move m: SyncIdleMsg) {
             s.fire_hold = false
             s.walk_hold = false
             s.screen = SCREEN_DAWN
+            s.dawn_lock = 4u8   // ~800 ms at the 200 ms Dawn-screen tick
             audio_play_dawn(mut s)
         }
         s.coop_error = ""

@@ -627,7 +627,9 @@ export class WorldView {
     if (!unit) return
     const dir = this.dirOf((sp.fx || 0) / 100, (sp.fz || 0) / 100)
     const atk = (sp.atk | 0) / 1000
-    const frame = atk > 0.3 ? 1 : 0
+    const wp = sp.wp || 0
+    const walkF = wp > 0.05 ? Math.floor((wp / (Math.PI / 2)) + 0.5) % 4 : 0
+    const frame = atk > 0.3 ? 1 : walkF
     const el = sp.el === 1, en = sp.en === 1
     const fl = Math.min(1, (sp.fl | 0) / 1000)
     const hero = zk === 4 ? 1.06 : (zk === 3 ? 1.16 : 1.28)
@@ -644,6 +646,8 @@ export class WorldView {
     const alpha = (sp.al | 0) / 1000
     const fl = Math.min(1, (sp.fl | 0) / 1000)
     const dir = sp.k === 'pdown' ? 0 : this.dirOf((sp.fx || 0) / 100, (sp.fz || 0) / 100)
+    const wp = sp.wp || 0
+    const pframe = sp.k === 'pdown' ? 0 : (wp > 0.05 ? Math.floor((wp / (Math.PI / 2)) + 0.5) % 4 : 0)
     if (sp.ab === 1) {
       // ability aura on the ground
       c.save(); c.globalCompositeOperation = 'lighter'
@@ -653,7 +657,7 @@ export class WorldView {
       c.fillStyle = g; c.beginPath(); c.arc(0, 0, 2.2 * s * BAKE_PPM, 0, Math.PI * 2); c.fill()
       c.restore()
     }
-    this.drawUnit(c, unit, sx, sy, s, dir, 0, alpha, fl, 0, sp.k === 'pdown' ? 1.1 : 1.34, 0, 0.36 * (dark || 0))
+    this.drawUnit(c, unit, sx, sy, s, dir, pframe, alpha, fl, 0, sp.k === 'pdown' ? 1.1 : 1.34, 0, 0.36 * (dark || 0))
   }
 
   drawAutogun(c, sp, sx, sy, s) {

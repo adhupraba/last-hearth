@@ -69,7 +69,7 @@ pub fn draw_title(s: App, mut v: ui.View<Msg>) {
                 }
             }
             v.row("foot", ui.Box { w: .Fill, justify: .SpaceBetween, align: .End }) { mut v =>
-                v.text("ver", "v0.1.0 · Last Hearth · Blood 0.0.25", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_REGULAR))
+                v.text("ver", "v0.1.1 · Last Hearth · Blood 0.0.25", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_REGULAR))
                 v.text("stat", "A co-op zombie survival RPG", st_text_a(mut v, C_BONE_DIM, 0.7, 12.0, ui.FACE_REGULAR))
             }
         }

@@ -50,3 +50,41 @@ layer still draws HUD/menus and all vector FX (`build_overlay`).
   car/container footprints use dedicated baked variants.
 - **Known limits unchanged:** co-op background tabs sync at ~1 Hz until focused; native window
   and native audio are unverifiable on this box; Android/iOS deferred past v0.1.0.
+
+---
+
+## Addendum — v0.1.1: campaign breadth, co-op hardening, animated 3D sprites
+
+- **New flows in `_tools/playtest_web.mjs`:**
+  - `boss` — seeds a night-4 save (Ranger, level 12, 650 scrap, maxed card build), enters night 4,
+    builds 3 Autoguns + Generator, fights through the Butcher boss (boss bar + spawn seen) to
+    **Dawn** (50 kills, Hearth 1000), resolves card picks, briefs night 5 (Old Rail).
+  - `rail` — seeds night 5, verifies the Old Rail map (`map=1`) renders with container stacks,
+    readies up, fights wave 1 at night (max 7 zombies on screen) and captures day/night shots.
+- **Co-op flow (`playtest_coop.mjs`)** extended to **42 checks / 20 shots**: after leave → rejoin,
+  the test kills and respawns the server binary; both tabs auto-reconnect via `ACT_REJOIN`
+  (same seats, same crew code, `campaign_night=2`, saved class preserved, lobby reconnected).
+- **Renderer:** 4-frame walk cycles for all Wardens (gun/melee), 4 zombie kinds and 3 bosses
+  (`Player.walk_phase` added to sim/snapshot/ops); weathering pass on static sprites; atlas boot
+  bake ≈ 1.8 s.
+- **Server:** corrupt crew files quarantined to `<CODE>.corrupt`; idle rooms swept after 10 min
+  with no connections; 4-player crew start/sync test; one-shot input edges merged across step
+  boundaries; monotonic crew `rev` on crew-changing replies.
+- **Root cause of the flaky co-op 412:** the `pick_card` reply sent offers as an array while the
+  client decoded an object, so every pick reply was dropped and clients relied on the slower
+  idle sync (pressing again in between). Fixed the wire format; added crew-rev stale guards and a
+  co-op Dawn pick lock (~0.8 s) so combat clicks at the Dawn transition can't pick cards. Co-op
+  flow passed **3 consecutive runs** (42 checks, 20 shots, 0 console/page errors). Blood tests
+  now **221** green.
+- **CI:** full `bash _tools/ci_local.sh` incl. `boss` + `rail` + `coop` — see result in
+  `06_release/output/status.md` (updated with this run).
+
+### v0.1.1 CI result
+
+`bash _tools/ci_local.sh` on the committed tree → **CI: PASS** (full log:
+`05_playtest/output/verify.log`): docs links, `blood check`, `blood test` (**221 passed, 0
+failed**), web wasm (~1.9 MB raw / 0.66 MB gzip), native client, server, browser flows `smoke`
+(4), `title` (4), `save` (6), `codex` (2), `fail` (4), `night1` (8), `boss` (9), `rail` (5),
+`coop` (42 checks, 20 shots) — 0 console/page errors in every flow. Screenshots refreshed under
+`05_playtest/output/screenshots/<flow>/` including the new `boss/` and `rail/` folders and
+`coop/20-reconnected.png`.

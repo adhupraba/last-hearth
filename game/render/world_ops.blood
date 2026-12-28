@@ -224,7 +224,7 @@ pub fn build_world_ops(sim: lh.core.Sim, cam: Camera, fx: FxState, terrain: Terr
             o.push("{\"k\":\"z\",\"zk\":${z.kind},\"bk\":${z.boss_kind}")
             o.push(",\"x\":${oi(z.x)},\"z\":${oi(z.z)},\"h\":${oi(zombie_height(z.kind) + 0.18)}")
             o.push(",\"var\":${(z.id % 2u32).to_u8()}")
-            o.push(",\"fx\":${oi(z.move_x)},\"fz\":${oi(z.move_z)}")
+            o.push(",\"fx\":${oi(z.move_x)},\"fz\":${oi(z.move_z)},\"wp\":${oi(z.walk_phase)}")
             o.push(",\"el\":${flag(z.elite)},\"en\":${flag(z.enraged)}")
             o.push(",\"fl\":${oa(z.hit_flash * 9.0)},\"atk\":${oa(z.attack_anim * 2.0)}")
             o.push("}")
@@ -236,7 +236,7 @@ pub fn build_world_ops(sim: lh.core.Sim, cam: Camera, fx: FxState, terrain: Terr
             let key = if p.downed { "pdown" } else if p.using_melee { "pmelee" } else { "pgun" }
             sprite_open(mut o, key, p.x, p.z, 1.85)
             o.push(",\"cls\":${p.class_id}")
-            o.push(",\"fx\":${oi(p.face_x)},\"fz\":${oi(p.face_z)}")
+            o.push(",\"fx\":${oi(p.face_x)},\"fz\":${oi(p.face_z)},\"wp\":${oi(p.walk_phase)}")
             o.push(",\"fl\":${oa(p.hurt_t * 8.0)}")
             o.push(",\"ab\":${flag(p.ability_t > 0.0)}")
             let al_pm: i32 = if p.dodge_t > 0.0 { 600 } else { 1000 }
