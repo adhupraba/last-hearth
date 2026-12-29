@@ -1,5 +1,29 @@
 # Changelog
 
+## [v0.1.5] — 2026-12-29 (compact snapshots, trimmed audio, night 8 boss + Long Night flows)
+
+### Added / changed
+- **Compact co-op snapshot wire format** (`core/protocol_codec.blood`): quantised fixed-point
+  records — positions in cm (i16), normals/lean/knock speeds in i8, timers in tenths (u8) or
+  milliseconds (u16), weapon stats and build mods in i16 fixed point. A snapshot now starts at
+  **1,039 B** (was 1,835 B) and each zombie adds **66 B** (was 158 B): a 75-zombie horde is
+  **≤ 6 KB** (was ~13.7 KB) and 100 zombies ~7.6 KB (was 17.6 KB). New test pins the 75-zombie
+  size + byte-identical decode/encode round trip.
+- **Audio payload trim:** music stems 32 kHz → **16 kHz** (seam-preserving 3:1 resample from the
+  48 kHz render) and SFX 44.1 kHz → **24 kHz**, deterministically re-baked: committed audio
+  drops **9.52 MB → 4.83 MB** (−49%; 57 WAVs unchanged in count/duration).
+- **New browser flows in `ci_local.sh` (12 total):**
+  - `boss8` — night 8 boss on Old Rail (Breaker), 3 Autoguns + Generator + Thumper to Dawn
+    (76 kills), card picks, advance to night 9 Quarantine Ring briefing.
+  - `endless` — campaign-cleared save (night 13, Long Night unlocked): Campaign → Long Night →
+    briefing → night 13 on the Quarantine Ring with base built, first wave fought (71 kills in
+    26 s) — 7 checks.
+- **12-night campaign bot (`core/campaign_bot_tests.blood`):** four rifle Rangers with greedy
+  card picks and a Generator + 3 Autoguns (built each day) clear **all 12 nights** to Dawn —
+  campaign_night reaches 13, Long Night unlocks, `nights_cleared == 12`. Locks in campaign
+  balance/end-to-end progression at the sim level.
+- Tests: **231 Blood tests** green (bake tests updated for the new sample rates/frame counts).
+
 ## [v0.1.4] — 2026-12-29 (gore pass: body tear, gib chunks, blood pools)
 
 ### Added / changed

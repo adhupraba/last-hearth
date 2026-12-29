@@ -123,3 +123,20 @@ failed**), web wasm (~1.9 MB raw / 0.66 MB gzip), native client, server, browser
 - **`physics` flow** now also tracks gib chunks in the live world ops: **max 28 chunks alive at
   once** alongside ragdolls (max 2) — 7 checks, screenshots `04-gore-gib-*.png`.
 - **CI:** full `ci_local.sh` run (10 browser flows + coop) → **CI: PASS** (docs, check, 229 tests, web/native/server builds, `smoke`/`title`/`save`/`codex`/`fail`/`night1`/`boss`/`rail`/`quarantine`/`physics` + `coop`), 0 console/page errors; screenshots refreshed under `05_playtest/output/screenshots/`.
+
+### v0.1.5 addendum — snapshots, audio trim, boss8 + endless flows
+
+- **Compact snapshots:** fixed-point zombie/player wire records cut a snapshot from 1,835 B base
+  + 158 B/zombie to **1,039 B + 66 B/zombie** → 75-zombie horde ≤ 6 KB (was ~13.7 KB), 100 zombies
+  7.6 KB; round-trip stays byte identical (new size test, 230 Blood tests green). Co-op flow
+  re-verified on the compact codec (42 checks).
+- **Audio trim:** music 16 kHz / SFX 24 kHz re-baked deterministically — committed audio
+  9.52 MB → **4.83 MB** (57 WAVs, same durations, seam-preserving loop resample at 3:1).
+- **New flows:** `boss8` (night 8 Old Rail boss → Dawn, 76 kills → night 9 briefing, 9 checks)
+  and `endless` (Long Night night 13 on Quarantine Ring, 71 kills in 26 s, 7 checks) — 12
+  browser flows in `ci_local.sh`.
+- **Campaign bot:** `core/campaign_bot_tests.blood` — four rifle Rangers with greedy card picks
+  and a Generator + 3 Autoguns cleared **all 12 nights** (campaign_night 13, Long Night
+  unlocked, nights_cleared 12); **231 Blood tests green**.
+- **CI:** full `ci_local.sh` run (12 browser flows + coop) → **CI: PASS**; screenshots refreshed
+  under `05_playtest/output/screenshots/` including new `boss8/` and `endless/` folders.

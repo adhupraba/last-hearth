@@ -1,0 +1,161 @@
+namespace lh.core
+
+// Scripted campaign bot: four rifle Rangers with greedy card picks + basic turret building
+// try to clear the 12-night campaign (balance / progression smoke test).
+
+priv fn cb_inputs(s: Sim) -> [Input; 4] {
+    let inp = tk_inputs()
+    for i in 0..4u64 {
+        let pi = s.players[i]
+        if !pi.active || !pi.alive || pi.downed { continue }
+        let best: i64 = -1
+        let bd = 1.0e18
+        for zi in 0..s.zombies.len() {
+            let z = s.zombies[zi]
+            if z.hp <= 0 { continue }
+            let dx = z.x - pi.x
+            let dz = z.z - pi.z
+            let d2 = dx * dx + dz * dz
+            if d2 < bd {
+                bd = d2
+                best = zi.to_i64()
+            }
+        }
+        if best >= 0 {
+            let z = s.zombies[best.to_u64()]
+            inp[i].aim_x = z.x
+            inp[i].aim_z = z.z
+            inp[i].fire = true
+            inp[i].fire_target = z.id
+        }
+    }
+    inp
+}
+
+priv fn cb_build_try(mut s: Sim, kind: u8, pad: u64) -> bool {
+    let ox = s.players[0u64].x
+    let oz = s.players[0u64].z
+    s.players[0u64].x = s.pad_x[pad]
+    s.players[0u64].z = s.pad_z[pad]
+    let inp = tk_inputs()
+    inp[0].build_choice = kind + 1u8
+    inp[0].build_pad = pad.to_u8()
+    let before = s.structures.len()
+    step(mut s, inp)
+    s.players[0u64].x = ox
+    s.players[0u64].z = oz
+    s.structures.len() > before
+}
+
+/// Builds a generator + up to 3 autoguns on the nearest free pads during the day.
+priv fn cb_build_base(mut s: Sim) -> () {
+    if s.phase != PHASE_DAY { return }
+    let built_gen = false
+    let autos = 0u32
+    for attempt in 0..14u64 {
+        let pad = attempt
+        if s.pad_used[pad] != 0u8 { continue }
+        let kind = if !built_gen { S_GENERATOR } else if autos < 3u32 { S_AUTOGUN } else { 255u8 }
+        if kind == 255u8 { break }
+        let cost = structure_def(kind).cost
+        if s.scrap < cost + 5u32 { continue }
+        if cb_build_try(mut s, kind, pad) {
+            if kind == S_GENERATOR { built_gen = true } else { autos += 1u32 }
+        }
+    }
+}
+
+priv fn cb_prefs() -> [u8; 16] {
+    [
+        CARD_HOLLOW, CARD_RAPID, CARD_THICK, CARD_PLATING, CARD_KEENER, CARD_EXECUTIONER,
+        CARD_DEADEYE, CARD_LEECH, CARD_EMBER, CARD_FRAG, CARD_BORE, CARD_ADRENALINE,
+        CARD_SCRAPPER, CARD_TURRET_DMG, CARD_TURRET_ROF, CARD_MASON,
+    ]
+}
+
+priv fn cb_pick_cards(mut sv: RunSave, night: u8) -> () {
+    let n = sv.members.len()
+    let prefs = cb_prefs()
+    for m in 0..n {
+        let guard = 0u32
+        while sv.members[m].pending_picks > 0u8 && guard < 8u32 {
+            let seed = sv.seed ^ (night.to_u64().wrapping_mul(0x9E37u64)) ^ (m.wrapping_mul(7919u64)) ^ (guard.to_u64().wrapping_mul(131u64))
+            let rng = rng_new(seed)
+            let rr = rng
+            let o = draw_offers(sv, m, mut rr)
+            let opts = [o.a, o.b, o.c]
+            let picked = false
+            for p in 0..prefs.len() {
+                if picked { break }
+                for k in 0..3u64 {
+                    if !picked && opts[k] == prefs[p] && apply_card(mut sv, m, prefs[p]) { picked = true }
+                }
+            }
+            if !picked {
+                for k in 0..3u64 {
+                    if !picked && opts[k] != 255u8 && apply_card(mut sv, m, opts[k]) { picked = true }
+                }
+            }
+            if !picked { break }
+            guard += 1u32
+        }
+    }
+}
+
+test "scripted campaign bot clears all 12 nights with card picks and base building" {
+    let sv = new_save("Warden", DIFF_WARDEN, 20261228u64)
+    let _ = add_member(mut sv, "Tess", CLASS_RANGER)
+    let _ = add_member(mut sv, "Rook", CLASS_RANGER)
+    let _ = add_member(mut sv, "Moss", CLASS_RANGER)
+    sv.members[0u64].class_id = CLASS_RANGER
+    let (g0, m0) = default_loadout(sv, CLASS_RANGER)
+    sv.members[0u64].equipped_gun = g0
+    sv.members[0u64].equipped_melee = m0
+    let cleared = 0u8
+    for night in 1u8..13u8 {
+        let map = campaign_map(night)
+        let mod = campaign_modifier(night)
+        let seed = sv.seed ^ (night.to_u64().wrapping_mul(0x9E3779B97F4A7C15u64))
+        let p0 = make_setup(sv, 0u64)
+        let p1 = make_setup(sv, 1u64)
+        let p2 = make_setup(sv, 2u64)
+        let p3 = make_setup(sv, 3u64)
+        let s = new_night(map, night, sv.difficulty, mod, seed, [p0, p1, p2, p3], 4u8, sv.scrap_bank)
+        let bases = available_bases(sv)
+        set_available_bases(mut s, bases.view_of())
+        cb_build_base(mut s)
+        let ready = tk_inputs()
+        for i in 0..4u64 { ready[i].ready = true }
+        step(mut s, ready)
+        if s.phase == PHASE_DAY {
+            s.day_ticks_left = 1u32
+            step(mut s, tk_inputs())
+        }
+        let ticks = 0u32
+        while s.phase == PHASE_NIGHT && ticks < 15000u32 {
+            step(mut s, cb_inputs(s))
+            ticks += 1u32
+        }
+        if s.outcome != OUTCOME_DAWN { break }
+        cleared = night
+        // progression mirrors the client / server dawn pipeline
+        sv.scrap_bank = s.scrap
+        sv.stats.kills += s.kills
+        sv.stats.nights_cleared += 1u32
+        sv.stats.scrap_earned += s.scrap_earned
+        let xp_total = s.xp_earned + 15u32 + 5u32 * night.to_u32()
+        for i in 0..4u64 { let _ = apply_xp(mut sv, i, xp_total) }
+        if night == sv.campaign_night {
+            let _ = unlock_for_clear(mut sv, night)
+            if night + 1u8 > sv.campaign_night { sv.campaign_night = night + 1u8 }
+            if sv.campaign_night > sv.best_night_reached { sv.best_night_reached = sv.campaign_night }
+        }
+        cb_pick_cards(mut sv, night)
+        if night == 12u8 { sv.endless_unlocked = true }
+    }
+    assert cleared == 12u8
+    assert sv.campaign_night == 13u8
+    assert sv.endless_unlocked
+    assert sv.best_night_reached == 13u8
+    assert sv.stats.nights_cleared == 12u32
+}

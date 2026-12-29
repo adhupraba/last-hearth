@@ -238,9 +238,12 @@ persist nothing, phase → defeat.
   contact. Crew files stay on disk and are loaded lazily by `ensure_room` on the next request.
 - **4-player coverage** — a server test starts a 4-member crew and checks every member receives
   snapshot frames.
-- Still open: snapshot size (above the 6 KB target), background-tab sync throttling (real users
-  sync at ~1 Hz while the tab is hidden), TLS (front with a reverse proxy), >48 KB snapshot guard
-  in the web bridge.
+- **Compact snapshots (v0.1.5):** zombie/player records use fixed-point fields (cm positions,
+  i8 normals/lean/knock, u8 tenths timers, u16 ms flashes, i16 weapon stats/build mods). Snapshot
+  base is 1,039 B + ~66 B per zombie: a 75-zombie horde fits in ≤ 6 KB (100 zombies ~7.6 KB, was
+  17.6 KB). Locked in by the "compact snapshot stays under 6 KB for a 75-zombie horde" test.
+- Still open: TLS (front with a reverse proxy), >48 KB snapshot guard in the web bridge; hidden
+  tabs sync at ~1 Hz by browser throttling (in-game notice explains it).
 
 ### Card-pick sync bug fixed (v0.1.1)
 

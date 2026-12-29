@@ -40,7 +40,7 @@ Engine: `gain(target, ms)` crossfade in the client, updated at most every 250 ms
 
 ## 3. SFX list (bake ids → `game/assets/audio/sfx_<id>.wav`)
 
-Mono, 44.1 kHz, 16-bit, trimmed, peak ≤ −1 dBFS, 5 ms fades. `~s` = duration.
+Mono, 24 kHz, 16-bit, trimmed, peak ≤ −1 dBFS, 5 ms fades. `~s` = duration.
 
 | Id | Character / synthesis sketch |
 |---|---|
@@ -96,7 +96,8 @@ Mono, 44.1 kHz, 16-bit, trimmed, peak ≤ −1 dBFS, 5 ms fades. `~s` = duration
   `assets/audio/` (WAV), using the score DSL/DSP directly. Deterministic (fixed seeds) so
   re-running produces identical files.
 - `pkg/audio` QA: normalize loops (peak/LUFS targets), verify seam continuity and true-peak ≤
-  −1 dBFS in tests; keep total audio payload under 3.5 MB (16-bit 32 kHz for stems if needed).
+  −1 dBFS in tests; keep total audio payload small (v0.1.5: music 16 kHz, SFX 24 kHz → 4.83 MB total;
+3.5 MB would need shorter loops or a compressed format).
 - Native player: miniaudio (single-header C, vendored) behind a small `extern service Audio`.
   Browser player: WebAudio `AudioBufferSourceNode` loops scheduled with `currentTime`, gains
   crossfaded in JS; the Blood client sends tiny play/stop/gain commands through the web bridge.

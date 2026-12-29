@@ -136,3 +136,16 @@ test "overkill tears zombies into gibs but never bosses" {
     damage_zombie(mut s, wix, hpm.to_f32() * 0.5, false, 0i8, false)
     assert s.zombies[wix].hp <= 0 && !s.zombies[wix].gib
 }
+
+test "compact snapshot stays under 6 KB for a 75-zombie horde" {
+    let s = tk_solo(1u8, 41u64)
+    tk_strip_day(mut s)
+    for i in 0..75u64 {
+        let _ = tk_add_zombie(mut s, Z_WALKER, 8.0 + (i % 25u64).to_f32(), 10.0 + (i / 25u64).to_f32())
+    }
+    let n = encode_snapshot(s).len()
+    assert n <= 6000u64
+    // quantised fields decode-entropy is stable: encode(decode(bytes)) is byte identical
+    let back = decode_snapshot(encode_snapshot(s)) ?? Sim {}
+    assert encode_snapshot(back) == encode_snapshot(s)
+}

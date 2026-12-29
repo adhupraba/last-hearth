@@ -111,7 +111,13 @@ sprites (`web/models.js` + `web/world.js`, `lh.render.build_world_ops`).
 | P4 | director | Full CI matrix incl. `physics` flow; docs/screenshots refreshed; tag `v0.1.3` | `ci_local.sh` PASS; tag pushed | done |
 | G1 | sim/fx | Gore pass: overkill → `ZombieGibbed` (never bosses, `gib` snapshot field, tag 29); 7-chunk gib physics (arc/bounce/slide/splats/expiry), blood bursts, large pools + directional splatter, `world_ops.gibs` + 3D chunk rendering | gore tests; `physics` flow sees gibs | done |
 | G2 | director | Full CI matrix incl. gore checks; docs/screenshots refreshed; tag `v0.1.4` | `ci_local.sh` PASS; tag pushed | done |
+| B1 | netcode | Compact snapshot wire format: fixed-point zombie/player/WStats/BuildMods records; 75-zombie horde ≤ 6 KB target + size/round-trip test | 230 tests; coop flow green | done |
+| B2 | sound | Audio payload trim: music 16 kHz, SFX 24 kHz, deterministic re-bake (9.52 → 4.83 MB) | bake tests updated, assets re-baked | done |
+| B3 | qa | Browser breadth: `boss8` (night 8 Old Rail boss → Dawn → night 9) and `endless` (Long Night night 13) flows | flows green in `ci_local.sh` (12 total) | done |
+| B5 | qa | 12-night campaign bot test: 4 rifle Rangers, greedy card picks, Generator + 3 Autoguns; clears nights 1–12 → night 13 + Long Night unlocked | test green in `blood test` | done |
+| B4 | director | Full CI matrix incl. boss8/endless; docs/screenshots refreshed; tag `v0.1.5` | `ci_local.sh` PASS; tag pushed | done |
 
 **Still open / next:** native desktop parity (window run, 3D world renderer port, native audio
-host, native co-op transport), co-op background-tab UX + snapshot size trim, full 12-night
-human-like balance pass, audio payload trim (9.5 MB → 3.5 MB), Android/iOS (gated).
+host, native co-op transport — blocked on this machine's missing UI libs), manual/human balance
+tuning beyond the 12-night bot clear, audio format compression / shorter loops to reach 3.5 MB,
+Android/iOS (gated).

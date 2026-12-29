@@ -1,6 +1,6 @@
 # Status — LAST HEARTH
 
-_Last updated: 2026-12-29 · solo + co-op playable; 3D browser renderer; blast/shockwave/spring/ragdoll physics + gore (body tear, gibs, blood pools); tagged `v0.1.4`._
+_Last updated: 2026-12-29 · solo + co-op playable; 3D browser renderer; physics + gore; compact snapshots + trimmed audio; tagged `v0.1.5`._
 
 ## Milestone
 
@@ -15,6 +15,7 @@ _Last updated: 2026-12-29 · solo + co-op playable; 3D browser renderer; blast/s
 | Post-v0.1.1 hardening | **done** | campaign flows `boss`/`rail`/`quarantine`, co-op auto-reconnect + server hardening, 4-frame walk cycles, weathering, rail tracks |
 | Physics pass (v0.1.3) | **done** | radial blasts (launcher/frag/shock coil), Shockwave + ZombieLaunched events, knockback while staggered, underdamped spring lean, ragdoll tumble/bounce/settle in FX + 3D sprites; `physics` browser flow |
 | Gore pass (v0.1.4) | **done** | overkill body tear → `ZombieGibbed` (never bosses), 7-chunk meat/skin/bone gib sim with bounces + landing splats, large blood pools + directional splatter; `physics` flow checks gibs |
+| Backlog pass (v0.1.5) | **done** | compact snapshot codec (75-zombie horde ≤ 6 KB), audio 9.52 → 4.83 MB, `boss8` + `endless` browser flows (12 total), 12-night campaign bot test |
 
 ## What works right now (on `main`)
 
@@ -41,7 +42,7 @@ _Last updated: 2026-12-29 · solo + co-op playable; 3D browser renderer; blast/s
   `No power` / `Not enough scrap` reasons.
 - Save: localStorage (`last-hearth/save/v1`, `last-hearth/settings/v1`), written on create,
   loadout changes, card picks, dawn; defeat restores the pre-night snapshot. Reload tested.
-- Audio: 57 synthesized WAVs (8 music stems/one-shots at 32 kHz mono, 49 SFX at 44.1 kHz) baked
+- Audio: 57 synthesized WAVs (8 music stems/one-shots at 16 kHz mono, 49 SFX at 24 kHz) baked
   deterministically by `lh.bake`; client drives WebAudio via bridge frames: 6-stem adaptive
   music (`lh.audio.music_targets`: title/day/hush/pressure/horde/boss with crossfades), one-shots
   for dawn/defeat, and event-mapped SFX (guns, melee, hits, deaths, abilities, build, repair,
@@ -72,7 +73,7 @@ _Last updated: 2026-12-29 · solo + co-op playable; 3D browser renderer; blast/s
   causing duplicate picks/412); crew `rev` guard against stale replies; `merge_pending_input`
   preserves one-shot input edges across step boundaries; 0.8 s Dawn pick lock in co-op.
 - Limits: background tabs throttle sync to ~1 Hz (browser notice shows on hidden co-op tabs); no TLS; native build shows a server-required
-  notice (co-op is browser-first); snapshot payload above the 6 KB stretch target. Details: `coop.md`.
+  notice (co-op is browser-first); snapshot ~66 B/zombie (75-zombie horde ≤ 6 KB, 100 zombies ~7.6 KB). Details: `coop.md`.
 
 ## Automated checks (last run on `main`)
 
@@ -80,10 +81,10 @@ _Last updated: 2026-12-29 · solo + co-op playable; 3D browser renderer; blast/s
 |---|---|---|
 | docs links | `python3 -I _tools/links.py` | pass |
 | Blood check | `cd game && blood check` | `ok: check` |
-| Blood tests | `cd game && blood test` | `229 passed, 0 failed` |
+| Blood tests | `cd game && blood test` | `231 passed, 0 failed` |
 | web build | `bash _tools/build_web.sh` | `web/last-hearth.wasm` ~1.9 MB raw / 0.65 MB gzip |
 | native build | `cd game && blood build lh.client.main -o ../build/last-hearth` | ok |
-| browser flows | `node _tools/playtest_web.mjs --flow <name>` | `smoke`, `title`, `save`, `codex`, `fail`, `night1`, `boss`, `rail`, `quarantine`, `physics` all pass, 0 console/page errors; night 1 bot reaches Dawn (43 kills); `boss` clears night 4 (Butcher, 50 kills) into night 5; `rail` fights wave 1 on Old Rail; `quarantine` fights the first Blood Moon wave on the Quarantine Ring (map 2); `physics` fires the grenade launcher + Shock Coil and verifies tumbling ragdolls |
+| browser flows | `node _tools/playtest_web.mjs --flow <name>` | 12 flows pass: `smoke`, `title`, `save`, `codex`, `fail`, `night1`, `boss` (night 4 Butcher → Dawn → night 5), `boss8` (night 8 Old Rail boss → Dawn → night 9), `rail`, `quarantine`, `physics` (launcher + Shock Coil + ragdolls + gibs), `endless` (Long Night night 13); 0 console/page errors |
 | browser co-op flow | `node _tools/playtest_coop.mjs` | 42 checks, 20 shots, 0 console/page errors (incl. server restart → auto-reconnect) |
 
 ## Known gaps / limitations (honest list)
@@ -112,15 +113,17 @@ _Last updated: 2026-12-29 · solo + co-op playable; 3D browser renderer; blast/s
   rotated 3D autogun barrel, animated Hearth fire, additive lights, moonlit night grade, fog,
   vignette). Blood's `ui` layer draws HUD/menus + vector FX via `build_overlay`. Native builds
   keep `build_frame`; WebGPU remains unused (upstream lacks a triangle pass).
-- **Audio payload** is 9.52 MB (vs 3.5 MB target): 123 s of music at 32 kHz mono 16-bit is
-  7.87 MB; acceptable for local/browser, consider trimming loop lengths or compressing later.
+- **Audio payload** trimmed to **4.83 MB** (from 9.52 MB; 16 kHz music + 24 kHz SFX 16-bit PCM).
+  Still above the original 3.5 MB stretch target — further cuts need shorter loops or a
+  compressed format.
 - **Android/iOS** are designed for (`ui.android` / `ui.ios`, touch controls) but not built —
   gated on the desktop/browser playtests and release tag.
 - **Content verification**: browser flows now cover night 1 (full clear), night 4 (boss clear),
   night 5 and night 9 (first wave on Old Rail / Quarantine Ring); nights 2–3, 6–8, 10–12,
   endless and the remaining bosses are covered by core sim/bot tests (`core/bot_tests.blood`,
   `stress_tests.blood`) but not yet by browser playtests.
-- **Snapshot size** for co-op is larger than the 6 KB stretch target (field-per-field encoding).
+- **Snapshot size** for co-op is compacted: base 1,039 B + ~66 B per zombie, so a 75-zombie horde
+  fits the 6 KB target; 100+ zombies reach ~7.6 KB (was 17.6 KB).
 - `game/webprobe` remains in the workspace as the reference export ABI probe.
 
 ## Commands
@@ -135,5 +138,7 @@ node _tools/playtest_web.mjs --flow boss   # night 4 boss night to Dawn
 node _tools/playtest_web.mjs --flow rail   # night 5 Old Rail
 node _tools/playtest_web.mjs --flow quarantine  # night 9 Quarantine Ring
 node _tools/playtest_web.mjs --flow physics     # launcher blasts, shock coil, ragdolls
+node _tools/playtest_web.mjs --flow boss8       # night 8 boss on Old Rail
+node _tools/playtest_web.mjs --flow endless     # Long Night (night 13)
 node _tools/playtest_coop.mjs        # two-tab co-op flow (builds server if missing)
 ```

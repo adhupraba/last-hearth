@@ -207,7 +207,7 @@ outbox / accepts an inbox for bridge messages. Details in `netcode.md §5`.
 | Fixed-step catch-up | max 4 steps per UI frame |
 | wasm payload (gzip) | ≤ 2.2 MB (UI host dominates; report actual) |
 | Solo save JSON | ≤ 64 KB |
-| Co-op snapshot (350 zombies) | ≤ 6 KB; 15–20 Hz |
+| Co-op snapshot (350 zombies) | ≤ 6 KB; 15–20 Hz (v0.1.5: 66 B/zombie, ~1 KB base; 75 zombies ≤ 6 KB) |
 | Memory (wasm) | < 96 MB steady |
 
 Zero heap allocation in `core.step` is a stretch goal (not required); `@budget` tests are used

@@ -2,7 +2,7 @@
 // LAST HEARTH — automated browser playtest (headless Chrome via puppeteer-core + system Chrome).
 //
 //   node _tools/playtest_web.mjs --smoke
-//   node _tools/playtest_web.mjs --flow title|night1|boss|rail|quarantine|physics|save|codex|fail [--shots DIR] [--report FILE]
+//   node _tools/playtest_web.mjs --flow title|night1|boss|boss8|rail|quarantine|physics|endless|save|codex|fail [--shots DIR] [--report FILE]
 //
 // Serves web/ + game/assets on an ephemeral local port, drives the real UI with mouse/keyboard
 // events, captures screenshots + console/page errors, and asserts on DOM + test-hook state
@@ -418,16 +418,21 @@ async function flowNight1() {
 
 // Seed an advanced save: create a fresh save through the real UI, rewrite it in localStorage
 // (next night, Ranger with a maxed card build and a scrap bank), reload, and land on Campaign.
-async function seedAdvancedSave(night, scrap = 650, gunBase = -1) {
+async function seedAdvancedSave(night, scrap = 650, gunBase = -1, endless = false) {
   await clickMatch('Story'); await sleep(250)
   await clickMatch('Warden'); await sleep(120)
   await clickMatch('Begin the Watch'); await sleep(350)
-  await page.evaluate(({ night, scrap, gunBase }) => {
+  await page.evaluate(({ night, scrap, gunBase, endless }) => {
     const key = 'last-hearth/save/v1'
     const s = JSON.parse(localStorage.getItem(key))
     s.campaign_night = night
     s.best_night_reached = night
     s.scrap_bank = scrap
+    if (endless) {
+      s.endless_unlocked = true
+      s.campaign_night = 13
+      s.best_night_reached = 12
+    }
     const m = s.members[0]
     m.name = 'Tess'
     m.class_id = 1
@@ -448,14 +453,14 @@ async function seedAdvancedSave(night, scrap = 650, gunBase = -1) {
       { card: 17, stacks: 1 },
     ]
     localStorage.setItem(key, JSON.stringify(s))
-  }, { night, scrap, gunBase })
+  }, { night, scrap, gunBase, endless })
   await page.reload({ waitUntil: 'load' })
   await page.waitForFunction(() => window.__lh && window.__lh.booted === true, { timeout: 20000 })
   await sleep(850)
   await clickMatch('Story'); await sleep(300)
   const st = await state()
-  check(st && st.screen === 'campaign' && st.campaign_night === night && st.class_id === 1 && st.level === 12,
-    `seeded night ${night} save loaded (night=${st && st.campaign_night}, class=${st && st.class_id}, lvl=${st && st.level}, cards=${st && st.cards})`)
+  check(st && st.screen === 'campaign' && st.campaign_night === 13 && endless && st.endless === true || (st && st.screen === 'campaign' && st.campaign_night === night && st.class_id === 1 && st.level === 12),
+    `seeded night ${night} save loaded (night=${st && st.campaign_night}, class=${st && st.class_id}, lvl=${st && st.level}, cards=${st && st.cards}, endless=${st && st.endless})`)
 }
 
 async function flowBoss() {
@@ -649,6 +654,105 @@ async function flowPhysics() {
   check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors (${JSON.stringify(consoleErrors.concat(pageErrors)).slice(0, 300)})`)
 }
 
+
+async function flowBoss8() {
+  await boot()
+  await seedAdvancedSave(8, 750, 5)
+  await clickMatch('Enter Night'); await sleep(320)
+  let st = await state()
+  check(st.screen === 'briefing' && st.night_pick === 8 && st.map === undefined, `night 8 boss briefing shown (screen=${st.screen}, pick=${st.night_pick})`)
+  await shot('n8-01-briefing')
+  await clickMatch('Start Night'); await sleep(1000)
+  st = await waitState(s => s.screen === 'game' && s.has_sim && s.phase === 'day', 6000, 'night 8 day begin')
+  check(st.night === 8 && st.map === 1 && st.hearth_hp === 1000, `night 8 begins on Old Rail (night=${st.night}, map=${st.map}, hearth=${st.hearth_hp})`)
+  await shot('n8-02-day')
+  for (const [padIx, choice] of [[9, '2'], [10, '5'], [3, '2'], [4, '2']]) {
+    st = await state()
+    const pad = st.pads.find(q => q.i === padIx)
+    if (!pad || pad.occupied || st.scrap < (choice === '5' ? 30 : 40)) continue
+    await walkTo('pad', padIx, 1.9, 9000)
+    await press('e'); await sleep(260)
+    st = await state()
+    if (!st.build_open) { console.log('build panel did not open at pad', padIx); continue }
+    await press(choice); await sleep(320)
+    st = await state()
+    console.log('BUILD pad', padIx, 'choice', choice, 'structure', st.structures, 'scrap', st.scrap, 'power', st.power_used + '/' + st.power_cap)
+  }
+  await shot('n8-03-day-built')
+  await press('r'); await sleep(400)
+  st = await waitState(s => s.phase === 'night', 7000, 'night 8 start')
+  await shot('n8-04-night-start')
+  let sawBoss = false, maxZ = 0, bossKind = -1, bossShot = false
+  await fightNight({
+    timeoutMs: 280000,
+    observe: (s) => {
+      if (s.zombies.length > maxZ) maxZ = s.zombies.length
+      if (s.boss) {
+        sawBoss = true
+        const b = s.zombies.find(z => z.boss)
+        if (b) bossKind = b.kind
+        if (!bossShot) { bossShot = true; shot('n8-05-boss-fight').catch(() => {}) }
+      }
+    },
+  })
+  st = await waitState(s => s.screen === 'dawn' || s.screen === 'defeat', 15000, 'night 8 end')
+  await shot(st.screen === 'dawn' ? 'n8-06-dawn' : 'n8-06-defeat')
+  console.log('END', JSON.stringify({ screen: st.screen, kills: st.dawn_kills, hearth: st.hearth_hp, sawBoss, bossKind, maxZ, lvl: st.level }))
+  check(st.dawn_night === 8, `dawn belongs to night 8 (${st.dawn_night})`)
+  check(sawBoss && bossKind >= 0, `night-8 boss spawned on Old Rail (maxZ=${maxZ}, hearth=${st.hearth_hp})`)
+  check(st.screen === 'dawn', `night 8 boss night cleared to Dawn (got ${st.screen}, kills=${st.dawn_kills}, hearth=${st.hearth_hp})`)
+  const saved = await saveJson()
+  check(saved && saved.campaign_night === 9, `campaign advanced to night 9 Quarantine Ring (${saved && saved.campaign_night})`)
+  let picks = 0
+  while (picks < 10) {
+    st = await state()
+    if (!st || st.screen !== 'dawn') break
+    if (!st.has_pending && st.offers.every(o => o === 255)) break
+    await press('1'); await sleep(260); picks++
+  }
+  await shot('n8-07-dawn-picked')
+  await clickMatch('Next Night'); await sleep(350)
+  st = await state()
+  check(st.screen === 'briefing' && st.night_pick === 9, `advanced to briefing for night 9 (screen=${st.screen}, pick=${st.night_pick})`)
+  check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors (${JSON.stringify(consoleErrors.concat(pageErrors)).slice(0, 300)})`)
+}
+
+async function flowEndless() {
+  await boot()
+  await seedAdvancedSave(12, 800, 5, true)
+  let st = await state()
+  check(st.screen === 'campaign' && st.campaign_night === 13 && st.endless === true, `campaign-cleared save loaded with Long Night unlocked (night=${st.campaign_night}, endless=${st.endless})`)
+  await shot('01-campaign-cleared')
+  await clickMatch('Long Night'); await sleep(320)
+  st = await state()
+  check(st.screen === 'briefing' && st.night_pick === 13, `Long Night briefing set to night 13 (screen=${st.screen}, pick=${st.night_pick})`)
+  await shot('02-briefing-endless')
+  await clickMatch('Start Night'); await sleep(1000)
+  st = await waitState(s => s.screen === 'game' && s.has_sim && s.phase === 'day', 6000, 'endless day begin')
+  check(st.night === 13 && st.map === 2, `Long Night 13 begins on the Quarantine Ring (night=${st.night}, map=${st.map})`)
+  await shot('03-endless-day')
+  for (const [padIx, choice] of [[9, '2'], [10, '5'], [3, '2'], [4, '2']]) {
+    st = await state()
+    const pad = st.pads.find(q => q.i === padIx)
+    if (!pad || pad.occupied || st.scrap < (choice === '5' ? 30 : 40)) continue
+    await walkTo('pad', padIx, 1.9, 9000)
+    await press('e'); await sleep(260)
+    st = await state()
+    if (!st.build_open) continue
+    await press(choice); await sleep(320)
+  }
+  await press('r'); await sleep(400)
+  st = await waitState(s => s.phase === 'night', 7000, 'endless night start')
+  let maxZ = 0
+  await fightNight({ timeoutMs: 26000, observe: (s) => { if (s.zombies.length > maxZ) maxZ = s.zombies.length } })
+  st = await state()
+  await shot('04-endless-night')
+  console.log('END', JSON.stringify({ screen: st && st.screen, phase: st && st.phase, kills: st && st.kills, maxZ }))
+  check(maxZ >= 5, `Long Night wave spawned and fought (maxZ=${maxZ})`)
+  check(st && (st.screen === 'game' || st.screen === 'dawn') && (st.screen !== 'game' || st.phase === 'night' || st.phase === 'day'), `Long Night still running after 26 s (screen=${st && st.screen}, phase=${st && st.phase}, kills=${st && st.kills})`)
+  check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors (${JSON.stringify(consoleErrors.concat(pageErrors)).slice(0, 300)})`)
+}
+
 async function flowSave() {
   await boot()
   await clickMatch('Story'); await sleep(250)
@@ -720,7 +824,7 @@ async function flowFail() {
   await shot('02-retry-briefing')
   check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors (${JSON.stringify(consoleErrors.concat(pageErrors)).slice(0, 300)})`)
 }
-const flows = { smoke: flowSmoke, title: flowTitle, night1: flowNight1, boss: flowBoss, rail: flowRail, quarantine: flowQuarantine, physics: flowPhysics, save: flowSave, codex: flowCodex, fail: flowFail }
+const flows = { smoke: flowSmoke, title: flowTitle, night1: flowNight1, boss: flowBoss, boss8: flowBoss8, rail: flowRail, quarantine: flowQuarantine, physics: flowPhysics, endless: flowEndless, save: flowSave, codex: flowCodex, fail: flowFail }
 
 let ok = false
 let failure = null

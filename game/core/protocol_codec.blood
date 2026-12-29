@@ -117,53 +117,52 @@ priv fn dec_weapon_inst(b: [u8], mut i: u64) -> WeaponInst fails { SnapError } {
 
 priv fn enc_wstats(mut out: Vec<u8>, w: WStats) -> () {
     enc_u8(mut out, w.kind)
-    enc_f32(mut out, w.dmg)
-    enc_f32(mut out, w.rate)
-    enc_f32(mut out, w.reload)
-    enc_f32(mut out, w.range)
+    enc_q16(mut out, w.dmg, 100.0)
+    enc_q16(mut out, w.rate, 100.0)
+    enc_q16(mut out, w.reload, 100.0)
+    enc_q16(mut out, w.range, 100.0)
     enc_u8(mut out, w.mag)
     enc_u8(mut out, w.pellets)
-    enc_f32(mut out, w.spread)
+    enc_q16(mut out, w.spread, 100.0)
     enc_u8(mut out, w.pierce)
-    enc_f32(mut out, w.crit)
-    enc_f32(mut out, w.crit_mult)
-    enc_f32(mut out, w.knock)
-    enc_f32(mut out, w.arc)
-    enc_f32(mut out, w.falloff)
-    enc_f32(mut out, w.burn)
-    enc_f32(mut out, w.slow)
-    enc_f32(mut out, w.splash_frac)
-    enc_f32(mut out, w.hunter_mult)
-    enc_f32(mut out, w.splash)
-    enc_f32(mut out, w.splash_r)
-    enc_f32(mut out, w.flight)
+    enc_q16(mut out, w.crit, 1000.0)
+    enc_q16(mut out, w.crit_mult, 100.0)
+    enc_q16(mut out, w.knock, 100.0)
+    enc_q16(mut out, w.arc, 100.0)
+    enc_q16(mut out, w.falloff, 1000.0)
+    enc_q16(mut out, w.burn, 100.0)
+    enc_q16(mut out, w.slow, 1000.0)
+    enc_q16(mut out, w.splash_frac, 1000.0)
+    enc_q16(mut out, w.hunter_mult, 1000.0)
+    enc_q16(mut out, w.splash, 100.0)
+    enc_q16(mut out, w.splash_r, 100.0)
+    enc_q16(mut out, w.flight, 1000.0)
 }
 
 priv fn dec_wstats(b: [u8], mut i: u64) -> WStats fails { SnapError } {
     let w = WStats {}
     w.kind = dec_u8(b, mut i)?
     if w.kind > WKIND_MELEE { fail SnapError.Bad }
-    w.dmg = dec_f32(b, mut i)?
-    w.rate = dec_f32(b, mut i)?
-    w.reload = dec_f32(b, mut i)?
-    w.range = dec_f32(b, mut i)?
+    w.dmg = dec_q16(b, mut i, 100.0)?
+    w.rate = dec_q16(b, mut i, 100.0)?
+    w.reload = dec_q16(b, mut i, 100.0)?
+    w.range = dec_q16(b, mut i, 100.0)?
     w.mag = dec_u8(b, mut i)?
     w.pellets = dec_u8(b, mut i)?
-    w.spread = dec_f32(b, mut i)?
+    w.spread = dec_q16(b, mut i, 100.0)?
     w.pierce = dec_u8(b, mut i)?
-    w.crit = dec_f32(b, mut i)?
-    w.crit_mult = dec_f32(b, mut i)?
-    w.knock = dec_f32(b, mut i)?
-    w.arc = dec_f32(b, mut i)?
-    w.falloff = dec_f32(b, mut i)?
-    w.burn = dec_f32(b, mut i)?
-    w.slow = dec_f32(b, mut i)?
-    w.splash_frac = dec_f32(b, mut i)?
-    w.hunter_mult = dec_f32(b, mut i)?
-    w.splash = dec_f32(b, mut i)?
-    w.splash_r = dec_f32(b, mut i)?
-    w.flight = dec_f32(b, mut i)?
-    // finiteness of the fields used in math each tick
+    w.crit = dec_q16(b, mut i, 1000.0)?
+    w.crit_mult = dec_q16(b, mut i, 100.0)?
+    w.knock = dec_q16(b, mut i, 100.0)?
+    w.arc = dec_q16(b, mut i, 100.0)?
+    w.falloff = dec_q16(b, mut i, 1000.0)?
+    w.burn = dec_q16(b, mut i, 100.0)?
+    w.slow = dec_q16(b, mut i, 1000.0)?
+    w.splash_frac = dec_q16(b, mut i, 1000.0)?
+    w.hunter_mult = dec_q16(b, mut i, 1000.0)?
+    w.splash = dec_q16(b, mut i, 100.0)?
+    w.splash_r = dec_q16(b, mut i, 100.0)?
+    w.flight = dec_q16(b, mut i, 1000.0)?
     chk_finite(w.dmg)?; chk_finite(w.rate)?; chk_finite(w.reload)?; chk_finite(w.range)?
     chk_finite(w.spread)?; chk_finite(w.crit)?; chk_finite(w.crit_mult)?; chk_finite(w.knock)?
     chk_finite(w.arc)?; chk_finite(w.falloff)?; chk_finite(w.burn)?; chk_finite(w.slow)?
@@ -173,29 +172,29 @@ priv fn dec_wstats(b: [u8], mut i: u64) -> WStats fails { SnapError } {
 }
 
 priv fn enc_build_mods(mut out: Vec<u8>, m: BuildMods) -> () {
-    enc_f32(mut out, m.dmg_mult)
-    enc_f32(mut out, m.rof_mult)
-    enc_f32(mut out, m.reload_mult)
-    enc_f32(mut out, m.speed_mult)
-    enc_i32(mut out, m.max_hp_add)
-    enc_f32(mut out, m.armor_add)
-    enc_f32(mut out, m.crit_add)
-    enc_f32(mut out, m.crit_dmg_add)
+    enc_q16(mut out, m.dmg_mult, 1000.0)
+    enc_q16(mut out, m.rof_mult, 1000.0)
+    enc_q16(mut out, m.reload_mult, 1000.0)
+    enc_q16(mut out, m.speed_mult, 1000.0)
+    enc_i16(mut out, clamp_i16(m.max_hp_add))
+    enc_q16(mut out, m.armor_add, 1000.0)
+    enc_q16(mut out, m.crit_add, 1000.0)
+    enc_q16(mut out, m.crit_dmg_add, 1000.0)
     enc_u8(mut out, m.pierce_add)
-    enc_f32(mut out, m.knock_mult)
-    enc_f32(mut out, m.scrap_mult)
-    enc_f32(mut out, m.ability_cd_mult)
-    enc_f32(mut out, m.revive_speed_mult)
-    enc_f32(mut out, m.on_hit_burn)
-    enc_f32(mut out, m.on_hit_chill)
-    enc_f32(mut out, m.on_hit_splash)
-    enc_i32(mut out, m.kill_heal)
+    enc_q16(mut out, m.knock_mult, 1000.0)
+    enc_q16(mut out, m.scrap_mult, 1000.0)
+    enc_q16(mut out, m.ability_cd_mult, 1000.0)
+    enc_q16(mut out, m.revive_speed_mult, 1000.0)
+    enc_q16(mut out, m.on_hit_burn, 1000.0)
+    enc_q16(mut out, m.on_hit_chill, 1000.0)
+    enc_q16(mut out, m.on_hit_splash, 1000.0)
+    enc_i16(mut out, clamp_i16(m.kill_heal))
     enc_bool(mut out, m.adrenaline)
-    enc_f32(mut out, m.turret_dmg_mult)
-    enc_f32(mut out, m.turret_rof_mult)
-    enc_f32(mut out, m.struct_hp_mult)
-    enc_f32(mut out, m.repair_mult)
-    enc_f32(mut out, m.hearth_armor)
+    enc_q16(mut out, m.turret_dmg_mult, 1000.0)
+    enc_q16(mut out, m.turret_rof_mult, 1000.0)
+    enc_q16(mut out, m.struct_hp_mult, 1000.0)
+    enc_q16(mut out, m.repair_mult, 1000.0)
+    enc_q16(mut out, m.hearth_armor, 1000.0)
     enc_u8(mut out, m.medkit_max_add)
     enc_u8(mut out, m.bulwark_stacks)
     enc_u8(mut out, m.deadeye_stacks)
@@ -205,29 +204,29 @@ priv fn enc_build_mods(mut out: Vec<u8>, m: BuildMods) -> () {
 
 priv fn dec_build_mods(b: [u8], mut i: u64) -> BuildMods fails { SnapError } {
     let m = BuildMods {}
-    m.dmg_mult = dec_f32(b, mut i)?
-    m.rof_mult = dec_f32(b, mut i)?
-    m.reload_mult = dec_f32(b, mut i)?
-    m.speed_mult = dec_f32(b, mut i)?
-    m.max_hp_add = dec_i32(b, mut i)?
-    m.armor_add = dec_f32(b, mut i)?
-    m.crit_add = dec_f32(b, mut i)?
-    m.crit_dmg_add = dec_f32(b, mut i)?
+    m.dmg_mult = dec_q16(b, mut i, 1000.0)?
+    m.rof_mult = dec_q16(b, mut i, 1000.0)?
+    m.reload_mult = dec_q16(b, mut i, 1000.0)?
+    m.speed_mult = dec_q16(b, mut i, 1000.0)?
+    m.max_hp_add = dec_i16(b, mut i)?.to_i32()
+    m.armor_add = dec_q16(b, mut i, 1000.0)?
+    m.crit_add = dec_q16(b, mut i, 1000.0)?
+    m.crit_dmg_add = dec_q16(b, mut i, 1000.0)?
     m.pierce_add = dec_u8(b, mut i)?
-    m.knock_mult = dec_f32(b, mut i)?
-    m.scrap_mult = dec_f32(b, mut i)?
-    m.ability_cd_mult = dec_f32(b, mut i)?
-    m.revive_speed_mult = dec_f32(b, mut i)?
-    m.on_hit_burn = dec_f32(b, mut i)?
-    m.on_hit_chill = dec_f32(b, mut i)?
-    m.on_hit_splash = dec_f32(b, mut i)?
-    m.kill_heal = dec_i32(b, mut i)?
+    m.knock_mult = dec_q16(b, mut i, 1000.0)?
+    m.scrap_mult = dec_q16(b, mut i, 1000.0)?
+    m.ability_cd_mult = dec_q16(b, mut i, 1000.0)?
+    m.revive_speed_mult = dec_q16(b, mut i, 1000.0)?
+    m.on_hit_burn = dec_q16(b, mut i, 1000.0)?
+    m.on_hit_chill = dec_q16(b, mut i, 1000.0)?
+    m.on_hit_splash = dec_q16(b, mut i, 1000.0)?
+    m.kill_heal = dec_i16(b, mut i)?.to_i32()
     m.adrenaline = dec_bool(b, mut i)?
-    m.turret_dmg_mult = dec_f32(b, mut i)?
-    m.turret_rof_mult = dec_f32(b, mut i)?
-    m.struct_hp_mult = dec_f32(b, mut i)?
-    m.repair_mult = dec_f32(b, mut i)?
-    m.hearth_armor = dec_f32(b, mut i)?
+    m.turret_dmg_mult = dec_q16(b, mut i, 1000.0)?
+    m.turret_rof_mult = dec_q16(b, mut i, 1000.0)?
+    m.struct_hp_mult = dec_q16(b, mut i, 1000.0)?
+    m.repair_mult = dec_q16(b, mut i, 1000.0)?
+    m.hearth_armor = dec_q16(b, mut i, 1000.0)?
     m.medkit_max_add = dec_u8(b, mut i)?
     m.bulwark_stacks = dec_u8(b, mut i)?
     m.deadeye_stacks = dec_u8(b, mut i)?
@@ -250,36 +249,36 @@ priv fn dec_build_mods(b: [u8], mut i: u64) -> BuildMods fails { SnapError } {
 priv fn enc_player(mut out: Vec<u8>, p: Player) -> () {
     enc_bool(mut out, p.active)
     enc_u8(mut out, p.class_id)
-    enc_f32(mut out, p.x)
-    enc_f32(mut out, p.z)
-    enc_f32(mut out, p.kx)
-    enc_f32(mut out, p.kz)
-    enc_f32(mut out, p.face_x)
-    enc_f32(mut out, p.face_z)
-    enc_f32(mut out, p.walk_phase)
-    enc_f32(mut out, p.lean_x)
-    enc_f32(mut out, p.lean_z)
-    enc_f32(mut out, p.lean_vx)
-    enc_f32(mut out, p.lean_vz)
-    enc_i32(mut out, p.hp)
-    enc_i32(mut out, p.max_hp)
-    enc_f32(mut out, p.armor)
-    enc_f32(mut out, p.speed)
+    enc_q16(mut out, p.x, 100.0)
+    enc_q16(mut out, p.z, 100.0)
+    enc_i8q(mut out, p.kx, 4.0)
+    enc_i8q(mut out, p.kz, 4.0)
+    enc_i8q(mut out, p.face_x, 127.0)
+    enc_i8q(mut out, p.face_z, 127.0)
+    enc_ph(mut out, p.walk_phase)
+    enc_i8q(mut out, p.lean_x, 127.0)
+    enc_i8q(mut out, p.lean_z, 127.0)
+    enc_i8q(mut out, p.lean_vx, 16.0)
+    enc_i8q(mut out, p.lean_vz, 16.0)
+    enc_i16(mut out, clamp_i16(p.hp))
+    enc_i16(mut out, clamp_i16(p.max_hp))
+    enc_q16(mut out, p.armor, 1000.0)
+    enc_q16(mut out, p.speed, 100.0)
     enc_bool(mut out, p.alive)
     enc_bool(mut out, p.downed)
-    enc_f32(mut out, p.bleedout)
-    enc_f32(mut out, p.revive_prog)
+    enc_t8(mut out, p.bleedout)
+    enc_u8q(mut out, p.revive_prog)
     enc_u8(mut out, p.medkits)
     enc_u8(mut out, p.medkit_max)
-    enc_f32(mut out, p.medkit_t)
-    enc_f32(mut out, p.ability_cd)
-    enc_f32(mut out, p.ability_cd_max)
-    enc_f32(mut out, p.ability_t)
-    enc_f32(mut out, p.ability_dur)
-    enc_f32(mut out, p.dodge_t)
-    enc_f32(mut out, p.dodge_cd)
-    enc_f32(mut out, p.dodge_dx)
-    enc_f32(mut out, p.dodge_dz)
+    enc_t8(mut out, p.medkit_t)
+    enc_t8(mut out, p.ability_cd)
+    enc_t8(mut out, p.ability_cd_max)
+    enc_t8(mut out, p.ability_dur)
+    enc_t8(mut out, p.ability_t)
+    enc_t8(mut out, p.dodge_t)
+    enc_t8(mut out, p.dodge_cd)
+    enc_i8q(mut out, p.dodge_dx, 127.0)
+    enc_i8q(mut out, p.dodge_dz, 127.0)
     enc_weapon_inst(mut out, p.gun)
     enc_weapon_inst(mut out, p.melee)
     enc_wstats(mut out, p.gun_st)
@@ -287,14 +286,14 @@ priv fn enc_player(mut out: Vec<u8>, p: Player) -> () {
     enc_build_mods(mut out, p.mods)
     enc_bool(mut out, p.using_melee)
     enc_u8(mut out, p.ammo)
-    enc_f32(mut out, p.reload_t)
-    enc_f32(mut out, p.fire_cd)
+    enc_t8(mut out, p.reload_t)
+    enc_t8(mut out, p.fire_cd)
     enc_bool(mut out, p.ready)
     enc_u32(mut out, p.kills)
-    enc_f32(mut out, p.hurt_t)
-    enc_f32(mut out, p.ability_flash)
-    enc_f32(mut out, p.interact_t)
-    enc_f32(mut out, p.repair_credit)
+    enc_t8(mut out, p.hurt_t)
+    enc_t8(mut out, p.ability_flash)
+    enc_t8(mut out, p.interact_t)
+    enc_q16(mut out, p.repair_credit, 100.0)
 }
 
 priv fn dec_player(b: [u8], mut i: u64) -> Player fails { SnapError } {
@@ -302,36 +301,36 @@ priv fn dec_player(b: [u8], mut i: u64) -> Player fails { SnapError } {
     p.active = dec_bool(b, mut i)?
     p.class_id = dec_u8(b, mut i)?
     if p.class_id >= NUM_CLASSES { fail SnapError.Bad }
-    p.x = dec_f32(b, mut i)?
-    p.z = dec_f32(b, mut i)?
-    p.kx = dec_f32(b, mut i)?
-    p.kz = dec_f32(b, mut i)?
-    p.face_x = dec_f32(b, mut i)?
-    p.face_z = dec_f32(b, mut i)?
-    p.walk_phase = dec_f32(b, mut i)?
-    p.lean_x = dec_f32(b, mut i)?
-    p.lean_z = dec_f32(b, mut i)?
-    p.lean_vx = dec_f32(b, mut i)?
-    p.lean_vz = dec_f32(b, mut i)?
-    p.hp = dec_i32(b, mut i)?
-    p.max_hp = dec_i32(b, mut i)?
-    p.armor = dec_f32(b, mut i)?
-    p.speed = dec_f32(b, mut i)?
+    p.x = dec_q16(b, mut i, 100.0)?
+    p.z = dec_q16(b, mut i, 100.0)?
+    p.kx = dec_i8q(b, mut i, 4.0)?
+    p.kz = dec_i8q(b, mut i, 4.0)?
+    p.face_x = dec_i8q(b, mut i, 127.0)?
+    p.face_z = dec_i8q(b, mut i, 127.0)?
+    p.walk_phase = dec_ph(b, mut i)?
+    p.lean_x = dec_i8q(b, mut i, 127.0)?
+    p.lean_z = dec_i8q(b, mut i, 127.0)?
+    p.lean_vx = dec_i8q(b, mut i, 16.0)?
+    p.lean_vz = dec_i8q(b, mut i, 16.0)?
+    p.hp = dec_i16(b, mut i)?.to_i32()
+    p.max_hp = dec_i16(b, mut i)?.to_i32()
+    p.armor = dec_q16(b, mut i, 1000.0)?
+    p.speed = dec_q16(b, mut i, 100.0)?
     p.alive = dec_bool(b, mut i)?
     p.downed = dec_bool(b, mut i)?
-    p.bleedout = dec_f32(b, mut i)?
-    p.revive_prog = dec_f32(b, mut i)?
+    p.bleedout = dec_t8(b, mut i)?
+    p.revive_prog = dec_u8q(b, mut i)?
     p.medkits = dec_u8(b, mut i)?
     p.medkit_max = dec_u8(b, mut i)?
-    p.medkit_t = dec_f32(b, mut i)?
-    p.ability_cd = dec_f32(b, mut i)?
-    p.ability_cd_max = dec_f32(b, mut i)?
-    p.ability_t = dec_f32(b, mut i)?
-    p.ability_dur = dec_f32(b, mut i)?
-    p.dodge_t = dec_f32(b, mut i)?
-    p.dodge_cd = dec_f32(b, mut i)?
-    p.dodge_dx = dec_f32(b, mut i)?
-    p.dodge_dz = dec_f32(b, mut i)?
+    p.medkit_t = dec_t8(b, mut i)?
+    p.ability_cd = dec_t8(b, mut i)?
+    p.ability_cd_max = dec_t8(b, mut i)?
+    p.ability_dur = dec_t8(b, mut i)?
+    p.ability_t = dec_t8(b, mut i)?
+    p.dodge_t = dec_t8(b, mut i)?
+    p.dodge_cd = dec_t8(b, mut i)?
+    p.dodge_dx = dec_i8q(b, mut i, 127.0)?
+    p.dodge_dz = dec_i8q(b, mut i, 127.0)?
     p.gun = dec_weapon_inst(b, mut i)?
     p.melee = dec_weapon_inst(b, mut i)?
     p.gun_st = dec_wstats(b, mut i)?
@@ -339,14 +338,14 @@ priv fn dec_player(b: [u8], mut i: u64) -> Player fails { SnapError } {
     p.mods = dec_build_mods(b, mut i)?
     p.using_melee = dec_bool(b, mut i)?
     p.ammo = dec_u8(b, mut i)?
-    p.reload_t = dec_f32(b, mut i)?
-    p.fire_cd = dec_f32(b, mut i)?
+    p.reload_t = dec_t8(b, mut i)?
+    p.fire_cd = dec_t8(b, mut i)?
     p.ready = dec_bool(b, mut i)?
     p.kills = dec_u32(b, mut i)?
-    p.hurt_t = dec_f32(b, mut i)?
-    p.ability_flash = dec_f32(b, mut i)?
-    p.interact_t = dec_f32(b, mut i)?
-    p.repair_credit = dec_f32(b, mut i)?
+    p.hurt_t = dec_t8(b, mut i)?
+    p.ability_flash = dec_t8(b, mut i)?
+    p.interact_t = dec_t8(b, mut i)?
+    p.repair_credit = dec_q16(b, mut i, 100.0)?
     chk_pos(p.x)?; chk_pos(p.z)?
     chk_finite(p.kx)?; chk_finite(p.kz)?; chk_finite(p.face_x)?; chk_finite(p.face_z)?; chk_finite(p.walk_phase)?
     chk_finite(p.lean_x)?; chk_finite(p.lean_z)?; chk_finite(p.lean_vx)?; chk_finite(p.lean_vz)?
@@ -361,53 +360,128 @@ priv fn dec_player(b: [u8], mut i: u64) -> Player fails { SnapError } {
     p
 }
 
+// ---------------------------------------------------------------- compact fixed-point helpers
+
+priv fn clamp_i16(v: i32) -> i16 {
+    if v > 32767 { return 32767i16 }
+    if v < -32768 { return -32768i16 }
+    v.to_i16()
+}
+
+priv fn clamp_i8(v: i32) -> i8 {
+    if v > 127 { return 127i8 }
+    if v < -127 { return -127i8 }
+    v.to_i8()
+}
+
+priv fn enc_i16(mut out: Vec<u8>, v: i16) -> () { enc_u16(mut out, v.to_u16()) }
+
+priv fn dec_i16(b: [u8], mut i: u64) -> i16 fails { SnapError } {
+    dec_u16(b, mut i)?.to_i16()
+}
+
+/// Quantised f32: value * scale rounded into an i16 (e.g. cm at 100, stats at 100).
+priv fn enc_q16(mut out: Vec<u8>, x: f32, scale: f32) -> () {
+    enc_i16(mut out, clamp_i16(fx_round(x * scale)))
+}
+
+priv fn dec_q16(b: [u8], mut i: u64, scale: f32) -> f32 fails { SnapError } {
+    dec_i16(b, mut i)?.to_f32() / scale
+}
+
+/// Short timer / cooldown in tenths of a second (0 .. 25.5 s) packed into u8.
+priv fn enc_t8(mut out: Vec<u8>, x: f32) -> () {
+    enc_u8(mut out, fx_round(clampf(x, 0.0, 25.5) * 10.0).to_u8())
+}
+
+priv fn dec_t8(b: [u8], mut i: u64) -> f32 fails { SnapError } {
+    dec_u8(b, mut i)?.to_f32() * 0.1
+}
+
+/// Flash timer in milliseconds (u16, 0 .. 65.5 s).
+priv fn enc_ms(mut out: Vec<u8>, x: f32) -> () {
+    enc_u16(mut out, fx_round(clampf(x, 0.0, 65.5) * 1000.0).to_u16())
+}
+
+priv fn dec_ms(b: [u8], mut i: u64) -> f32 fails { SnapError } {
+    dec_u16(b, mut i)?.to_f32() / 1000.0
+}
+
+/// Unit-interval value (0 .. 1) packed into u8.
+priv fn enc_u8q(mut out: Vec<u8>, x: f32) -> () {
+    enc_u8(mut out, fx_round(clampf(x, 0.0, 1.0) * 255.0).to_u8())
+}
+
+priv fn dec_u8q(b: [u8], mut i: u64) -> f32 fails { SnapError } {
+    dec_u8(b, mut i)?.to_f32() / 255.0
+}
+
+/// Direction-ish component (-1 .. 1) packed into i8.
+priv fn enc_i8q(mut out: Vec<u8>, x: f32, scale: f32) -> () {
+    enc_i8(mut out, clamp_i8(fx_round(x * scale)))
+}
+
+priv fn dec_i8q(b: [u8], mut i: u64, scale: f32) -> f32 fails { SnapError } {
+    dec_i8(b, mut i)?.to_f32() / scale
+}
+
+/// Stride phase (0 .. 2pi) packed into u8.
+priv fn enc_ph(mut out: Vec<u8>, x: f32) -> () {
+    let t = x - std.f32.floor(x / 6.2831853) * 6.2831853
+    enc_u8(mut out, fx_round(clampf(t / 6.2831853, 0.0, 1.0) * 255.0).to_u8())
+}
+
+priv fn dec_ph(b: [u8], mut i: u64) -> f32 fails { SnapError } {
+    dec_u8(b, mut i)?.to_f32() / 255.0 * 6.2831853
+}
+
 priv fn enc_zombie(mut out: Vec<u8>, z: Zombie) -> () {
     enc_u32(mut out, z.id)
     enc_u8(mut out, z.kind)
-    enc_f32(mut out, z.x)
-    enc_f32(mut out, z.z)
-    enc_i32(mut out, z.hp)
-    enc_i32(mut out, z.max_hp)
-    enc_f32(mut out, z.speed)
-    enc_f32(mut out, z.dmg_player)
-    enc_f32(mut out, z.dmg_struct)
-    enc_f32(mut out, z.radius)
-    enc_f32(mut out, z.attack_cd)
-    enc_f32(mut out, z.attack_period)
-    enc_u32(mut out, z.xp)
-    enc_f32(mut out, z.scrap_chance)
+    enc_q16(mut out, z.x, 100.0)                 // cm
+    enc_q16(mut out, z.z, 100.0)
+    enc_i16(mut out, clamp_i16(z.hp))
+    enc_i16(mut out, clamp_i16(z.max_hp))
+    enc_q16(mut out, z.speed, 100.0)
+    enc_q16(mut out, z.dmg_player, 100.0)
+    enc_q16(mut out, z.dmg_struct, 100.0)
+    enc_q16(mut out, z.radius, 100.0)
+    enc_t8(mut out, z.attack_cd)
+    enc_q16(mut out, z.attack_period, 100.0)
+    enc_u16(mut out, if z.xp > 65535u32 { 65535u16 } else { z.xp.to_u16() })
+    enc_q16(mut out, z.scrap_chance, 1000.0)
     enc_u8(mut out, z.target_kind)
     enc_u32(mut out, z.target_id)
-    enc_f32(mut out, z.aggro_t)
-    enc_f32(mut out, z.aggro_check)
-    enc_f32(mut out, z.burn_t)
-    enc_f32(mut out, z.burn_dps)
-    enc_f32(mut out, z.slow_t)
-    enc_f32(mut out, z.slow_pct)
-    enc_f32(mut out, z.stagger_t)
-    enc_f32(mut out, z.move_x)
-    enc_f32(mut out, z.move_z)
-    enc_f32(mut out, z.walk_phase)
+    enc_t8(mut out, z.aggro_t)
+    enc_t8(mut out, z.aggro_check)
+    enc_t8(mut out, z.burn_t)
+    enc_q16(mut out, z.burn_dps, 100.0)
+    enc_t8(mut out, z.slow_t)
+    enc_u8q(mut out, z.slow_pct)
+    enc_t8(mut out, z.stagger_t)
+    enc_i8q(mut out, z.move_x, 127.0)
+    enc_i8q(mut out, z.move_z, 127.0)
+    enc_ph(mut out, z.walk_phase)
     enc_bool(mut out, z.elite)
     enc_bool(mut out, z.boss)
     enc_u8(mut out, z.boss_kind)
     enc_bool(mut out, z.enraged)
-    enc_f32(mut out, z.summon_t)
-    enc_f32(mut out, z.spit_t)
-    enc_f32(mut out, z.hit_flash)
-    enc_f32(mut out, z.attack_anim)
+    enc_t8(mut out, z.summon_t)
+    enc_t8(mut out, z.spit_t)
+    enc_ms(mut out, z.hit_flash)
+    enc_t8(mut out, z.attack_anim)
     enc_bool(mut out, z.straggler)
-    enc_f32(mut out, z.stuck_t)
-    enc_f32(mut out, z.kx)
-    enc_f32(mut out, z.kz)
-    enc_f32(mut out, z.lean_x)
-    enc_f32(mut out, z.lean_z)
-    enc_f32(mut out, z.lean_vx)
-    enc_f32(mut out, z.lean_vz)
+    enc_t8(mut out, z.stuck_t)
+    enc_i8q(mut out, z.kx, 4.0)                  // knockback velocity, 0.25 m/s steps
+    enc_i8q(mut out, z.kz, 4.0)
+    enc_i8q(mut out, z.lean_x, 127.0)            // spring lean (radians-ish)
+    enc_i8q(mut out, z.lean_z, 127.0)
+    enc_i8q(mut out, z.lean_vx, 16.0)
+    enc_i8q(mut out, z.lean_vz, 16.0)
     enc_i8(mut out, z.killer)
     enc_bool(mut out, z.gib)
-    enc_f32(mut out, z.dot_acc)
-    enc_f32(mut out, z.taunt_t)
+    enc_u8q(mut out, z.dot_acc)
+    enc_t8(mut out, z.taunt_t)
     enc_i8(mut out, z.taunt_by)
 }
 
@@ -416,50 +490,50 @@ priv fn dec_zombie(b: [u8], mut i: u64) -> Zombie fails { SnapError } {
     z.id = dec_u32(b, mut i)?
     z.kind = dec_u8(b, mut i)?
     if z.kind >= NUM_ZOMBIE_KINDS { fail SnapError.Bad }
-    z.x = dec_f32(b, mut i)?
-    z.z = dec_f32(b, mut i)?
-    z.hp = dec_i32(b, mut i)?
-    z.max_hp = dec_i32(b, mut i)?
-    z.speed = dec_f32(b, mut i)?
-    z.dmg_player = dec_f32(b, mut i)?
-    z.dmg_struct = dec_f32(b, mut i)?
-    z.radius = dec_f32(b, mut i)?
-    z.attack_cd = dec_f32(b, mut i)?
-    z.attack_period = dec_f32(b, mut i)?
-    z.xp = dec_u32(b, mut i)?
-    z.scrap_chance = dec_f32(b, mut i)?
+    z.x = dec_q16(b, mut i, 100.0)?
+    z.z = dec_q16(b, mut i, 100.0)?
+    z.hp = dec_i16(b, mut i)?.to_i32()
+    z.max_hp = dec_i16(b, mut i)?.to_i32()
+    z.speed = dec_q16(b, mut i, 100.0)?
+    z.dmg_player = dec_q16(b, mut i, 100.0)?
+    z.dmg_struct = dec_q16(b, mut i, 100.0)?
+    z.radius = dec_q16(b, mut i, 100.0)?
+    z.attack_cd = dec_t8(b, mut i)?
+    z.attack_period = dec_q16(b, mut i, 100.0)?
+    z.xp = dec_u16(b, mut i)?.to_u32()
+    z.scrap_chance = dec_q16(b, mut i, 1000.0)?
     z.target_kind = dec_u8(b, mut i)?
     z.target_id = dec_u32(b, mut i)?
-    z.aggro_t = dec_f32(b, mut i)?
-    z.aggro_check = dec_f32(b, mut i)?
-    z.burn_t = dec_f32(b, mut i)?
-    z.burn_dps = dec_f32(b, mut i)?
-    z.slow_t = dec_f32(b, mut i)?
-    z.slow_pct = dec_f32(b, mut i)?
-    z.stagger_t = dec_f32(b, mut i)?
-    z.move_x = dec_f32(b, mut i)?
-    z.move_z = dec_f32(b, mut i)?
-    z.walk_phase = dec_f32(b, mut i)?
+    z.aggro_t = dec_t8(b, mut i)?
+    z.aggro_check = dec_t8(b, mut i)?
+    z.burn_t = dec_t8(b, mut i)?
+    z.burn_dps = dec_q16(b, mut i, 100.0)?
+    z.slow_t = dec_t8(b, mut i)?
+    z.slow_pct = dec_u8q(b, mut i)?
+    z.stagger_t = dec_t8(b, mut i)?
+    z.move_x = dec_i8q(b, mut i, 127.0)?
+    z.move_z = dec_i8q(b, mut i, 127.0)?
+    z.walk_phase = dec_ph(b, mut i)?
     z.elite = dec_bool(b, mut i)?
     z.boss = dec_bool(b, mut i)?
     z.boss_kind = dec_u8(b, mut i)?
     z.enraged = dec_bool(b, mut i)?
-    z.summon_t = dec_f32(b, mut i)?
-    z.spit_t = dec_f32(b, mut i)?
-    z.hit_flash = dec_f32(b, mut i)?
-    z.attack_anim = dec_f32(b, mut i)?
+    z.summon_t = dec_t8(b, mut i)?
+    z.spit_t = dec_t8(b, mut i)?
+    z.hit_flash = dec_ms(b, mut i)?
+    z.attack_anim = dec_t8(b, mut i)?
     z.straggler = dec_bool(b, mut i)?
-    z.stuck_t = dec_f32(b, mut i)?
-    z.kx = dec_f32(b, mut i)?
-    z.kz = dec_f32(b, mut i)?
-    z.lean_x = dec_f32(b, mut i)?
-    z.lean_z = dec_f32(b, mut i)?
-    z.lean_vx = dec_f32(b, mut i)?
-    z.lean_vz = dec_f32(b, mut i)?
+    z.stuck_t = dec_t8(b, mut i)?
+    z.kx = dec_i8q(b, mut i, 4.0)?
+    z.kz = dec_i8q(b, mut i, 4.0)?
+    z.lean_x = dec_i8q(b, mut i, 127.0)?
+    z.lean_z = dec_i8q(b, mut i, 127.0)?
+    z.lean_vx = dec_i8q(b, mut i, 16.0)?
+    z.lean_vz = dec_i8q(b, mut i, 16.0)?
     z.killer = dec_i8(b, mut i)?
     z.gib = dec_bool(b, mut i)?
-    z.dot_acc = dec_f32(b, mut i)?
-    z.taunt_t = dec_f32(b, mut i)?
+    z.dot_acc = dec_u8q(b, mut i)?
+    z.taunt_t = dec_t8(b, mut i)?
     z.taunt_by = dec_i8(b, mut i)?
     chk_pos(z.x)?; chk_pos(z.z)?
     chk_finite(z.speed)?; chk_finite(z.dmg_player)?; chk_finite(z.dmg_struct)?; chk_finite(z.radius)?
