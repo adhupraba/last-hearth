@@ -15,8 +15,8 @@ bash _tools/build_web.sh                    # builds web/last-hearth.wasm (~1.9 
 python3 -m http.server -d web 8080          # open http://127.0.0.1:8080
 ```
 
-`web/assets` is a symlink to `game/assets` so the synthesized audio (`game/assets/audio/*.wav`)
-is served alongside the client. Use Chrome/Firefox/Safari with pointer + keyboard.
+`web/assets` is a symlink to `game/assets` so the synthesized audio (`game/assets/audio/*.wav`,
+57 WAVs, 3.48 MB at 12 kHz music / 14 kHz SFX) is served alongside the client. Use Chrome/Firefox/Safari with pointer + keyboard.
 
 ### Desktop (Linux/macOS/Windows; native UI runtime libs required, see platforms.md)
 
@@ -26,10 +26,15 @@ cd game && blood build lh.client.main -o ../build/last-hearth
 ```
 
 Save/settings live in `~/.local/share/last-hearth/`. On Linux the native window needs
-`wgpu-native` v29 in `/usr/local` plus Wayland/XCB/xkbcommon dev headers: run
-`bash _tools/setup_linux_ui.sh` (prints any missing apt packages) and verify with
-`bash _tools/playtest_native.sh` (Xvfb smoke, 6 screenshots). The native window still uses the
-legacy vector world renderer, has no audio device host yet, and co-op is browser-first.
+`wgpu-native` v29 in `/usr/local` plus Wayland/XCB/xkbcommon, libpng and libpulse-simple dev
+headers: run `bash _tools/setup_linux_ui.sh` (prints any missing apt packages) and verify with
+`bash _tools/playtest_native.sh` (Xvfb smoke, 6 screenshots) and
+`bash _tools/playtest_native_coop.sh` (native co-op against the real crew server, 5 shots).
+The native Linux build has full parity: pre-rendered 3D sprite world (`client/native/lh_world.c`
+over the baked `game/assets/native/native_world.bin`), PulseAudio audio host, and direct HTTP
+co-op (`LH_SERVER_URL` overrides `http://127.0.0.1:8080`). macOS/Windows are source-compatible
+only (untested). Re-bake the native world pack after changing `web/models.js`:
+`node _tools/bake_native_world.mjs`.
 
 ### Co-op (crew server)
 

@@ -1,5 +1,54 @@
 # Changelog
 
+## [v0.1.7] — 2026-12-29 (native desktop parity + audio under 3.5 MB)
+
+### Native desktop parity (Linux verified)
+- **Native 3D world renderer:** `_tools/bake_native_world.mjs` bakes `web/models.js`'s 3D
+  sprite atlas (48 sprites / 551 images: 19 animated units × 4 stride frames × 8 directions +
+  structures/props, plus 9 ground tiles and the shadow blob) into
+  `game/assets/native/native_world.bin` (2.6 MB PNG pack). `game/client/native/lh_world.c`
+  (~1.5k lines) is a small software canvas + compositor for the same `build_world_ops` JSON the
+  browser paints in `web/world.js`: affine textured ground (half-res sample + 2×2 upsample),
+  build pads, soft shadows, painter-sorted 3D sprites, zombie/player tilt + flashes + elite/
+  enraged auras, rotated autogun barrel, animated Hearth flame/sparks, crates, ragdolls, gibs,
+  night multiply grade + moon lift, fog, additive lights and vignette (~15 ms/frame at
+  1280×720). Blood's ui layer renders the frame through `Window.upload_image` /
+  `replace_image` in a `ui.app.Runner` loop (`client/main.blood`, `client/world_native.blood`),
+  with the FX/overlay triangles drawn above it exactly like the browser. Title screen and game
+  screen now match `world.js` visually (mean per-channel difference ~2.7/255 on the reference
+  frame). Legacy vector world stays as a fallback when the pack is absent.
+- **Native audio device host:** `game/client/native/lh_audio.c` (PulseAudio simple sink; works
+  with pipewire-pulse) lazily loads the same WAVs and mixes loops + one-shots at 48 kHz stereo
+  on a worker thread; `client/audio_out.blood` sends the identical audio commands
+  (`play`/`music`/`gain`/`stop`) natively or through the browser bridge. Verified: PipeWire
+  shows an active LAST HEARTH playback stream; menu music starts on the title, game music
+  crossfades and all event SFX play natively.
+- **Native co-op over real HTTP:** `client/net_client.blood` no longer gates co-op on the
+  browser bridge; native uses `http.Client.Reactor` (fail-closed by default, explicitly opened
+  for plain HTTP + private LAN/localhost) with the same action/sync payloads. Idle lobby
+  polling, in-game 30 Hz sync, ready/start, picks and auto-reconnect all run natively;
+  `LH_SERVER_URL` overrides the default `http://127.0.0.1:8080`. `coop_game_tick` now also
+  rebuilds `world_ops`, so remote co-op gets the painted world on both web and native.
+- **Native playtests:** `_tools/native_xsend.c` shared synthetic X11 helper;
+  `_tools/playtest_native.sh` now asserts on the 3D renderer screenshots (refreshed 01–06);
+  new `_tools/playtest_native_coop.sh` drives the native client through Co-op → Create Crew →
+  HTTP peer join/ready → host ready/start → day → `R` → night wave, captures 5 screenshots
+  (`native/coop-01..05.png`) and diff-checks them; both wired into `ci_local.sh`.
+  `setup_linux_ui.sh` now checks `libpng` + `libpulse-simple` too.
+- **Native cadence:** native game/co-op repaint tick is 33 ms (30 fps, matches the 30 Hz sim)
+  to keep the software compositor light; the browser keeps 15 ms.
+
+### Audio payload under the 3.5 MB target
+- Deterministic bake rates lowered: music 16 kHz → **12 kHz** (4:1 seam-preserving cyclic
+  resample from the 48 kHz render), SFX 24 kHz → **14 kHz**. Committed audio:
+  **4.83 MB → 3.48 MB** (57 WAVs, same durations/count). Bake tests updated for the new sample
+  rates/frame counts and the new payload band; the native mixer resamples all rates to 48 kHz.
+
+### Still not covered
+- macOS/Windows native binaries are not verified here (Linux only).
+- Human balance tuning beyond the 12-night campaign bot clear.
+- Android/iOS stay gated (no SDK/signing).
+
 ## [v0.1.6] — 2026-12-29 (native Linux window bring-up verified)
 
 ### Added / changed

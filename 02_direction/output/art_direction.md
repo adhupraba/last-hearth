@@ -12,8 +12,9 @@
 > The sprite list covers 4 Warden classes (gun / melee / downed), 4 zombie kinds + 3 bosses,
 > 6 structures + the Hearth, crates, 3 houses, 2 trees, 2 cars, 3 containers, 2 tents, lamp pole
 > and wall, plus rotated car/container footprints. Blood's `ui` triangle layer stays on top for
-> HUD/menus and vector FX (tracers, particles, slashes, rings, HP bars). The flat-triangle
-> `build_frame` renderer remains only as the native-window fallback.
+> HUD/menus and vector FX (tracers, particles, slashes, rings, HP bars). The native Linux build
+> composites the same op list over the same baked sprites in `client/native/lh_world.c`; the
+> flat-triangle `build_frame` renderer remains only as a fallback when the sprite pack is absent.
 
 A paper-cut diorama of the end of the world, lit by one warm fire. Low-poly, flat-shaded,
 high-contrast silhouettes. Everything in the world is drawn as vector triangles by Blood; the

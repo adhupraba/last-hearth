@@ -178,11 +178,14 @@ applies `setTargetAtTime`). No audio starts before the first pointer/key event.
 
 ### Native audio (desktop)
 
-Small `extern service Audio` implemented over vendored miniaudio (`game/client/vendor/` fetched
-by `_tools/fetch_vendor.sh`): `audio_init()` at startup, `audio_play(id)`, `audio_music(id,
-gain, loop)`, `audio_gain(id, gain)`, `audio_shutdown()`. If the shim is not present at build
-time, the native client compiles with `AudioDisabled` (silent) so builds never break; audio in
-the browser is unaffected.
+Native Linux audio is implemented in `game/client/native/lh_audio.c`: a PulseAudio simple sink
+(works with pipewire-pulse) plus a small 48 kHz stereo mixer for loops and one-shots over the
+same 57 WAV assets. `client/audio_out.blood` declares `NativeAudio { start, cmd }`; native
+`audio_send` calls it directly with the same `play`/`music`/`gain`/`stop` commands the browser
+bridge emits. Clip paths are discovered relative to cwd / executable (`LH_AUDIO_DIR` override);
+if PulseAudio is unreachable the first command logs once and stays silent without blocking.
+The mixer resamples 12 kHz music and 14 kHz SFX to 48 kHz. The browser keeps WebAudio; other
+native OSes would swap the sink behind the same `NativeAudio` interface.
 
 ## 6. Failure modes to handle (tests + playtests)
 

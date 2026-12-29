@@ -33,21 +33,28 @@ pub fn draw_title(s: App, mut v: ui.View<Msg>) {
     v.stack("title_stack", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
         v.col("title_world", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if s.title_ready && !s.web_mode {
-                let t = s.title_t
-                let w = s.view_w
-                let h = s.view_h
-                let zoom = lh.render.default_zoom(w, h) * 1.12
-                let cam = lh.render.Camera {
-                    cx: 28.0 + std.f32.sin(t * 0.06) * 5.5,
-                    cz: 21.0 + std.f32.cos(t * 0.045) * 2.4,
-                    zoom,
-                    vw: w,
-                    vh: h,
+                if s.world_img is .Some(img) {
+                    // native painted world: pre-rendered 3D sprites composited by the C renderer
+                    let sz = ui.Size { w: s.view_w, h: s.view_h }
+                    v.image_styled("title_world_img", sz, img, v.style(ui.Style {}))
+                } else {
+                    // fallback when native_world.bin is unavailable: legacy vector diorama
+                    let t = s.title_t
+                    let w = s.view_w
+                    let h = s.view_h
+                    let zoom = lh.render.default_zoom(w, h) * 1.12
+                    let cam = lh.render.Camera {
+                        cx: 28.0 + std.f32.sin(t * 0.06) * 5.5,
+                        cz: 21.0 + std.f32.cos(t * 0.045) * 2.4,
+                        zoom,
+                        vw: w,
+                        vh: h,
+                    }
+                    let frame = lh.render.Frame {}
+                    lh.render.build_frame(mut frame, s.sim, cam, s.fx, s.terrain, 0u8)
+                    let insts = mesh_insts(frame)
+                    v.tris(insts.view_of())
                 }
-                let frame = lh.render.Frame {}
-                lh.render.build_frame(mut frame, s.sim, cam, s.fx, s.terrain, 0u8)
-                let insts = mesh_insts(frame)
-                v.tris(insts.view_of())
             }
         }
         v.rect("title_scrim", ui.Box { w: .Fill, h: .Fill, style: scrim })
@@ -69,7 +76,7 @@ pub fn draw_title(s: App, mut v: ui.View<Msg>) {
                 }
             }
             v.row("foot", ui.Box { w: .Fill, justify: .SpaceBetween, align: .End }) { mut v =>
-                v.text("ver", "v0.1.6 · Last Hearth · Blood 0.0.25", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_REGULAR))
+                v.text("ver", "v0.1.7 · Last Hearth · Blood 0.0.25", st_text(mut v, C_BONE_DIM, 12.0, ui.FACE_REGULAR))
                 v.text("stat", "A co-op zombie survival RPG", st_text_a(mut v, C_BONE_DIM, 0.7, 12.0, ui.FACE_REGULAR))
             }
         }

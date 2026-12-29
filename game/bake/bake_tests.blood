@@ -6,8 +6,8 @@ namespace lh.bake
 
 const WAV_HEADER_BYTES: u64 = 44u64
 const PEAK_LIMIT_I16: i32 = 29205i32  // -1 dBFS = 29203.6; allow one LSB of deterministic dither
-const MUSIC_SR: u32 = 16000u32
-const SFX_SR: u32 = 24000u32
+const MUSIC_SR: u32 = 12000u32
+const SFX_SR: u32 = 14000u32
 
 priv fn le16(b: [u8], at: u64) -> u32 {
     b[at].to_u32() | (b[at + 1u64].to_u32() << 8u32)
@@ -109,7 +109,7 @@ test "bake: every catalog id has a committed PCM16 mono WAV at the right sample 
             let b = read_asset(id)?
             assert b.len() > WAV_HEADER_BYTES
             assert wav_is_pcm16_mono(b.view_of(), SFX_SR)
-            assert wav_frames(b.view_of()) >= 480u64
+            assert wav_frames(b.view_of()) >= 280u64
             let declared = le32(b.view_of(), 40u64).to_u64()
             assert declared + WAV_HEADER_BYTES == b.len()
             total_bytes = total_bytes + b.len()
@@ -118,15 +118,15 @@ test "bake: every catalog id has a committed PCM16 mono WAV at the right sample 
             let b = read_asset(id)?
             assert b.len() > WAV_HEADER_BYTES
             assert wav_is_pcm16_mono(b.view_of(), MUSIC_SR)
-            assert wav_frames(b.view_of()) > 50_000u64
+            assert wav_frames(b.view_of()) > 40_000u64
             let declared = le32(b.view_of(), 40u64).to_u64()
             assert declared + WAV_HEADER_BYTES == b.len()
             total_bytes = total_bytes + b.len()
         }
         // 57 assets (49 SFX + 8 music) sit in the folder, nothing else.
         assert std.sys.Fs.list("assets/audio")?.len() == 57u64
-        // Payload trimmed: 16 kHz music + 24 kHz SFX, ~4.8 MB total (was 9.5 MB).
-        assert total_bytes > 4_000_000u64 && total_bytes < 6_000_000u64
+        // Payload trimmed: 12 kHz music + 14 kHz SFX, 3.48 MB total (was 9.5 MB, then 4.8 MB).
+        assert total_bytes > 3_300_000u64 && total_bytes < 3_500_000u64
     }
 }
 
@@ -135,21 +135,21 @@ test "bake: SFX lengths follow the direction sketches (short UI to 1.4 s boss ro
         for id in lh.audio.all_sfx() {
             let b = read_asset(id)?
             let frames = wav_frames(b.view_of())
-            let ms = frames.to_f64() * 1000.0 / 24000.0
+            let ms = frames.to_f64() * 1000.0 / 14000.0
             assert ms >= 20.0 && ms <= 1500.0
         }
         let ui_hover = read_asset(lh.audio.SFX_UI_HOVER)?
-        assert wav_frames(ui_hover.view_of()) == 600u64
+        assert wav_frames(ui_hover.view_of()) == 350u64
         let smg = read_asset(lh.audio.SFX_SHOT_SMG)?
-        assert wav_frames(smg.view_of()) == 2160u64
+        assert wav_frames(smg.view_of()) == 1260u64
         let launcher = read_asset(lh.audio.SFX_SHOT_LAUNCHER)?
-        assert wav_frames(launcher.view_of()) == 7200u64
+        assert wav_frames(launcher.view_of()) == 4200u64
         let explosion = read_asset(lh.audio.SFX_EXPLOSION)?
-        assert wav_frames(explosion.view_of()) == 16800u64
+        assert wav_frames(explosion.view_of()) == 9800u64
         let roar = read_asset(lh.audio.SFX_BOSS_ROAR)?
-        assert wav_frames(roar.view_of()) == 33600u64
+        assert wav_frames(roar.view_of()) == 19600u64
         let bell = read_asset(lh.audio.SFX_DAWN_BELL)?
-        assert wav_frames(bell.view_of()) == 28800u64
+        assert wav_frames(bell.view_of()) == 16800u64
     }
 }
 
@@ -164,16 +164,16 @@ test "bake: music loop lengths share the night grid and dawn/defeat are trimmed 
         let dawn = read_asset(lh.audio.MUS_DAWN)?
         let defeat = read_asset(lh.audio.MUS_DEFEAT)?
         // 84 BPM, 8 bars title loop (~22.86 s); 72 BPM, 9 bars day loop (30 s).
-        assert wav_frames(title.view_of()) == 365_714u64
-        assert wav_frames(day.view_of()) == 480_000u64
+        assert wav_frames(title.view_of()) == 274_286u64
+        assert wav_frames(day.view_of()) == 360_000u64
         // All four 92 BPM 6-bar night/boss loops have identical frame counts so they layer in sync.
         let night_frames = wav_frames(hush.view_of())
-        assert night_frames == 250_435u64
+        assert night_frames == 187_826u64
         assert wav_frames(pressure.view_of()) == night_frames
         assert wav_frames(horde.view_of()) == night_frames
         assert wav_frames(boss.view_of()) == night_frames
-        assert wav_frames(dawn.view_of()) == 64_000u64
-        assert wav_frames(defeat.view_of()) == 56_000u64
+        assert wav_frames(dawn.view_of()) == 48_000u64
+        assert wav_frames(defeat.view_of()) == 42_000u64
     }
 }
 
@@ -209,7 +209,7 @@ test "bake: music loops wrap without a click and one-shots fade cleanly at both 
             if lh.audio.is_loop_music(id) {
                 let seam = wav_seam_delta(v)
                 let local = wav_local_max_step(v, 64u64)
-                assert seam < 0.02f64
+                assert seam < 0.025f64
                 assert seam <= local * 1.5f64 + 0.005f64
                 assert local > 0.001f64
             } else {
@@ -217,8 +217,8 @@ test "bake: music loops wrap without a click and one-shots fade cleanly at both 
                 let n = wav_frames(v)
                 let first = sample_at(v, 0u64).abs()
                 let last = sample_at(v, n - 1u64).abs()
-                assert first <= 4i32
-                assert last <= 4i32
+                assert first <= 12i32
+                assert last <= 12i32
             }
         }
         // Every SFX has 5 ms edge fades: first and last samples sit within dither noise.

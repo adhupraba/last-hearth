@@ -1,7 +1,7 @@
 namespace lh.client
 
 // Co-op net client: HTTP JSON actions + binary sync frames over the host bridge
-// (web/app.js kind 1 frames). Browser-first; native builds report co-op unsupported.
+// (web/app.js kind 1 frames); native builds call the same server through http.Client.
 
 pub const COOP_CODE_CHARS: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
@@ -318,11 +318,35 @@ pub fn encode_sync_bytes(
 // ---------------------------------------------------------------- http pushing
 
 fn http_url(s: App, path: str) -> str {
-    if s.server_url.len() > 0u64 { "${s.server_url}$path" } else { path.clone() }
+    if s.server_url.len() > 0u64 { "${s.server_url}$path" }
+    else if s.web_mode { path.clone() }
+    else { "http://127.0.0.1:8080$path" }
 }
 
-fn push_http_json(mut s: App, id: str, path: str, body: str) {
-    if !s.web_mode { return }
+fn push_native_reply(mut s: App, id: str, status: u16, bytes: [u8]) {
+    let text = try { std.text.from_utf8_slice(bytes)? } catch { _ => "" }
+    let reply = HttpReply { id: id.clone(), status, body_b64: b64_encode(bytes), body_text: text }
+    let j = std.json.encode(reply)
+    let fb = std.bytes.of_str(j)
+    let _ = s.inbox.push_frame(1u8, fb.view_of())
+}
+
+fn push_http_json(mut s: App, id: str, path: str, body: str) needs { http.Client } {
+    if !s.web_mode {
+        // native host: synchronous HTTP call, reply is queued in the inbox like a bridge reply
+        let url = http_url(s, path)
+        let opts = http.RequestOptions { headers: [("content-type", "application/json")] }
+        let res: Option<http.ClientResponse> = try {
+            Option.Some<http.ClientResponse>(http.Client.post(url, http.ClientBody.Json { data: body.clone() }, opts)?)
+        } catch { _ => Option.None }
+        let status = if res is .Some(r) { r.status } else { 0u16 }
+        let out: Vec<u8> = []
+        if res is .Some(r) {
+            for i in 0..r.body.len() { out.push_byte(r.body[i]) }
+        }
+        push_native_reply(mut s, id, status, out.view_of())
+        return
+    }
     let req = HttpReq {
         id: id.clone(),
         url: http_url(s, path),
@@ -334,8 +358,23 @@ fn push_http_json(mut s: App, id: str, path: str, body: str) {
     push_bridge_json(mut s, 1u8, enc)
 }
 
-fn push_http_bin(mut s: App, id: str, path: str, bytes: [u8], ct: str) {
-    if !s.web_mode { return }
+fn push_http_bin(mut s: App, id: str, path: str, bytes: [u8], ct: str) needs { http.Client } {
+    if !s.web_mode {
+        let url = http_url(s, path)
+        let opts = http.RequestOptions { headers: [("content-type", ct.clone())] }
+        let data: Vec<u8> = []
+        for i in 0..bytes.len() { data.push_byte(bytes[i]) }
+        let res: Option<http.ClientResponse> = try {
+            Option.Some<http.ClientResponse>(http.Client.post(url, http.ClientBody.Bytes { data }, opts)?)
+        } catch { _ => Option.None }
+        let status = if res is .Some(r) { r.status } else { 0u16 }
+        let out: Vec<u8> = []
+        if res is .Some(r) {
+            for i in 0..r.body.len() { out.push_byte(r.body[i]) }
+        }
+        push_native_reply(mut s, id, status, out.view_of())
+        return
+    }
     let req = HttpReq {
         id: id.clone(),
         url: http_url(s, path),
@@ -348,16 +387,14 @@ fn push_http_bin(mut s: App, id: str, path: str, bytes: [u8], ct: str) {
 }
 
 fn coop_need_web(mut s: App) -> bool {
-    if s.web_mode { return true }
-    s.coop_error = "Co-op needs the crew server (browser build)."
-    false
+    true
 }
 
 fn auth_fields(s: App) -> str {
     "\"code\":\"${s.crew_code}\",\"member\":${s.crew_member},\"token\":\"${hex_u64(s.crew_token)}\""
 }
 
-fn begin_action(mut s: App, kind: u8) {
+fn begin_action(mut s: App, kind: u8) needs { http.Client } {
     s.net_seq += 1u32
     let id = "act-${s.net_seq}"
     s.pending_action_kind = kind
@@ -367,50 +404,50 @@ fn begin_action(mut s: App, kind: u8) {
     push_http_json(mut s, id, "/api/action", s.pending_body.clone())
 }
 
-pub fn coop_send_create(mut s: App) {
+pub fn coop_send_create(mut s: App) needs { http.Client } {
     if !coop_need_web(mut s) { return }
     s.pending_body = "{\"action\":\"create\",\"name\":\"Warden\",\"difficulty\":${s.difficulty_pick}}"
     begin_action(mut s, ACT_CREATE)
 }
 
-pub fn coop_send_join(mut s: App) {
+pub fn coop_send_join(mut s: App) needs { http.Client } {
     if !coop_need_web(mut s) { return }
     let nm = coop_name_at(s.join_try)
     s.pending_body = "{\"action\":\"join\",\"code\":\"${s.join_code}\",\"name\":\"$nm\"}"
     begin_action(mut s, ACT_JOIN)
 }
 
-pub fn coop_send_loadout(mut s: App, class_id: u8, gun: u16, melee: u16) {
+pub fn coop_send_loadout(mut s: App, class_id: u8, gun: u16, melee: u16) needs { http.Client } {
     if !coop_need_web(mut s) { return }
     s.pending_body = "{\"action\":\"loadout\",${auth_fields(s)},\"class_id\":${class_id},\"gun\":${gun},\"melee\":${melee}}"
     begin_action(mut s, ACT_LOADOUT)
 }
 
-pub fn coop_send_ready(mut s: App, on: bool) {
+pub fn coop_send_ready(mut s: App, on: bool) needs { http.Client } {
     if !coop_need_web(mut s) { return }
     s.pending_body = "{\"action\":\"ready\",${auth_fields(s)},\"on\":${if on { "true" } else { "false" }}}"
     begin_action(mut s, ACT_READY)
 }
 
-pub fn coop_send_start(mut s: App) {
+pub fn coop_send_start(mut s: App) needs { http.Client } {
     if !coop_need_web(mut s) { return }
     s.pending_body = "{\"action\":\"start\",${auth_fields(s)}}"
     begin_action(mut s, ACT_START)
 }
 
-pub fn coop_send_pick(mut s: App, choice: u8) {
+pub fn coop_send_pick(mut s: App, choice: u8) needs { http.Client } {
     if !coop_need_web(mut s) { return }
     s.pending_body = "{\"action\":\"pick_card\",${auth_fields(s)},\"choice\":${choice}}"
     begin_action(mut s, ACT_PICK)
 }
 
-pub fn coop_send_next(mut s: App) {
+pub fn coop_send_next(mut s: App) needs { http.Client } {
     if !coop_need_web(mut s) { return }
     s.pending_body = "{\"action\":\"next\",${auth_fields(s)}}"
     begin_action(mut s, ACT_NEXT)
 }
 
-pub fn coop_send_retry(mut s: App) {
+pub fn coop_send_retry(mut s: App) needs { http.Client } {
     if !coop_need_web(mut s) { return }
     s.pending_body = "{\"action\":\"retry\",${auth_fields(s)}}"
     begin_action(mut s, ACT_RETRY)
@@ -419,8 +456,8 @@ pub fn coop_send_retry(mut s: App) {
 /// After a server restart the in-memory room and per-process tokens are gone. Reclaim our
 /// seat by joining with the same crew code + member name; the server reloads the crew file
 /// and hands us a fresh token. The reply lands as ACT_REJOIN (keeps us in co-op, back to lobby).
-pub fn coop_try_reconnect(mut s: App) {
-    if !s.web_mode || !s.coop_mode || s.crew_code.len() != 4u64 { return }
+pub fn coop_try_reconnect(mut s: App) needs { http.Client } {
+    if !s.coop_mode || s.crew_code.len() != 4u64 { return }
     if s.pending_action_kind != ACT_NONE { return }
     let mi = s.crew_member.to_u64()
     let nm = if mi < s.save.members.len() { s.save.members[mi].name } else { "Warden" }
@@ -430,16 +467,16 @@ pub fn coop_try_reconnect(mut s: App) {
     s.coop_error = "Reconnecting to crew…"
 }
 
-pub fn coop_send_leave(mut s: App) {
-    if !s.web_mode || !s.coop_mode { return }
+pub fn coop_send_leave(mut s: App) needs { http.Client } {
+    if !s.coop_mode { return }
     s.net_seq += 1u32
     let id = "leave-${s.net_seq}"
     let body = "{\"action\":\"leave\",${auth_fields(s)}}"
     push_http_json(mut s, id, "/api/action", body)
 }
 
-pub fn coop_send_lobby(mut s: App) {
-    if !s.web_mode || !s.coop_mode || s.lobby_inflight { return }
+pub fn coop_send_lobby(mut s: App) needs { http.Client } {
+    if !s.coop_mode || s.lobby_inflight { return }
     s.net_seq += 1u32
     let id = "lobby-${s.net_seq}"
     s.lobby_inflight = true
@@ -463,8 +500,8 @@ pub fn net_input_flags(s: App) -> u8 {
 }
 
 /// Sends one sync poll and clears the local one-tick edge flags.
-pub fn coop_send_sync(mut s: App) {
-    if !s.web_mode || !s.coop_mode || s.sync_inflight { return }
+pub fn coop_send_sync(mut s: App) needs { http.Client } {
+    if !s.coop_mode || s.sync_inflight { return }
     let flags = net_input_flags(s)
     let ft = 0u32
     if s.has_sim && s.fire_hold && s.pointer_down {
@@ -508,7 +545,7 @@ fn offers_for(offers: Vec<CoopOffers>, member: u8) -> [u8; 3] {
     [255, 255, 255]
 }
 
-pub fn route_http_reply(mut s: App, move r: HttpReply) {
+pub fn route_http_reply(mut s: App, move r: HttpReply) needs { http.Client , NativeAudio} {
     if r.id.starts_with("sync-") {
         handle_sync_reply(mut s, move r)
     } else if r.id.starts_with("lobby-") {
@@ -519,7 +556,7 @@ pub fn route_http_reply(mut s: App, move r: HttpReply) {
     // "leave-" replies are fire-and-forget
 }
 
-fn handle_lobby_reply(mut s: App, move r: HttpReply) {
+fn handle_lobby_reply(mut s: App, move r: HttpReply) needs { http.Client } {
     s.lobby_inflight = false
     if !s.coop_mode { return }
     if r.status != 200u16 {
@@ -569,7 +606,7 @@ fn apply_lobby_reply(mut s: App, move rep: LobbyReply) {
     }
 }
 
-fn handle_action_reply(mut s: App, move r: HttpReply) {
+fn handle_action_reply(mut s: App, move r: HttpReply) needs { http.Client } {
     let kind = s.pending_action_kind
     if kind == ACT_NONE { return }
     s.pending_action_kind = ACT_NONE
@@ -691,7 +728,7 @@ fn handle_action_reply(mut s: App, move r: HttpReply) {
     }
 }
 
-fn handle_sync_reply(mut s: App, move r: HttpReply) {
+fn handle_sync_reply(mut s: App, move r: HttpReply) needs { http.Client, NativeAudio } {
     s.sync_inflight = false
     if !s.coop_mode { return }
     if r.status != 200u16 {
@@ -731,7 +768,7 @@ fn handle_sync_reply(mut s: App, move r: HttpReply) {
     }
 }
 
-fn apply_coop_snapshot(mut s: App, move sim: lh.core.Sim, tick: u32) {
+fn apply_coop_snapshot(mut s: App, move sim: lh.core.Sim, tick: u32) needs { NativeAudio } {
     if s.has_snapshot && tick < s.last_snapshot_tick { return }
     let first = !s.has_snapshot
     s.sim = sim
@@ -753,7 +790,7 @@ fn apply_coop_snapshot(mut s: App, move sim: lh.core.Sim, tick: u32) {
     s.coop_error = ""
 }
 
-fn coop_consume_events(mut s: App) {
+fn coop_consume_events(mut s: App) needs { NativeAudio } {
     let n = s.sim.events.len()
     if n == 0u64 { return }
     s.audio_clock += 1u32
@@ -763,7 +800,7 @@ fn coop_consume_events(mut s: App) {
     s.sim.events.clear()
 }
 
-fn apply_sync_idle(mut s: App, move m: SyncIdleMsg) {
+fn apply_sync_idle(mut s: App, move m: SyncIdleMsg) needs { NativeAudio } {
     // Drop stale idle payloads (older crew revision than an action reply we already applied).
     let applied = apply_crew_if_newer(mut s, m.rev, move m.crew)
     let mi = s.crew_member.to_u64()
@@ -919,7 +956,7 @@ pub fn coop_local_exit(mut s: App) {
     s.last_sync_send_ns = 0u64
 }
 
-pub fn coop_leave_now(mut s: App) {
+pub fn coop_leave_now(mut s: App) needs { http.Client } {
     if s.coop_mode { coop_send_leave(mut s) }
     coop_local_exit(mut s)
 }
@@ -960,8 +997,8 @@ pub fn coop_all_connected_ready(s: App) -> bool {
 
 // ---------------------------------------------------------------- tick drivers
 
-pub fn coop_idle_tick(mut s: App, now: u64) {
-    if !s.coop_mode || !s.web_mode { return }
+pub fn coop_idle_tick(mut s: App, now: u64) needs { http.Client } {
+    if !s.coop_mode { return }
     if s.screen == SCREEN_LOBBY && s.crew_phase == COOP_PHASE_LOBBY {
         if !s.lobby_inflight && (s.last_lobby_send_ns == 0u64 || now >= s.last_lobby_send_ns + 500_000_000u64) {
             s.last_lobby_send_ns = now
@@ -976,8 +1013,8 @@ pub fn coop_idle_tick(mut s: App, now: u64) {
     }
 }
 
-fn coop_net_tick(mut s: App, now: u64) {
-    if !s.web_mode || !s.coop_mode { return }
+fn coop_net_tick(mut s: App, now: u64) needs { http.Client } {
+    if !s.coop_mode { return }
     if s.sync_inflight {
         if s.last_sync_send_ns != 0u64 && now > s.last_sync_send_ns + 2_000_000_000u64 { s.sync_inflight = false }
         if s.sync_inflight { return }
@@ -989,13 +1026,14 @@ fn coop_net_tick(mut s: App, now: u64) {
 }
 
 /// Remote-mode game tick: no local sim steps; polls /api/sync at ~25 Hz, steps fx/camera/audio.
-pub fn coop_game_tick(mut s: App, now_hint: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
+pub fn coop_game_tick(mut s: App, now_hint: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock, http.Client, NativeAudio } {
     let now = game_now(s)
     if s.last_now_ns == 0u64 || now <= s.last_now_ns {
         s.last_now_ns = now
         coop_net_tick(mut s, now)
         s.tick_running = true
-        cmds.after(std.time.millis(15), Msg.Tick(0u64))
+        let wait_ms: i64 = if s.web_mode { 15i64 } else { 33i64 }
+        cmds.after(std.time.millis(wait_ms), Msg.Tick(0u64))
         return
     }
     let dt_ns = now - s.last_now_ns
@@ -1010,8 +1048,10 @@ pub fn coop_game_tick(mut s: App, now_hint: u64, mut cmds: ui.Cmds<Msg>) needs {
     if s.has_sim && !s.paused {
         lh.render.fx_step(mut s.fx, dt_s, s.sim)
         update_camera(mut s, dt_s)
+        s.world_ops = lh.render.build_world_ops(s.sim, cam_visual(s), s.fx, s.terrain, 0u8)
     }
     audio_music_tick(mut s, dt_s)
     s.tick_running = true
-    cmds.after(std.time.millis(15), Msg.Tick(0u64))
+    let wait_ms: i64 = if s.web_mode { 15i64 } else { 33i64 }
+    cmds.after(std.time.millis(wait_ms), Msg.Tick(0u64))
 }

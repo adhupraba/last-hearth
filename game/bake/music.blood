@@ -11,7 +11,7 @@ const LOOP_TARGET_LUFS: f32 = -18.0
 const ONESHOT_TARGET_LUFS: f32 = -16.5
 const WET_TAIL_NS: u64 = 180_000_000u64
 /// Analog pads are low-passed (< 1.5 kHz), so they are rendered at 24 kHz (half the DSP cost)
-/// and linearly interpolated 2x to the 48 kHz mix rate.
+/// and linearly interpolated to the 48 kHz mix rate.
 const SR_ANALOG: u32 = 24000u32
 const SR_ANALOG_F: f32 = 24000.0
 
@@ -1089,7 +1089,7 @@ pub fn render_music_buffer(id: str) -> audio.Buffer {
     audio.Buffer.silent(SR_RENDER, 0u64)
 }
 
-/// Renders one music id to mono 16 kHz 16-bit WAV bytes (loops resampled seam-preservingly).
+/// Renders one music id to mono 12 kHz 16-bit WAV bytes (loops resampled seam-preservingly).
 pub fn render_music_wav(id: str) -> Vec<u8> {
     let full = lh.audio.music_file(id)
     let buf = render_music_buffer(full)

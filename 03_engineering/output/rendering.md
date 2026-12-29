@@ -160,8 +160,12 @@ pub fn mesh_to_ui(frame: Frame) -> Vec<ui.engine.TriInst>
 
 ## 9. Pre-rendered 3D sprite renderer (browser, v1.2)
 
-The flat-triangle world (`build_frame`) is kept for native builds and tests. The browser client
-uses a Diablo-style pre-rendered 3D pipeline instead:
+The flat-triangle world (`build_frame`) is kept for tests and as the native fallback when the
+baked sprite pack is absent. The browser client paints `build_world_ops` in `web/world.js`; the
+native Linux client paints the same ops with a C software canvas/compositor
+(`game/client/native/lh_world.c`) over `game/assets/native/native_world.bin` (baked from
+`web/models.js` by `_tools/bake_native_world.mjs`), uploading the RGBA frame through the ui
+image API. Both use a Diablo-style pre-rendered 3D pipeline:
 
 - **`game/render/world_ops.blood`** — `build_world_ops(sim, cam, fx, terrain, local_player) -> str`
   emits one compact JSON op list per tick: camera (`zoom/cx/cz/vw/vh` in hundredths), darkness,

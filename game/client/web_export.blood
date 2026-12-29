@@ -43,7 +43,7 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
     let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
     defer { std.hot.box_put<WebState>(handle, move s) }
     s.app.now_hint = now_ns
-    let h = provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Test } {
+    let h = provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig {}), NativeAudio } {
         s.surface.step_with(mut s.app, now_ns, kind, mods, a, b, draw, |mut app, move msg, move cmds| on(mut app, move msg, move cmds))
     }
     ui.web.write_header(h, mut header)
@@ -54,7 +54,7 @@ pub fn edit_surface(handle: u64, id: u64, time_ns: u64, basis: u64, command: u32
     let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
     defer { std.hot.box_put<WebState>(handle, move s) }
     s.app.now_hint = time_ns
-    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig {}), NativeAudio } {
         s.surface.edit_with(mut s.app, id, time_ns, basis, command, anchor, caret, data, draw, |mut app, move msg, move cmds| on(mut app, move msg, move cmds))
     }
 }

@@ -34,6 +34,9 @@ step "native window smoke" bash _tools/playtest_native.sh
 if [ -f game/server/main.blood ] && ! grep -q "placeholder" game/server/main.blood; then
   step "build server" bash -c 'cd game && blood build lh.server.main -o ../build/last-hearth-server'
 fi
+if [ -x build/last-hearth-server ]; then
+  step "native coop smoke" bash _tools/playtest_native_coop.sh
+fi
 step "browser smoke" node _tools/playtest_web.mjs --flow smoke --shots /tmp/lh-ci/smoke
 if [ "$QUICK" -eq 0 ]; then
   for flow in title save codex fail night1 boss boss8 rail quarantine physics endless; do

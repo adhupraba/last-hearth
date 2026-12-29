@@ -90,7 +90,7 @@ pub fn ensure_title_scene(mut s: App) {
 
 // ---------------------------------------------------------------- session lifecycle
 
-pub fn start_night(mut s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
+pub fn start_night(mut s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock, NativeAudio } {
     if !s.has_save { return }
     let night = s.night_pick
     let map_id = lh.core.map_for_night(night)
@@ -145,13 +145,14 @@ pub fn start_night(mut s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
     }
 }
 
-pub fn game_tick(mut s: App, now_hint: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, std.sys.Env } {
+pub fn game_tick(mut s: App, now_hint: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, NativeAudio } {
     if s.screen != SCREEN_GAME || !s.has_sim { return }
     let now = game_now(s)
     if s.last_now_ns == 0u64 || now <= s.last_now_ns {
         s.last_now_ns = now
         s.tick_running = true
-        cmds.after(std.time.millis(15), Msg.Tick(0u64))
+        let wait_ms: i64 = if s.web_mode { 15i64 } else { 33i64 }
+        cmds.after(std.time.millis(wait_ms), Msg.Tick(0u64))
         return
     }
     let dt_ns = now - s.last_now_ns
@@ -179,12 +180,13 @@ pub fn game_tick(mut s: App, now_hint: u64, mut cmds: ui.Cmds<Msg>) needs { std.
         }
     }
     audio_music_tick(mut s, dt_s)
-    if s.web_mode && s.screen == SCREEN_GAME && s.has_sim {
+    if s.screen == SCREEN_GAME && s.has_sim {
         s.world_ops = lh.render.build_world_ops(s.sim, cam_visual(s), s.fx, s.terrain, 0u8)
     }
     if s.screen == SCREEN_GAME {
         s.tick_running = true
-        cmds.after(std.time.millis(15), Msg.Tick(0u64))
+        let wait_ms: i64 = if s.web_mode { 15i64 } else { 33i64 }
+        cmds.after(std.time.millis(wait_ms), Msg.Tick(0u64))
     }
 }
 
@@ -225,7 +227,7 @@ fn update_camera(mut s: App, dt_s: f32) {
     s.cam.vh = s.view_h
 }
 
-fn sim_step(mut s: App) needs { std.sys.Fs, std.sys.Env } {
+fn sim_step(mut s: App) needs { std.sys.Fs, std.sys.Env, NativeAudio } {
     if !s.has_sim { return }
     if s.sim.phase == lh.core.PHASE_DAWN || s.sim.phase == lh.core.PHASE_DEFEAT { return }
     s.cam.vw = s.view_w
@@ -292,7 +294,7 @@ fn sim_step(mut s: App) needs { std.sys.Fs, std.sys.Env } {
     }
 }
 
-fn finish_dawn(mut s: App) needs { std.sys.Fs, std.sys.Env } {
+fn finish_dawn(mut s: App) needs { std.sys.Fs, std.sys.Env, NativeAudio } {
     let night = s.night_pick
     s.has_sim = false
     s.paused = false
@@ -339,7 +341,7 @@ fn finish_dawn(mut s: App) needs { std.sys.Fs, std.sys.Env } {
     persist_save_native(mut s)
 }
 
-fn finish_defeat(mut s: App) {
+fn finish_defeat(mut s: App) needs { NativeAudio } {
     s.has_sim = false
     s.paused = false
     s.build_open = false
@@ -441,7 +443,7 @@ fn interact_action(mut s: App) {
     }
 }
 
-pub fn game_hotkey(mut s: App, hk: u8, mut cmds: ui.Cmds<Msg>) {
+pub fn game_hotkey(mut s: App, hk: u8, mut cmds: ui.Cmds<Msg>) needs { NativeAudio } {
     if s.screen != SCREEN_GAME { return }
     if hk == HK_PAUSE {
         if s.build_open {
@@ -490,7 +492,7 @@ pub fn game_resume(mut s: App) {
     s.paused = false
 }
 
-pub fn game_abandon(mut s: App) {
+pub fn game_abandon(mut s: App) needs { http.Client } {
     if s.screen != SCREEN_GAME { return }
     if s.coop_mode {
         coop_leave_now(mut s)
@@ -529,7 +531,13 @@ pub fn draw_game_screen(s: App, mut v: ui.View<Msg>) {
             if s.has_sim {
                 let cam = cam_visual(s)
                 let frame = lh.render.Frame {}
-                if s.web_mode {
+                if !s.web_mode && s.world_img is .Some(img) {
+                    // Native painted world: the C renderer's RGBA frame, with the FX/overlay
+                    // triangle layer above it (same split as the browser canvas + UI layer).
+                    let sz = ui.Size { w: s.view_w, h: s.view_h }
+                    v.image_styled("world_img", sz, img, v.style(ui.Style {}))
+                    lh.render.build_overlay(mut frame, s.sim, cam, s.fx, s.terrain, 0u8)
+                } else if s.web_mode {
                     // Painted world lives on the JS canvas below; the UI triangle layer keeps FX.
                     lh.render.build_overlay(mut frame, s.sim, cam, s.fx, s.terrain, 0u8)
                 } else {

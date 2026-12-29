@@ -107,256 +107,266 @@ test "client error field parses server errors" {
 }
 
 test "client coop action and sync frames go out through the bridge" {
-    let app = App { web_mode: true }
-    app.coop_mode = true
-    app.crew_code = "ABCD"
-    app.crew_member = 1u8
-    app.crew_token = 0x0123_4567_89AB_CDEFu64
-    app.sync_inflight = false
-    coop_send_ready(mut app, true)
-    assert app.outbox.peek_kind() == 1u8
-    assert app.coop_busy
-    assert app.pending_action_kind == ACT_READY
-    let buf: [u8; 4096] = [0u8; 4096]
-    let j1 = take_outbox_json(mut app, mut buf)
-    assert j1.contains("\"method\":\"POST\"")
-    assert j1.contains("\"url\":\"/api/action\"")
-    assert j1.contains("\\\"action\\\":\\\"ready\\\"")
-    assert j1.contains("0123456789abcdef")
-    assert app.outbox.is_empty()
+    provide { http.Client.Stub(http.ClientStubConfig {}), NativeAudio } {
+        let app = App { web_mode: true }
+        app.coop_mode = true
+        app.crew_code = "ABCD"
+        app.crew_member = 1u8
+        app.crew_token = 0x0123_4567_89AB_CDEFu64
+        app.sync_inflight = false
+        coop_send_ready(mut app, true)
+        assert app.outbox.peek_kind() == 1u8
+        assert app.coop_busy
+        assert app.pending_action_kind == ACT_READY
+        let buf: [u8; 4096] = [0u8; 4096]
+        let j1 = take_outbox_json(mut app, mut buf)
+        assert j1.contains("\"method\":\"POST\"")
+        assert j1.contains("\"url\":\"/api/action\"")
+        assert j1.contains("\\\"action\\\":\\\"ready\\\"")
+        assert j1.contains("0123456789abcdef")
+        assert app.outbox.is_empty()
 
-    // sync: held walk + ability edge + ready edge
-    app.pointer_down = true
-    app.walk_hold = true
-    app.fire_hold = false
-    app.e_ability = true
-    app.e_ready = true
-    app.has_sim = true
-    app.crew_token = 0x0123_4567_89AB_CDEFu64
-    coop_send_sync(mut app)
-    assert app.sync_inflight
-    assert !app.e_ability && !app.e_ready
-    assert app.walk_hold && app.pointer_down   // held flags survive
-    assert app.outbox.peek_kind() == 1u8
-    let j2 = take_outbox_json(mut app, mut buf)
-    assert j2.contains("\"url\":\"/api/sync\"")
-    assert j2.contains("\"content_type\":\"application/octet-stream\"")
-    // pull the body_b64 value out and decode it
-    let jb = std.bytes.of_str(j2)
-    let c = std.json.Cursor.new(jb.view_of())
-    let b64 = try { c.str_or("body_b64", "")? } catch { _ => "" }
-    assert b64.len() > 0u64
-    let bin = b64_decode(b64) ?? []
-    assert bin.len() == 36u64
-    assert bin[3u64] & NET_FLAG_WALK != 0u8
-    assert bin[3u64] & NET_FLAG_ABILITY != 0u8
-    assert bin[3u64] & NET_FLAG_FIRE == 0u8
-    assert bin[9u64] == NET_FLAG2_READY
-    assert bin[8u64] == 1u8
+        // sync: held walk + ability edge + ready edge
+        app.pointer_down = true
+        app.walk_hold = true
+        app.fire_hold = false
+        app.e_ability = true
+        app.e_ready = true
+        app.has_sim = true
+        app.crew_token = 0x0123_4567_89AB_CDEFu64
+        coop_send_sync(mut app)
+        assert app.sync_inflight
+        assert !app.e_ability && !app.e_ready
+        assert app.walk_hold && app.pointer_down   // held flags survive
+        assert app.outbox.peek_kind() == 1u8
+        let j2 = take_outbox_json(mut app, mut buf)
+        assert j2.contains("\"url\":\"/api/sync\"")
+        assert j2.contains("\"content_type\":\"application/octet-stream\"")
+        // pull the body_b64 value out and decode it
+        let jb = std.bytes.of_str(j2)
+        let c = std.json.Cursor.new(jb.view_of())
+        let b64 = try { c.str_or("body_b64", "")? } catch { _ => "" }
+        assert b64.len() > 0u64
+        let bin = b64_decode(b64) ?? []
+        assert bin.len() == 36u64
+        assert bin[3u64] & NET_FLAG_WALK != 0u8
+        assert bin[3u64] & NET_FLAG_ABILITY != 0u8
+        assert bin[3u64] & NET_FLAG_FIRE == 0u8
+        assert bin[9u64] == NET_FLAG2_READY
+        assert bin[8u64] == 1u8
+    }
 }
 
 test "client inbox routes snapshot, lobby and action replies" {
-    let sv = lh.core.new_save("Warden", 1u8, 7u64)
-    let _ = lh.core.add_member(mut sv, "Tess", 1u8)
-    sv.members[1].pending_picks = 1u8
-    let s0 = lh.core.make_setup(sv, 0u64)
-    let s1 = lh.core.make_setup(sv, 1u64)
-    let sim = lh.core.new_night(0u8, 1u8, 1u8, 0u8, 7u64, [s0, s1, lh.core.PlayerSetup {}, lh.core.PlayerSetup {}], 2u8, 80u32)
-    sim.events.push(lh.core.Event.ScrapGained { amount: 3u16 })
-    let snap = lh.core.encode_snapshot(sim)
+    provide { http.Client.Stub(http.ClientStubConfig {}), NativeAudio } {
+        let sv = lh.core.new_save("Warden", 1u8, 7u64)
+        let _ = lh.core.add_member(mut sv, "Tess", 1u8)
+        sv.members[1].pending_picks = 1u8
+        let s0 = lh.core.make_setup(sv, 0u64)
+        let s1 = lh.core.make_setup(sv, 1u64)
+        let sim = lh.core.new_night(0u8, 1u8, 1u8, 0u8, 7u64, [s0, s1, lh.core.PlayerSetup {}, lh.core.PlayerSetup {}], 2u8, 80u32)
+        sim.events.push(lh.core.Event.ScrapGained { amount: 3u16 })
+        let snap = lh.core.encode_snapshot(sim)
 
-    let app = App { web_mode: true }
-    app.coop_mode = true
-    app.crew_code = "ABCD"
-    app.crew_member = 1u8
-    app.crew_token = 5u64
-    app.view_w = 1280.0
-    app.view_h = 720.0
-    app.cam.zoom = lh.render.default_zoom(1280.0, 720.0)
-    app.cam.vw = 1280.0
-    app.cam.vh = 720.0
-    // snapshot frame: header + snapshot bytes
-    let frame: Vec<u8> = []
-    frame.push_u16_le(0x4C48u16)
-    frame.push_byte(1u8)
-    frame.push_byte(2u8)
-    frame.push_u32_le(5u32)
-    frame.push_bytes(snap.view_of())
-    let b64 = b64_encode(frame.view_of())
-    push_http_reply_frame(mut app, "sync-1", 200u16, b64, "")
-    process_inbox(mut app)
-    assert app.has_sim && app.has_snapshot
-    assert app.last_snapshot_tick == 5u32
-    assert app.sim.events.len() == 0u64      // events consumed + cleared
-    assert app.sim.player_count == 2u8
+        let app = App { web_mode: true }
+        app.coop_mode = true
+        app.crew_code = "ABCD"
+        app.crew_member = 1u8
+        app.crew_token = 5u64
+        app.view_w = 1280.0
+        app.view_h = 720.0
+        app.cam.zoom = lh.render.default_zoom(1280.0, 720.0)
+        app.cam.vw = 1280.0
+        app.cam.vh = 720.0
+        // snapshot frame: header + snapshot bytes
+        let frame: Vec<u8> = []
+        frame.push_u16_le(0x4C48u16)
+        frame.push_byte(1u8)
+        frame.push_byte(2u8)
+        frame.push_u32_le(5u32)
+        frame.push_bytes(snap.view_of())
+        let b64 = b64_encode(frame.view_of())
+        push_http_reply_frame(mut app, "sync-1", 200u16, b64, "")
+        process_inbox(mut app)
+        assert app.has_sim && app.has_snapshot
+        assert app.last_snapshot_tick == 5u32
+        assert app.sim.events.len() == 0u64      // events consumed + cleared
+        assert app.sim.player_count == 2u8
 
-    // stale snapshot (tick 4) is ignored
-    let frame_old: Vec<u8> = []
-    frame_old.push_u16_le(0x4C48u16)
-    frame_old.push_byte(1u8)
-    frame_old.push_byte(2u8)
-    frame_old.push_u32_le(4u32)
-    frame_old.push_bytes(snap.view_of())
-    push_http_reply_frame(mut app, "sync-2", 200u16, b64_encode(frame_old.view_of()), "")
-    process_inbox(mut app)
-    assert app.last_snapshot_tick == 5u32
+        // stale snapshot (tick 4) is ignored
+        let frame_old: Vec<u8> = []
+        frame_old.push_u16_le(0x4C48u16)
+        frame_old.push_byte(1u8)
+        frame_old.push_byte(2u8)
+        frame_old.push_u32_le(4u32)
+        frame_old.push_bytes(snap.view_of())
+        push_http_reply_frame(mut app, "sync-2", 200u16, b64_encode(frame_old.view_of()), "")
+        process_inbox(mut app)
+        assert app.last_snapshot_tick == 5u32
 
-    // lobby reply with phase playing enters the game screen
-    app.coop_mode = true
-    app.crew_code = "ABCD"
-    app.crew_member = 1u8
-    app.crew_token = 5u64
-    app.lobby_inflight = true
-    app.screen = SCREEN_LOBBY
-    app.has_sim = false
-    app.has_snapshot = false
-    let lobby = "{\"ok\":true,\"code\":\"ABCD\",\"phase\":\"playing\",\"night\":1,\"members\":[{\"name\":\"Warden\",\"class_id\":0,\"level\":1,\"ready\":true,\"connected\":true},{\"name\":\"Tess\",\"class_id\":1,\"level\":1,\"ready\":true,\"connected\":true}],\"crew\":${lh.core.save_encode(sv)}}"
-    push_http_reply_frame(mut app, "lobby-1", 200u16, "", lobby)
-    process_inbox(mut app)
-    assert !app.lobby_inflight
-    assert app.screen == SCREEN_GAME
-    assert app.crew_phase == COOP_PHASE_PLAYING
-    assert app.crew_members.len() == 2u64
-    assert app.crew_members[1].class_id == 1u8
-    assert app.crew_members[1].connected
+        // lobby reply with phase playing enters the game screen
+        app.coop_mode = true
+        app.crew_code = "ABCD"
+        app.crew_member = 1u8
+        app.crew_token = 5u64
+        app.lobby_inflight = true
+        app.screen = SCREEN_LOBBY
+        app.has_sim = false
+        app.has_snapshot = false
+        let lobby = "{\"ok\":true,\"code\":\"ABCD\",\"phase\":\"playing\",\"night\":1,\"members\":[{\"name\":\"Warden\",\"class_id\":0,\"level\":1,\"ready\":true,\"connected\":true},{\"name\":\"Tess\",\"class_id\":1,\"level\":1,\"ready\":true,\"connected\":true}],\"crew\":${lh.core.save_encode(sv)}}"
+        push_http_reply_frame(mut app, "lobby-1", 200u16, "", lobby)
+        process_inbox(mut app)
+        assert !app.lobby_inflight
+        assert app.screen == SCREEN_GAME
+        assert app.crew_phase == COOP_PHASE_PLAYING
+        assert app.crew_members.len() == 2u64
+        assert app.crew_members[1].class_id == 1u8
+        assert app.crew_members[1].connected
 
-    // idle sync JSON (dawn) populates offers for my member and flips to the dawn screen
-    let idle = "{\"phase\":\"dawn\",\"night\":2,\"offers\":[{\"a\":255,\"b\":255,\"c\":255},{\"a\":4,\"b\":9,\"c\":17}],\"crew\":${lh.core.save_encode(sv)},\"dawn\":{\"night\":1,\"kills\":12,\"xp\":62,\"scrap\":55,\"unlock\":4,\"cleared\":false,\"time_s\":30},\"defeat\":{\"reason\":0,\"kills\":0,\"wave\":0,\"night\":1}}"
-    let frame_idle: Vec<u8> = []
-    frame_idle.push_u16_le(0x4C48u16)
-    frame_idle.push_byte(1u8)
-    frame_idle.push_byte(1u8)
-    frame_idle.push_u32_le(0u32)
-    frame_idle.push_bytes(std.bytes.of_str(idle).view_of())
-    push_http_reply_frame(mut app, "sync-3", 200u16, b64_encode(frame_idle.view_of()), "")
-    process_inbox(mut app)
-    assert app.screen == SCREEN_DAWN
-    assert app.crew_phase == COOP_PHASE_DAWN
-    assert app.offers[0u64] == 4u8 && app.offers[1u64] == 9u8 && app.offers[2u64] == 17u8
-    assert app.dawn_kills == 12u32 && app.dawn_xp == 62u32 && app.dawn_scrap == 55u32
-    assert app.dawn_unlock == 4u8
-    assert app.offer_member == 1u64
+        // idle sync JSON (dawn) populates offers for my member and flips to the dawn screen
+        let idle = "{\"phase\":\"dawn\",\"night\":2,\"offers\":[{\"a\":255,\"b\":255,\"c\":255},{\"a\":4,\"b\":9,\"c\":17}],\"crew\":${lh.core.save_encode(sv)},\"dawn\":{\"night\":1,\"kills\":12,\"xp\":62,\"scrap\":55,\"unlock\":4,\"cleared\":false,\"time_s\":30},\"defeat\":{\"reason\":0,\"kills\":0,\"wave\":0,\"night\":1}}"
+        let frame_idle: Vec<u8> = []
+        frame_idle.push_u16_le(0x4C48u16)
+        frame_idle.push_byte(1u8)
+        frame_idle.push_byte(1u8)
+        frame_idle.push_u32_le(0u32)
+        frame_idle.push_bytes(std.bytes.of_str(idle).view_of())
+        push_http_reply_frame(mut app, "sync-3", 200u16, b64_encode(frame_idle.view_of()), "")
+        process_inbox(mut app)
+        assert app.screen == SCREEN_DAWN
+        assert app.crew_phase == COOP_PHASE_DAWN
+        assert app.offers[0u64] == 4u8 && app.offers[1u64] == 9u8 && app.offers[2u64] == 17u8
+        assert app.dawn_kills == 12u32 && app.dawn_xp == 62u32 && app.dawn_scrap == 55u32
+        assert app.dawn_unlock == 4u8
+        assert app.offer_member == 1u64
 
-    // error action reply surfaces the server message and clears busy
-    app.screen = SCREEN_LOBBY
-    app.pending_action_kind = ACT_JOIN
-    app.coop_busy = true
-    push_http_reply_frame(mut app, "act-9", 404u16, "", "{\"error\":\"no such crew\"}")
-    process_inbox(mut app)
-    assert !app.coop_busy
-    assert app.coop_error == "no such crew"
-    assert app.pending_action_kind == ACT_NONE
+        // error action reply surfaces the server message and clears busy
+        app.screen = SCREEN_LOBBY
+        app.pending_action_kind = ACT_JOIN
+        app.coop_busy = true
+        push_http_reply_frame(mut app, "act-9", 404u16, "", "{\"error\":\"no such crew\"}")
+        process_inbox(mut app)
+        assert !app.coop_busy
+        assert app.coop_error == "no such crew"
+        assert app.pending_action_kind == ACT_NONE
+    }
 }
 
 test "client auto-reconnects after server restart when the token is gone" {
-    let sv = lh.core.new_save("Warden", 1u8, 9u64)
-    let svj = lh.core.save_encode(sv)
-    let app = App { web_mode: true }
-    app.coop_mode = true
-    app.crew_code = "ABCD"
-    app.crew_member = 0u8
-    app.crew_token = 0x1111u64
-    app.save = sv
-    app.screen = SCREEN_GAME
-    app.has_sim = true
-    app.has_snapshot = true
-    app.crew_phase = COOP_PHASE_PLAYING
+    provide { http.Client.Stub(http.ClientStubConfig {}), NativeAudio } {
+        let sv = lh.core.new_save("Warden", 1u8, 9u64)
+        let svj = lh.core.save_encode(sv)
+        let app = App { web_mode: true }
+        app.coop_mode = true
+        app.crew_code = "ABCD"
+        app.crew_member = 0u8
+        app.crew_token = 0x1111u64
+        app.save = sv
+        app.screen = SCREEN_GAME
+        app.has_sim = true
+        app.has_snapshot = true
+        app.crew_phase = COOP_PHASE_PLAYING
 
-    // a sync reply framed as a JSON error "bad token" (server restarted, room/tokens reloaded)
-    let err_frame: Vec<u8> = []
-    err_frame.push_u16_le(0x4C48u16)
-    err_frame.push_byte(1u8)
-    err_frame.push_byte(1u8)
-    err_frame.push_u32_le(0u32)
-    err_frame.push_bytes(std.bytes.of_str("{\"error\":\"bad token\"}").view_of())
-    app.sync_inflight = true
-    push_http_reply_frame(mut app, "sync-11", 200u16, b64_encode(err_frame.view_of()), "")
-    process_inbox(mut app)
-    assert app.pending_action_kind == ACT_REJOIN
-    assert app.coop_busy
-    assert app.coop_error == "Reconnecting to crew…"
-    let buf: [u8; 4096] = [0u8; 4096]
-    let req = take_outbox_json(mut app, mut buf)
-    assert req.contains("/api/action")
-    assert req.contains("\\\"action\\\":\\\"join\\\"")
-    assert req.contains("ABCD")
-    assert req.contains("Warden")
-    let rb = std.bytes.of_str(req)
-    let rc = std.json.Cursor.new(rb.view_of())
-    let id = try { rc.str_or("id", "")? } catch { _ => "" }
-    assert id.len() > 0u64
+        // a sync reply framed as a JSON error "bad token" (server restarted, room/tokens reloaded)
+        let err_frame: Vec<u8> = []
+        err_frame.push_u16_le(0x4C48u16)
+        err_frame.push_byte(1u8)
+        err_frame.push_byte(1u8)
+        err_frame.push_u32_le(0u32)
+        err_frame.push_bytes(std.bytes.of_str("{\"error\":\"bad token\"}").view_of())
+        app.sync_inflight = true
+        push_http_reply_frame(mut app, "sync-11", 200u16, b64_encode(err_frame.view_of()), "")
+        process_inbox(mut app)
+        assert app.pending_action_kind == ACT_REJOIN
+        assert app.coop_busy
+        assert app.coop_error == "Reconnecting to crew…"
+        let buf: [u8; 4096] = [0u8; 4096]
+        let req = take_outbox_json(mut app, mut buf)
+        assert req.contains("/api/action")
+        assert req.contains("\\\"action\\\":\\\"join\\\"")
+        assert req.contains("ABCD")
+        assert req.contains("Warden")
+        let rb = std.bytes.of_str(req)
+        let rc = std.json.Cursor.new(rb.view_of())
+        let id = try { rc.str_or("id", "")? } catch { _ => "" }
+        assert id.len() > 0u64
 
-    // server hands back a fresh token + the reloaded crew; client returns to the lobby
-    let reply = "{\"ok\":true,\"code\":\"ABCD\",\"member\":0,\"token\":\"00000000000000ff\",\"crew\":${svj}}"
-    push_http_reply_frame(mut app, id, 200u16, "", reply)
-    process_inbox(mut app)
-    assert app.crew_token == 255u64
-    assert app.screen == SCREEN_LOBBY
-    assert app.crew_phase == COOP_PHASE_LOBBY
-    assert !app.has_sim && !app.coop_busy
-    assert app.coop_error == ""
-    assert app.coop_mode
-    // lobby poll was kicked off with the new token
-    assert app.lobby_inflight
-    let lb = take_outbox_json(mut app, mut buf)
-    assert lb.contains("/api/action")
-    assert lb.contains("00000000000000ff")
+        // server hands back a fresh token + the reloaded crew; client returns to the lobby
+        let reply = "{\"ok\":true,\"code\":\"ABCD\",\"member\":0,\"token\":\"00000000000000ff\",\"crew\":${svj}}"
+        push_http_reply_frame(mut app, id, 200u16, "", reply)
+        process_inbox(mut app)
+        assert app.crew_token == 255u64
+        assert app.screen == SCREEN_LOBBY
+        assert app.crew_phase == COOP_PHASE_LOBBY
+        assert !app.has_sim && !app.coop_busy
+        assert app.coop_error == ""
+        assert app.coop_mode
+        // lobby poll was kicked off with the new token
+        assert app.lobby_inflight
+        let lb = take_outbox_json(mut app, mut buf)
+        assert lb.contains("/api/action")
+        assert lb.contains("00000000000000ff")
+    }
 }
 
 test "stale sync idle replies with older crew rev are ignored" {
-    let sv = lh.core.new_save("Warden", 1u8, 11u64)
-    let stale = lh.core.new_save("Warden", 1u8, 11u64)
-    stale.members[0].pending_picks = 2u8
-    let app = App { web_mode: true }
-    app.coop_mode = true
-    app.crew_code = "ABCD"
-    app.crew_member = 0u8
-    app.screen = SCREEN_DAWN
-    app.crew_phase = COOP_PHASE_DAWN
-    app.save = sv
-    app.crew_rev = 5u64
-    app.offers = [255, 255, 255]
-    // in-flight sync idle reply (rev 4) from before the pick reply (rev 5) was applied
-    let idle = "{\"phase\":\"dawn\",\"night\":2,\"rev\":4,\"offers\":[{\"a\":4,\"b\":9,\"c\":17},{\"a\":4,\"b\":9,\"c\":17}],\"crew\":${lh.core.save_encode(stale)},\"dawn\":{\"night\":1,\"kills\":12,\"xp\":62,\"scrap\":55,\"unlock\":4,\"cleared\":false,\"time_s\":30},\"defeat\":{\"reason\":0,\"kills\":0,\"wave\":0,\"night\":1}}"
-    let frame_idle: Vec<u8> = []
-    frame_idle.push_u16_le(0x4C48u16)
-    frame_idle.push_byte(1u8)
-    frame_idle.push_byte(1u8)
-    frame_idle.push_u32_le(0u32)
-    frame_idle.push_bytes(std.bytes.of_str(idle).view_of())
-    push_http_reply_frame(mut app, "sync-21", 200u16, b64_encode(frame_idle.view_of()), "")
-    process_inbox(mut app)
-    assert app.save.members[0].pending_picks == 0u8
-    assert app.offers[0u64] == 255u8 && app.offers[1u64] == 255u8 && app.offers[2u64] == 255u8
+    provide { http.Client.Stub(http.ClientStubConfig {}), NativeAudio } {
+        let sv = lh.core.new_save("Warden", 1u8, 11u64)
+        let stale = lh.core.new_save("Warden", 1u8, 11u64)
+        stale.members[0].pending_picks = 2u8
+        let app = App { web_mode: true }
+        app.coop_mode = true
+        app.crew_code = "ABCD"
+        app.crew_member = 0u8
+        app.screen = SCREEN_DAWN
+        app.crew_phase = COOP_PHASE_DAWN
+        app.save = sv
+        app.crew_rev = 5u64
+        app.offers = [255, 255, 255]
+        // in-flight sync idle reply (rev 4) from before the pick reply (rev 5) was applied
+        let idle = "{\"phase\":\"dawn\",\"night\":2,\"rev\":4,\"offers\":[{\"a\":4,\"b\":9,\"c\":17},{\"a\":4,\"b\":9,\"c\":17}],\"crew\":${lh.core.save_encode(stale)},\"dawn\":{\"night\":1,\"kills\":12,\"xp\":62,\"scrap\":55,\"unlock\":4,\"cleared\":false,\"time_s\":30},\"defeat\":{\"reason\":0,\"kills\":0,\"wave\":0,\"night\":1}}"
+        let frame_idle: Vec<u8> = []
+        frame_idle.push_u16_le(0x4C48u16)
+        frame_idle.push_byte(1u8)
+        frame_idle.push_byte(1u8)
+        frame_idle.push_u32_le(0u32)
+        frame_idle.push_bytes(std.bytes.of_str(idle).view_of())
+        push_http_reply_frame(mut app, "sync-21", 200u16, b64_encode(frame_idle.view_of()), "")
+        process_inbox(mut app)
+        assert app.save.members[0].pending_picks == 0u8
+        assert app.offers[0u64] == 255u8 && app.offers[1u64] == 255u8 && app.offers[2u64] == 255u8
+    }
 }
 
 test "coop pick reply applies crew and offers with a newer revision" {
-    let before = lh.core.new_save("Warden", 1u8, 13u64)
-    let _ = lh.core.add_member(mut before, "Tess", 1u8)
-    before.members[0].pending_picks = 2u8
-    before.members[1].pending_picks = 2u8
-    let after = lh.core.new_save("Warden", 1u8, 13u64)
-    let _ = lh.core.add_member(mut after, "Tess", 1u8)
-    after.members[0].pending_picks = 1u8
-    after.members[1].pending_picks = 2u8
-    let app = App { web_mode: true }
-    app.coop_mode = true
-    app.crew_code = "ABCD"
-    app.crew_member = 0u8
-    app.crew_token = 1u64
-    app.crew_rev = 4u64
-    app.save = before
-    app.screen = SCREEN_DAWN
-    app.crew_phase = COOP_PHASE_DAWN
-    app.offers = [21, 11, 20]
-    app.pending_action_kind = ACT_PICK
-    app.pending_action_id = "act-7"
-    app.coop_busy = true
-    let body = "{\"ok\":true,\"rev\":5,\"offers\":{\"a\":4,\"b\":9,\"c\":17},\"crew\":${lh.core.save_encode(after)}}"
-    push_http_reply_frame(mut app, "act-7", 200u16, "", body)
-    process_inbox(mut app)
-    assert !app.coop_busy
-    assert app.crew_rev == 5u64
-    assert app.save.members[0].pending_picks == 1u8
-    assert app.offers[0u64] == 4u8 && app.offers[1u64] == 9u8 && app.offers[2u64] == 17u8
+    provide { http.Client.Stub(http.ClientStubConfig {}), NativeAudio } {
+        let before = lh.core.new_save("Warden", 1u8, 13u64)
+        let _ = lh.core.add_member(mut before, "Tess", 1u8)
+        before.members[0].pending_picks = 2u8
+        before.members[1].pending_picks = 2u8
+        let after = lh.core.new_save("Warden", 1u8, 13u64)
+        let _ = lh.core.add_member(mut after, "Tess", 1u8)
+        after.members[0].pending_picks = 1u8
+        after.members[1].pending_picks = 2u8
+        let app = App { web_mode: true }
+        app.coop_mode = true
+        app.crew_code = "ABCD"
+        app.crew_member = 0u8
+        app.crew_token = 1u64
+        app.crew_rev = 4u64
+        app.save = before
+        app.screen = SCREEN_DAWN
+        app.crew_phase = COOP_PHASE_DAWN
+        app.offers = [21, 11, 20]
+        app.pending_action_kind = ACT_PICK
+        app.pending_action_id = "act-7"
+        app.coop_busy = true
+        let body = "{\"ok\":true,\"rev\":5,\"offers\":{\"a\":4,\"b\":9,\"c\":17},\"crew\":${lh.core.save_encode(after)}}"
+        push_http_reply_frame(mut app, "act-7", 200u16, "", body)
+        process_inbox(mut app)
+        assert !app.coop_busy
+        assert app.crew_rev == 5u64
+        assert app.save.members[0].pending_picks == 1u8
+        assert app.offers[0u64] == 4u8 && app.offers[1u64] == 9u8 && app.offers[2u64] == 17u8
+    }
 }

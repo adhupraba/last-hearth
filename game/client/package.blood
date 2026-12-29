@@ -2,15 +2,25 @@
 Package {
     name: "lh.client"
     entry: "lh.client.main"
-    caps: [.Fs, .Env, .Net, .Clock, .Random, .Process, .Stdio]
+    caps: [.Fs, .Env, .Net, .Clock, .Random, .Process, .Stdio, .Scheduler]
     deps: [
         Dep { name: "lh.core" },
         Dep { name: "lh.render" },
         Dep { name: "lh.audio" },
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
         Dep { name: "ui.tokens", source: .Blood },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
         Dep { name: "motion", source: .Blood },
         Dep { name: "ui.web", source: .Blood },
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Process] },
     ]
-    ffi: Ffi { symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*", "lh_outbox_take", "lh_inbox_push", "lh_test_state", "lh_world_ops"] }
+    ffi: Ffi {
+        symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*", "lh_outbox_take", "lh_inbox_push", "lh_test_state", "lh_world_ops", "lh_audio_*", "lh_world_*"]
+        // Native Linux audio device host: PulseAudio simple sink + small WAV mixer (client/native/lh_audio.c).
+        linux: Link {
+            c_sources: ["native/lh_audio.c", "native/lh_world.c"]
+            c_flags: ["-std=c11", "-O3"]
+            libs: ["pulse-simple", "pulse", "pthread", "png16", "m"]
+        }
+    }
 }

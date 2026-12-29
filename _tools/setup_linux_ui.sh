@@ -4,7 +4,9 @@
 #   bash _tools/setup_linux_ui.sh
 #
 # Needs: clang >= 19, a Vulkan driver (mesa-vulkan-drivers / lavapipe), dev headers for
-# Wayland, XCB, xkbcommon, FreeType, HarfBuzz and Fontconfig, and wgpu-native v29 in /usr/local.
+# Wayland, XCB, xkbcommon, FreeType, HarfBuzz, Fontconfig, libpng and libpulse-simple, and
+# wgpu-native v29 in /usr/local. Native world rendering links libpng; native audio links
+# libpulse-simple (PulseAudio / pipewire-pulse).
 # Installs only the wgpu-native prebuilt (into /usr/local, uses sudo); prints the apt command for
 # missing dev packages.
 set -uo pipefail
@@ -14,13 +16,13 @@ WGPU_URL="https://github.com/gfx-rs/wgpu-native/releases/download/${WGPU_VER}/${
 ARGV="$*"
 
 missing_pkgs=()
-for p in wayland-client xkbcommon xkbcommon-x11 xcb xcb-xkb x11 x11-xcb freetype2 harfbuzz fontconfig vulkan; do
+for p in wayland-client xkbcommon xkbcommon-x11 xcb xcb-xkb x11 x11-xcb freetype2 harfbuzz fontconfig vulkan libpng libpulse-simple; do
   pkg-config --exists "$p" 2>/dev/null || missing_pkgs+=("$p")
 done
 if [ "${#missing_pkgs[@]}" -gt 0 ]; then
   echo "missing pkg-config packages: ${missing_pkgs[*]}"
   echo "install: sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libxcb-xkb-dev libx11-xcb-dev"
-  echo "         (+ libwayland-dev libxcb1-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libvulkan-dev if listed above)"
+  echo "         (+ libwayland-dev libxcb1-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libvulkan-dev libpng-dev libpulse-dev if listed above)"
   exit 1
 fi
 echo "pkg-config: Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig/Vulkan headers present"

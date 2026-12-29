@@ -153,3 +153,32 @@ failed**), web wasm (~1.9 MB raw / 0.66 MB gzip), native client, server, browser
   differing pixels). PASS; wired into `ci_local.sh`.
 - Native still renders the legacy vector `build_frame` world; audio is silent; co-op is
   browser-first.
+
+### v0.1.7 addendum — native desktop parity + audio under 3.5 MB
+
+- **Native 3D world renderer:** `_tools/bake_native_world.mjs` bakes `web/models.js` into
+  `game/assets/native/native_world.bin` (551 PNG images, 48 sprites, 2.63 MiB);
+  `client/native/lh_world.c` composites the same `build_world_ops` JSON as `web/world.js`
+  (ground affine + 2×2 upsample, pads, shadows, depth-sorted sprites, ragdolls, gibs, Hearth
+  fire, night grade, fog, lights, vignette). Reference frame diff vs browser `WorldView`:
+  mean abs per channel **2.73 / 3.15 / 2.46** of 255 (1280×720 day frame); draw ~16 ms/frame
+  in isolation (native repaint tick 33 ms). Native title/game/co-op screenshots refreshed
+  (`05_playtest/output/screenshots/native/01..06`).
+- **Native audio host:** `client/native/lh_audio.c` (PulseAudio simple sink, works on
+  pipewire-pulse) mixes the 57 WAVs on a worker thread; PipeWire reports an active
+  `LAST HEARTH` playback stream (FL/FR) while running. No audio server → logs once and stays
+  silent without blocking.
+- **Native co-op:** `_tools/playtest_native_coop.sh` PASS — native client creates a crew on the
+  real `lh.server` (ephemeral port via `LH_SERVER_URL`), an HTTP peer joins + readies
+  (`members=2` verified in crew file), host readies/starts, `R` + peer ready sync steps into
+  the night wave. 5 screenshots committed (`native/coop-01-title` … `coop-05-night`), pixel
+  diffs title/lobby 872k, lobby/crew 58k, crew/game 893k, day/night 709k. Wired into
+  `ci_local.sh` after the server build.
+- **Audio payload under 3.5 MB:** deterministic re-bake with music 12 kHz (4:1 cyclic seam
+  resample) and SFX 14 kHz → **3,477,148 bytes** (3.48 MB; was 4.83 MB, original 9.52 MB).
+  Bake tests updated (231 tests green); seam deltas max 0.021 at the loop wrap (local slopes
+  0.07–0.14).
+- **Browser regression:** `smoke` and `coop` flows re-run green with no console/page errors;
+  `coop_game_tick` now also builds `world_ops`, so browser co-op gets the painted 3D world.
+- **Still open:** macOS/Windows native binaries untested; human balance tuning beyond the
+  12-night bot clear; Android/iOS gated.

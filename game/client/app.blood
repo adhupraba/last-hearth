@@ -196,8 +196,11 @@ pub struct App {
     // title diorama
     pub title_t: f32 = 0.0,
     pub title_ready: bool = false,
-    // painted-world ops (browser renderer, JSON built by lh.render.build_world_ops)
+    // painted-world ops (JSON built by lh.render.build_world_ops; browser canvas or native C renderer)
     pub world_ops: str = "",
+    // native world renderer: uploaded frame image + RGBA buffer
+    pub world_img: Option<ui.ImageId> = Option.None,
+    pub frame_buf: Vec<u8> = [],
 }
 
 fn decode_save_or(text: str) -> (lh.core.RunSave, bool) {
@@ -207,6 +210,8 @@ fn decode_save_or(text: str) -> (lh.core.RunSave, bool) {
 
 pub fn load_profile_native(move app: App) -> App needs { std.sys.Fs, std.sys.Env } {
     app.settings = load_settings_native(app.settings)
+    let srv = std.sys.Env.var("LH_SERVER_URL") ?? ""
+    if srv.len() > 0u64 { app.server_url = srv }
     let text = load_save_text_native() ?? ""
     if text.len() > 0u64 {
         let (sv, ok) = decode_save_or(text)
@@ -314,7 +319,7 @@ fn bind_hotkeys(s: App, mut v: ui.View<Msg>) {
     }
 }
 
-pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, http.Client, NativeAudio } {
     s.frames += 1u64
     if s.toast_frames > 0u32 { s.toast_frames -= 1u32 }
     match msg {
@@ -530,7 +535,7 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> ne
         Msg.Tick(now_ns) => {
             s.tick_running = false
             if s.dawn_lock > 0u8 { s.dawn_lock -= 1u8 }
-            if s.web_mode { process_inbox(mut s) }
+            process_inbox(mut s)
             if s.screen == SCREEN_GAME && s.coop_mode {
                 coop_game_tick(mut s, now_ns, mut cmds)
             } else if s.screen == SCREEN_GAME && s.has_sim {
@@ -545,19 +550,17 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> ne
                     s.title_t += dt_s
                     s.sim.tick += 1u32
                     lh.render.fx_step(mut s.fx, dt_s, s.sim)
-                    if s.web_mode {
-                        let t = s.title_t
-                        let w = s.view_w
-                        let h = s.view_h
-                        let cam = lh.render.Camera {
-                            cx: 28.0 + std.f32.sin(t * 0.06) * 5.5,
-                            cz: 21.0 + std.f32.cos(t * 0.045) * 2.4,
-                            zoom: lh.render.default_zoom(w, h) * 1.12,
-                            vw: w,
-                            vh: h,
-                        }
-                        s.world_ops = lh.render.build_world_ops(s.sim, cam, s.fx, s.terrain, 0u8)
+                    let t = s.title_t
+                    let w = s.view_w
+                    let h = s.view_h
+                    let cam = lh.render.Camera {
+                        cx: 28.0 + std.f32.sin(t * 0.06) * 5.5,
+                        cz: 21.0 + std.f32.cos(t * 0.045) * 2.4,
+                        zoom: lh.render.default_zoom(w, h) * 1.12,
+                        vw: w,
+                        vh: h,
                     }
+                    s.world_ops = lh.render.build_world_ops(s.sim, cam, s.fx, s.terrain, 0u8)
                 } else if s.web_mode {
                     s.world_ops = ""
                 }
@@ -567,6 +570,11 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> ne
                     s.tick_running = true
                     cmds.after(std.time.millis(16), Msg.Tick(0u64))
                 } else if s.screen == SCREEN_TITLE && !s.tick_running {
+                    s.tick_running = true
+                    cmds.after(std.time.millis(33), Msg.Tick(0u64))
+                } else if !s.web_mode && !s.tick_running {
+                    // Native menus (co-op lobby/briefing/pause): keep ticking so bridge-less HTTP
+                    // replies queued in the inbox are drained by the next tick.
                     s.tick_running = true
                     cmds.after(std.time.millis(33), Msg.Tick(0u64))
                 }
@@ -641,7 +649,7 @@ struct StoreGetReq { pub id: str, pub key: str }
 struct StoreReply { pub id: str = "", pub key: str = "", pub value: str = "" }
 
 /// Drain inbound bridge frames: HTTP replies (kind 1) and store replies (kind 2). Unknown kinds are skipped.
-pub fn process_inbox(mut app: App) {
+pub fn process_inbox(mut app: App) needs { http.Client , NativeAudio} {
     if app.inbox.is_empty() { return }
     let buf: [u8; 65536] = [0u8; 65536]
     let guard = 0u32
@@ -681,11 +689,13 @@ pub fn process_inbox(mut app: App) {
 }
 
 test "store bridge frames encode and decode" {
-    let app = App { web_mode: true }
-    push_store_put(mut app, "k", "v")
-    assert app.outbox.peek_kind() == 2u8
-    let bytes = std.bytes.of_str("{\"id\":\"settings\",\"key\":\"k\",\"value\":\"{\\\"sfx\\\":33}\"}")
-    assert app.inbox.push_frame(2u8, bytes.view_of())
-    process_inbox(mut app)
-    assert app.settings.sfx == 33u8
+    provide { http.Client.Stub(http.ClientStubConfig {}), NativeAudio } {
+        let app = App { web_mode: true }
+        push_store_put(mut app, "k", "v")
+        assert app.outbox.peek_kind() == 2u8
+        let bytes = std.bytes.of_str("{\"id\":\"settings\",\"key\":\"k\",\"value\":\"{\\\"sfx\\\":33}\"}")
+        assert app.inbox.push_frame(2u8, bytes.view_of())
+        process_inbox(mut app)
+        assert app.settings.sfx == 33u8
+    }
 }

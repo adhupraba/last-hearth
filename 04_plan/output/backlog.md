@@ -119,8 +119,13 @@ sprites (`web/models.js` + `web/world.js`, `lh.render.build_world_ops`).
 | N1 | renderer | Linux native window bring-up: wgpu-native v29 + xkb/xcb dev deps; `_tools/setup_linux_ui.sh`; real window builds & runs | `playtest_native.sh` PASS under Xvfb/lavapipe | done |
 | N2 | qa | `_tools/playtest_native.sh`: Xvfb + XSendEvent click/key driving + ffmpeg screenshots + diff checks; wired into `ci_local.sh` | 6 native screenshots committed | done |
 | N3 | director | v0.1.6 docs/screenshots/tag | `ci_local.sh` PASS; tag pushed | done |
+| N4 | renderer | Native 3D world renderer: bake web/models.js atlas to `native_world.bin` (`_tools/bake_native_world.mjs`); C software canvas + world_ops compositor (`client/native/lh_world.c`); ui image upload in `ui.app.Runner` loop; title/game/co-op parity (mean diff ~2.7/255 vs world.js) | native screenshots show 3D world; 16 ms/frame draw | done |
+| N5 | sound | Native audio device host: `client/native/lh_audio.c` PulseAudio/pipewire-pulse sink + 48 kHz mixer for the same 57 WAVs; `NativeAudio` commands from `audio_out.blood` | PipeWire active stream; no-device fallback silent | done |
+| N6 | netcode | Native co-op HTTP transport: `http.Client.Reactor` (allow HTTP + private IPs), same action/sync wire, `LH_SERVER_URL`, coop `world_ops`, lobby/game polling; `_tools/playtest_native_coop.sh` (5 shots) wired into CI | native coop flow PASS (crew JBAD test run) | done |
+| B6 | sound | Audio payload under 3.5 MB: music 12 kHz (4:1 cyclic seam resample), SFX 14 kHz, deterministic re-bake 4.83 → **3.48 MB**; bake tests updated | 231 tests green; audio 3,477,148 bytes | done |
+| N7 | qa | Shared `_tools/native_xsend.c`; native smoke/co-op screenshots refreshed; docs/CHANGELOG/status/platforms/README updated; version v0.1.7 | full `ci_local.sh` PASS; tag pushed | done |
 
-**Still open / next:** native parity beyond the window — 3D sprite renderer port to native
-(legacy `build_frame` triangles still drawn), native audio device host, native co-op HTTP
-transport; manual/human balance tuning beyond the 12-night bot clear; audio format compression /
-shorter loops to reach 3.5 MB; Android/iOS (gated).
+**Still open / next:** macOS/Windows native binaries untested (Linux verified); human balance
+tuning beyond the 12-night bot clear; native lobby join-by-code field not driven by an
+automated native flow (host path + HTTP peer covered); Android/iOS (gated). Audio payload now
+3.48 MB (< 3.5 MB target).

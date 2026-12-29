@@ -173,9 +173,14 @@ persist nothing, phase → defeat.
   400 ms to refresh crew/offers and detect `next`/`retry` → lobby. Card picks (`1..3` or click)
   send `pick_card`; host gets `Next Night` / `Retry Night` (`next`/`retry`), guests see
   "Waiting for host…"; both have `Leave Crew`.
-- **Native:** co-op is browser-first; `coop_need_web` shows "Co-op needs the crew server
-  (browser build)." on the lobby screen and never queues frames. Solo native/web flows are
-  unchanged when `coop_mode == false`.
+- **Native (v0.1.7):** the native client uses the same `/api/action` + `/api/sync` wire over
+  `http.Client.Reactor` (`main.blood`, opened for plain HTTP + private IPs) with synchronous
+  replies queued into the same `BridgeQueue` inbox (`push_native_reply`). Default server is
+  `http://127.0.0.1:8080`; `LH_SERVER_URL` overrides. Lobby/game/dawn polling and auto-reconnect
+  are shared code (`coop_idle_tick`, `coop_game_tick`, `coop_net_tick` are no longer web-gated).
+  `_tools/playtest_native_coop.sh` drives native create/start/sync against the real server
+  (peer member joins over HTTP). Native join-by-code UI text entry is not covered by the
+  automated flow yet.
 
 ## Tests
 
@@ -215,7 +220,7 @@ persist nothing, phase → defeat.
   not implemented).
 - **Static `/assets/`** checks `WEB_DIR/assets` before `ASSET_DIR` so the dev layout works;
   production can set `WEB_DIR` to an empty shell and put everything in `ASSET_DIR`.
-- **Native co-op** is a stub (browser-first); solo native build still passes.
+- **Native co-op** runs against the real crew server since v0.1.7 (see `playtest_native_coop.sh`).
 - **No TLS/accounts**: use Caddy/nginx in front for anything beyond localhost; crew codes +
   tokens are the only access control.
 

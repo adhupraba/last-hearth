@@ -44,22 +44,34 @@ cd game && blood build lh.client.main -o ../build/last-hearth
 ```
 
 - Linux runtime needs `wgpu-native` v29 in `/usr/local`, a Vulkan driver (Mesa lavapipe works
-  under Xvfb), and dev headers for Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig
-  (`_tools/setup_linux_ui.sh` checks pkg-config and installs wgpu-native v29.0.1.1; the four
-  packages usually missing on Ubuntu are `libxkbcommon-dev libxkbcommon-x11-dev libxcb-xkb-dev
-  libx11-xcb-dev`). On a machine without them the binary still builds a stub whose window host
-  reports unavailable.
-- Verified 2026-12-29: real window under Xvfb + lavapipe via `_tools/playtest_native.sh`
-  (Title → Create → Campaign → Briefing → Game day → Night; screenshots in
-  `05_playtest/output/screenshots/native/`). The native window still draws the legacy vector
-  `build_frame` renderer, has no audio device host and no native co-op HTTP transport.
+  under Xvfb), and dev headers for Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig plus
+  libpng and libpulse-simple (`_tools/setup_linux_ui.sh` checks pkg-config and installs
+  wgpu-native v29.0.1.1; the packages usually missing on Ubuntu are `libxkbcommon-dev
+  libxkbcommon-x11-dev libxcb-xkb-dev libx11-xcb-dev`, plus `libpng-dev libpulse-dev` for the
+  native world/audio hosts). On a machine without the UI libs the binary still builds a stub
+  whose window host reports unavailable.
+- Verified 2026-12-29 (v0.1.7): real window under Xvfb + lavapipe via
+  `_tools/playtest_native.sh` (Title → Create → Campaign → Briefing → Game day → Night;
+  screenshots in `05_playtest/output/screenshots/native/`) and native co-op via
+  `_tools/playtest_native_coop.sh` (real crew server, 5 screenshots `native/coop-01..05.png`).
+  The native window paints the same pre-rendered 3D sprite world as the browser
+  (`client/native/lh_world.c` + baked `game/assets/native/native_world.bin` from
+  `_tools/bake_native_world.mjs`), plays audio through `client/native/lh_audio.c`
+  (PulseAudio/pipewire-pulse simple sink + WAV mixer; silent-safe fallback), and talks co-op
+  HTTP directly (`http.Client.Reactor`). Native game repaint tick is 33 ms.
+- Native asset resolution: world pack and audio dir are discovered relative to cwd / exe;
+  `LH_NATIVE_ASSET_DIR`, `LH_AUDIO_DIR`, `LH_SERVER_URL` override for tests.
 - macOS: Xcode CLT 16.3+; Metal renderer; app bundle optional (plain binary for v1).
 - Windows: experimental (Win32, D3D12, DirectWrite); not a release gate in this repo run.
 - Native client has the same screens and sim. Storage: `~/.local/share/last-hearth/` (or
-  `$XDG_DATA_HOME/last-hearth/`): `save.json`, `settings.json`. Audio via the miniaudio shim
-  when vendored (`_tools/fetch_vendor.sh`); otherwise silent build.
-- Co-op on desktop uses the same HTTP API through the native host (`std.sys.Net` or a thin
-  `pkg/http` client call).
+  `$XDG_DATA_HOME/last-hearth/`): `save.json`, `settings.json`.
+- Audio on Linux: `pkg/audio` WAVs mixed and written to PulseAudio via `libpulse-simple`
+  (`client/native/lh_audio.c`); the browser keeps WebAudio. Other native OSes would swap the
+  sink (Mac AudioQueue / Windows WASAPI) behind the same `NativeAudio` commands.
+- Co-op on desktop uses the same `/api/action` + binary `/api/sync` HTTP API through
+  `http.Client.Reactor` with the same payloads as the browser bridge; default server is
+  `http://127.0.0.1:8080`, `LH_SERVER_URL` overrides. Native couch/menu screens can point at
+  `app.server_url` (env override wired) — a server field in the native lobby UI is not built.
 
 ## 4. Server build & deployment
 

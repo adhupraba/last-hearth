@@ -1,7 +1,8 @@
 namespace lh.client
 
 // Audio output: turns sim events + state into host audio commands (bridge outbox kind 4).
-// Browser: web/app.js AudioBus (WebAudio). Native builds are silent for now (no device host yet).
+// Browser: web/app.js AudioBus (WebAudio). Native Linux: NativeAudio -> client/native/lh_audio.c
+// (PulseAudio simple sink + software mixer over the same WAV assets).
 
 @derive(std.Json)
 struct AudioCmd {
@@ -11,20 +12,39 @@ struct AudioCmd {
     pub looping: bool = true
 }
 
-fn audio_send(mut s: App, cmd: str, id: str, gain: f32, as_loop: bool) {
-    if !s.web_mode { return }
+/// Linux audio device host binding (see native/lh_audio.c).
+shareable extern service NativeAudio {
+    @target(os = "linux")
+    fn start() -> i32 = "lh_audio_start"
+    @target(os = "linux")
+    fn cmd(cmd: [u8], id: [u8], gain: f32, looping: i32) -> i32 = "lh_audio_cmd"
+}
+
+fn audio_send(mut s: App, cmd: str, id: str, gain: f32, as_loop: bool) needs { NativeAudio } {
+    if !s.web_mode {
+        if std.os.target() is .Wasm { return }
+        let c: [u8] = cmd
+        let i: [u8] = id
+        let lo: i32 = if as_loop { 1i32 } else { 0i32 }
+        let _ = NativeAudio.cmd(c, i, gain, lo)
+        return
+    }
     let json = std.json.encode(AudioCmd { cmd: cmd.clone(), id: id.clone(), gain, looping: as_loop })
     push_bridge_json(mut s, 4u8, json)
 }
 
-pub fn sfx_play(mut s: App, id: str, gain: f32) {
-    if !s.web_mode { return }
+pub fn audio_native_init() needs { NativeAudio } {
+    if std.os.target() is .Wasm { return }
+    let _ = NativeAudio.start()
+}
+
+pub fn sfx_play(mut s: App, id: str, gain: f32) needs { NativeAudio } {
     let g = gain * (s.settings.sfx.to_f32() / 100.0)
     if g <= 0.001 { return }
     audio_send(mut s, "play", id, g, false)
 }
 
-fn sfx_throttled(mut s: App, cat: u64, id: str, gain: f32, gap: u32) {
+fn sfx_throttled(mut s: App, cat: u64, id: str, gain: f32, gap: u32) needs { NativeAudio } {
     if s.sfx_last[cat] != 0u32 && s.audio_clock < s.sfx_last[cat] + gap { return }
     s.sfx_last[cat] = if s.audio_clock == 0u32 { 1u32 } else { s.audio_clock }
     sfx_play(mut s, id, gain)
@@ -36,8 +56,7 @@ fn alt_flip(mut s: App) -> bool {
 }
 
 /// Plays the sound cues for every event currently queued in the sim (called before events clear).
-pub fn audio_events(mut s: App) {
-    if !s.web_mode { return }
+pub fn audio_events(mut s: App) needs { NativeAudio } {
     let n = s.sim.events.len()
     for i in 0..n {
         let ev = s.sim.events[i]
@@ -144,8 +163,7 @@ fn game_music_targets(s: App) -> lh.audio.MusicTargets {
 }
 
 /// Smoothly drives the six looping music stems toward their targets for the current screen.
-pub fn audio_music_tick(mut s: App, dt_s: f32) {
-    if !s.web_mode { return }
+pub fn audio_music_tick(mut s: App, dt_s: f32) needs { NativeAudio } {
     let tg = if s.screen == SCREEN_GAME && s.has_sim { game_music_targets(s) } else { menu_music_targets(s) }
     let vol = s.settings.music.to_f32() / 100.0
     let rate = dt_s * 2.5
@@ -177,15 +195,14 @@ pub fn audio_music_tick(mut s: App, dt_s: f32) {
 }
 
 /// Short music update for menu screens (tick cadence is coarse there).
-pub fn audio_menu_tick(mut s: App) {
+pub fn audio_menu_tick(mut s: App) needs { NativeAudio } {
     audio_music_tick(mut s, 0.25)
 }
 
-pub fn audio_play_defeat(mut s: App) {
-    if !s.web_mode { return }
+pub fn audio_play_defeat(mut s: App) needs { NativeAudio } {
     audio_send(mut s, "play", lh.audio.MUS_DEFEAT, 0.75 * (s.settings.music.to_f32() / 100.0), false)
 }
 
-pub fn audio_play_dawn(mut s: App) {
+pub fn audio_play_dawn(mut s: App) needs { NativeAudio } {
     sfx_play(mut s, lh.audio.SFX_DAWN_BELL, 0.8)
 }
