@@ -188,7 +188,9 @@ uses a Diablo-style pre-rendered 3D pipeline instead:
   rain/rust streaks, base grime, top sheen). Boot bake ≈ 1.8 s in headless Chrome (was 0.7 s
   with single-frame units).
 - **`web/world.js`** (`WorldView`) composites each frame: cached per-map ground texture
-  (24 px/m, 16 m margin, affine-mapped), dashed pad rings, soft shadows, painter-sorted sprites
+  (24 px/m, 16 m margin, affine-mapped; the Old Rail map paints railway tracks — wooden sleepers
+  plus twin steel rails — on wide corridors instead of lane dashes), dashed pad rings, soft
+  shadows, painter-sorted sprites
   (8-dir units with facing `atan2(fz, fx)`, attack frame, red elite halo, white flash, night
   self-illumination lift; 2D-rotated 3D-baked autogun barrel around the baked pivot; crate
   markers; animated gradient Hearth fire/sparks), night multiply grade + cool moonlit lift,
@@ -199,3 +201,10 @@ uses a Diablo-style pre-rendered 3D pipeline instead:
   world shows through; other menus paint opaque backgrounds.
 - Costs: atlas ~0.7 s once at boot; `world_ops` JSON ≈ 5 KB title / 20–30 KB peak horde parsed
   per rAF. Headless Chrome (software canvas) measured ~53–60 fps during night 1.
+
+## 10. Web shell conveniences
+
+- `<canvas id="world">` is a fixed full-viewport canvas behind the transparent `#surface` UI
+  canvas; the Blood `ui` host renders HUD/menus/FX on top.
+- `#bgnotice` (index.html + app.js `updateBgNotice`) is shown only while `document.hidden` is
+  true in a co-op session (game/lobby/dawn), because browsers throttle hidden tabs to ~1 Hz.

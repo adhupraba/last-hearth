@@ -390,6 +390,22 @@ function paintWorld() {
   }
 }
 
+// Background-tab notice: browsers throttle hidden tabs to ~1 Hz, so co-op sync slows down.
+function updateBgNotice() {
+  const el = document.getElementById('bgnotice')
+  if (!el) return
+  let coop = false
+  try {
+    const st = window.__lh && window.__lh.gameState ? window.__lh.gameState() : null
+    coop = !!(st && st.coop_mode && (st.screen === 'game' || st.screen === 'lobby' || st.screen === 'dawn'))
+  } catch { coop = false }
+  el.hidden = !(document.hidden && coop)
+}
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', updateBgNotice)
+  setInterval(updateBgNotice, 1500)
+}
+
 // ---------------------------------------------------------------- boot
 async function boot() {
   const surface = document.getElementById('surface')

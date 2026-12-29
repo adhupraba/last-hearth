@@ -393,17 +393,58 @@ export class WorldView {
       x.fillRect(q.x0 / 100, q.z0 / 100, (q.x1 - q.x0) / 100, (q.z1 - q.z0) / 100)
     }
     x.globalAlpha = 1
+    const railMap = (mapId % 3) === 1
     for (const q of ground) {
       if (q.t !== 'road') continue
+      const rx0 = q.x0 / 100, rz0 = q.z0 / 100, rx1 = q.x1 / 100, rz1 = q.z1 / 100
+      const rw = rx1 - rx0, rd = rz1 - rz0
       x.fillStyle = pat(mapTex.road, 3.2)
-      x.fillRect(q.x0 / 100, q.z0 / 100, (q.x1 - q.x0) / 100, (q.z1 - q.z0) / 100)
+      x.fillRect(rx0, rz0, rw, rd)
       x.strokeStyle = 'rgba(6,8,12,0.55)'; x.lineWidth = 0.14
-      x.strokeRect(q.x0 / 100, q.z0 / 100, (q.x1 - q.x0) / 100, (q.z1 - q.z0) / 100)
+      x.strokeRect(rx0, rz0, rw, rd)
+      // Old Rail: wide corridors are railway tracks — sleepers + twin steel rails
+      if (railMap && Math.min(rw, rd) >= 2.4) {
+        if (rw >= rd) {
+          const zc = (rz0 + rz1) / 2, half = Math.max(0.5, rd / 2 - 0.72)
+          for (let sx = rx0 + 0.35; sx < rx1 - 0.2; sx += 0.74) {
+            x.fillStyle = '#3d3025'; x.fillRect(sx, zc - half, 0.24, half * 2)
+            x.fillStyle = 'rgba(170,138,100,0.28)'; x.fillRect(sx, zc - half, 0.07, half * 2)
+            x.fillStyle = 'rgba(8,7,6,0.55)'; x.fillRect(sx + 0.24, zc - half, 0.07, half * 2)
+          }
+          for (const off of [-0.56, 0.56]) {
+            x.fillStyle = '#1f2429'; x.fillRect(rx0, zc + off - 0.08, rw, 0.16)
+            x.fillStyle = '#8c97a3'; x.fillRect(rx0, zc + off - 0.05, rw, 0.08)
+            x.fillStyle = 'rgba(240,244,250,0.6)'; x.fillRect(rx0, zc + off - 0.035, rw, 0.022)
+          }
+        } else {
+          const xc = (rx0 + rx1) / 2, half = Math.max(0.5, rw / 2 - 0.72)
+          for (let sz = rz0 + 0.35; sz < rz1 - 0.2; sz += 0.74) {
+            x.fillStyle = '#3d3025'; x.fillRect(xc - half, sz, half * 2, 0.24)
+            x.fillStyle = 'rgba(170,138,100,0.28)'; x.fillRect(xc - half, sz, half * 2, 0.07)
+            x.fillStyle = 'rgba(8,7,6,0.55)'; x.fillRect(xc - half, sz + 0.24, half * 2, 0.07)
+          }
+          for (const off of [-0.56, 0.56]) {
+            x.fillStyle = '#1f2429'; x.fillRect(xc + off - 0.08, rz0, 0.16, rd)
+            x.fillStyle = '#8c97a3'; x.fillRect(xc + off - 0.05, rz0, 0.08, rd)
+            x.fillStyle = 'rgba(240,244,250,0.6)'; x.fillRect(xc + off - 0.035, rz0, 0.022, rd)
+          }
+        }
+      }
     }
-    x.fillStyle = 'rgba(232,226,200,0.55)'
-    for (const q of ground) {
-      if (q.t !== 'dash') continue
-      x.fillRect(q.x0 / 100, q.z0 / 100, (q.x1 - q.x0) / 100, (q.z1 - q.z0) / 100)
+    if (!railMap) {
+      x.fillStyle = 'rgba(232,226,200,0.55)'
+      for (const q of ground) {
+        if (q.t !== 'dash') continue
+        x.fillRect(q.x0 / 100, q.z0 / 100, (q.x1 - q.x0) / 100, (q.z1 - q.z0) / 100)
+      }
+    } else {
+      x.fillStyle = 'rgba(232,226,200,0.28)'
+      for (const q of ground) {
+        if (q.t !== 'dash') continue
+        const dw = (q.x1 - q.x0) / 100, dd = (q.z1 - q.z0) / 100
+        if (Math.max(dw, dd) > 1.5) continue
+        x.fillRect(q.x0 / 100, q.z0 / 100, dw, dd)
+      }
     }
     // soft dark border around the playable field
     x.strokeStyle = 'rgba(5,8,12,0.55)'; x.lineWidth = 0.6

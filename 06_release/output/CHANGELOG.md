@@ -1,5 +1,19 @@
 # Changelog
 
+## [v0.1.2] — 2026-12-29 (district visuals, Quarantine Ring flow, background-tab notice)
+
+### Added / changed
+- **Old Rail visuals:** wide railway corridors now render as real tracks — wooden sleepers with
+  edges and twin steel rails with highlights — instead of lane dashes; the rail map hides road
+  dashes on rail corridors.
+- **Quarantine Ring browser flow (`quarantine`):** seeds night 9, enters the Quarantine Ring
+  map (`map=2`), builds 3 Autoguns + Generator, readies up and fights the first Blood Moon wave;
+  added to `ci_local.sh` (now 9 browser flows). Screenshots: `screenshots/quarantine/`.
+- **Co-op background-tab notice:** when a co-op tab is hidden (browsers throttle it to ~1 Hz),
+  `#bgnotice` explains that crew sync slows until the player returns.
+- Browser flows now cover all three districts: Ashgrove (`night1`, `boss`), Old Rail (`rail`),
+  Quarantine Ring (`quarantine`).
+
 ## [v0.1.1] — 2026-12-29 (campaign breadth, co-op hardening, animated 3D sprites)
 
 ### Added / changed

@@ -88,3 +88,15 @@ failed**), web wasm (~1.9 MB raw / 0.66 MB gzip), native client, server, browser
 `coop` (42 checks, 20 shots) — 0 console/page errors in every flow. Screenshots refreshed under
 `05_playtest/output/screenshots/<flow>/` including the new `boss/` and `rail/` folders and
 `coop/20-reconnected.png`.
+
+### v0.1.2 addendum
+
+- **New flow `quarantine`** (night 9, Quarantine Ring, `map=2`): seeds a night-9 save, checks the
+  briefing, builds 3 Autoguns + Generator on the concrete yard, readies up and fights the first
+  Blood Moon wave for 26 s (36 kills, max 13 zombies on screen, still in night phase) — 6 checks,
+  4 screenshots under `screenshots/quarantine/`. Wired into `ci_local.sh` (9 browser flows).
+- **Old Rail tracks:** `web/world.js` ground cache draws wooden sleepers + twin steel rails on
+  the wide rail corridors instead of lane dashes (`screenshots/rail/02-rail-day.png`).
+- **Co-op background-tab notice:** `#bgnotice` appears only while a co-op tab is hidden, then
+  hides again on return. All flows still report 0 console/page errors.
+- **CI:** full `ci_local.sh` run → **CI: PASS** (docs, check, 221 tests, web/native/server builds, 9 browser flows incl. `quarantine` and `coop`) — log in `05_playtest/output/verify.log`; screenshots refreshed under `05_playtest/output/screenshots/<flow>/`.

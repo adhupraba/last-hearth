@@ -1,6 +1,6 @@
 # Status — LAST HEARTH
 
-_Last updated: 2026-12-29 · solo + co-op playable; pre-rendered 3D browser renderer; tagged `v0.1.1`._
+_Last updated: 2026-12-29 · solo + co-op playable; pre-rendered 3D browser renderer; all three districts browser-tested; tagged `v0.1.2`._
 
 ## Milestone
 
@@ -12,7 +12,7 @@ _Last updated: 2026-12-29 · solo + co-op playable; pre-rendered 3D browser rend
 | M3 Polish & feel | **in progress** | title diorama, FX, adaptive music + SFX wired; remaining: balance tuning beyond night 1, codex polish |
 | M4 Co-op | **done** (merged from `coop`) | `_tools/playtest_coop.mjs`: 38 checks, 19 shots, 0 console/page errors |
 | M5 Release candidate | **done** | full `ci_local.sh` matrix green (incl. co-op flow) + tag `v0.1.0` |
-| Post-v0.1.1 hardening | **done** | campaign flows `boss`/`rail`, co-op auto-reconnect + server hardening, 4-frame walk cycles, weathering |
+| Post-v0.1.1 hardening | **done** | campaign flows `boss`/`rail`/`quarantine`, co-op auto-reconnect + server hardening, 4-frame walk cycles, weathering, rail tracks |
 
 ## What works right now (on `main`)
 
@@ -69,7 +69,7 @@ _Last updated: 2026-12-29 · solo + co-op playable; pre-rendered 3D browser rend
 - Co-op sync fixes: `pick_card` reply offers wire format (`{a,b,c}` — previously failed to decode,
   causing duplicate picks/412); crew `rev` guard against stale replies; `merge_pending_input`
   preserves one-shot input edges across step boundaries; 0.8 s Dawn pick lock in co-op.
-- Limits: background tabs throttle sync to ~1 Hz; no TLS; native build shows a server-required
+- Limits: background tabs throttle sync to ~1 Hz (browser notice shows on hidden co-op tabs); no TLS; native build shows a server-required
   notice (co-op is browser-first); snapshot payload above the 6 KB stretch target. Details: `coop.md`.
 
 ## Automated checks (last run on `main`)
@@ -81,7 +81,7 @@ _Last updated: 2026-12-29 · solo + co-op playable; pre-rendered 3D browser rend
 | Blood tests | `cd game && blood test` | `221 passed, 0 failed` |
 | web build | `bash _tools/build_web.sh` | `web/last-hearth.wasm` ~1.9 MB raw / 0.65 MB gzip |
 | native build | `cd game && blood build lh.client.main -o ../build/last-hearth` | ok |
-| browser flows | `node _tools/playtest_web.mjs --flow <name>` | `smoke`, `title`, `save`, `codex`, `fail`, `night1`, `boss`, `rail` all pass, 0 console/page errors; night 1 bot run reaches Dawn (43 kills); `boss` clears night 4 (Butcher, 50 kills) into night 5; `rail` fights wave 1 on Old Rail |
+| browser flows | `node _tools/playtest_web.mjs --flow <name>` | `smoke`, `title`, `save`, `codex`, `fail`, `night1`, `boss`, `rail`, `quarantine` all pass, 0 console/page errors; night 1 bot reaches Dawn (43 kills); `boss` clears night 4 (Butcher, 50 kills) into night 5; `rail` fights wave 1 on Old Rail; `quarantine` fights the first Blood Moon wave on the Quarantine Ring (map 2) |
 | browser co-op flow | `node _tools/playtest_coop.mjs` | 42 checks, 20 shots, 0 console/page errors (incl. server restart → auto-reconnect) |
 
 ## Known gaps / limitations (honest list)
@@ -101,8 +101,9 @@ _Last updated: 2026-12-29 · solo + co-op playable; pre-rendered 3D browser rend
   7.87 MB; acceptable for local/browser, consider trimming loop lengths or compressing later.
 - **Android/iOS** are designed for (`ui.android` / `ui.ios`, touch controls) but not built —
   gated on the desktop/browser playtests and release tag.
-- **Content verification**: night 1 is bot-verified end-to-end in the browser; nights 2–12,
-  bosses and endless are covered by core sim/bot tests (`core/bot_tests.blood`,
+- **Content verification**: browser flows now cover night 1 (full clear), night 4 (boss clear),
+  night 5 and night 9 (first wave on Old Rail / Quarantine Ring); nights 2–3, 6–8, 10–12,
+  endless and the remaining bosses are covered by core sim/bot tests (`core/bot_tests.blood`,
   `stress_tests.blood`) but not yet by browser playtests.
 - **Snapshot size** for co-op is larger than the 6 KB stretch target (field-per-field encoding).
 - `game/webprobe` remains in the workspace as the reference export ABI probe.
@@ -117,5 +118,6 @@ bash _tools/build_web.sh             # -> web/last-hearth.wasm
 node _tools/playtest_web.mjs --flow night1
 node _tools/playtest_web.mjs --flow boss   # night 4 boss night to Dawn
 node _tools/playtest_web.mjs --flow rail   # night 5 Old Rail
+node _tools/playtest_web.mjs --flow quarantine  # night 9 Quarantine Ring
 node _tools/playtest_coop.mjs        # two-tab co-op flow (builds server if missing)
 ```

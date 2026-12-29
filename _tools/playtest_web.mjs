@@ -2,7 +2,7 @@
 // LAST HEARTH — automated browser playtest (headless Chrome via puppeteer-core + system Chrome).
 //
 //   node _tools/playtest_web.mjs --smoke
-//   node _tools/playtest_web.mjs --flow title|night1|boss|rail|save|codex|fail [--shots DIR] [--report FILE]
+//   node _tools/playtest_web.mjs --flow title|night1|boss|rail|quarantine|save|codex|fail [--shots DIR] [--report FILE]
 //
 // Serves web/ + game/assets on an ephemeral local port, drives the real UI with mouse/keyboard
 // events, captures screenshots + console/page errors, and asserts on DOM + test-hook state
@@ -540,6 +540,43 @@ async function flowRail() {
   check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors (${JSON.stringify(consoleErrors.concat(pageErrors)).slice(0, 300)})`)
 }
 
+async function flowQuarantine() {
+  await boot()
+  await seedAdvancedSave(9, 500)
+  await clickMatch('Enter Night'); await sleep(320)
+  let st = await state()
+  check(st.screen === 'briefing' && st.night_pick === 9, `briefing set to night 9 Quarantine Ring (screen=${st.screen}, pick=${st.night_pick})`)
+  await shot('01-briefing-quarantine')
+  await clickMatch('Start Night'); await sleep(1000)
+  st = await waitState(s => s.screen === 'game' && s.has_sim && s.phase === 'day', 6000, 'quarantine day begin')
+  check(st.night === 9 && st.map === 2, `night 9 on the Quarantine Ring map (night=${st.night}, map=${st.map})`)
+  await shot('02-quarantine-day')
+  // throw up the base defence: 3 autoguns + generator
+  for (const [padIx, choice] of [[9, '2'], [10, '5'], [3, '2'], [4, '2']]) {
+    st = await state()
+    const pad = st.pads.find(q => q.i === padIx)
+    if (!pad || pad.occupied || st.scrap < (choice === '5' ? 30 : 40)) continue
+    await walkTo('pad', padIx, 1.9, 9000)
+    await press('e'); await sleep(260)
+    st = await state()
+    if (!st.build_open) continue
+    await press(choice); await sleep(320)
+    st = await state()
+    console.log('BUILD pad', padIx, 'choice', choice, 'structure', st.structures, 'scrap', st.scrap, 'power', st.power_used + '/' + st.power_cap)
+  }
+  await press('r'); await sleep(400)
+  st = await waitState(s => s.phase === 'night', 7000, 'quarantine night start')
+  await shot('03-quarantine-night-start')
+  let maxZ = 0
+  await fightNight({ timeoutMs: 26000, observe: (s) => { if (s.zombies.length > maxZ) maxZ = s.zombies.length } })
+  st = await state()
+  await shot('04-quarantine-fight')
+  console.log('END', JSON.stringify({ screen: st && st.screen, phase: st && st.phase, kills: st && st.kills, wave: st && st.wave, maxZ, structs: st && st.structures }))
+  check(maxZ >= 5, `quarantine night wave spawned and fought (maxZ=${maxZ})`)
+  check(st && (st.screen === 'game' || st.screen === 'dawn') && (st.screen !== 'game' || st.phase === 'night'), `quarantine night still running after 26 s or reached Dawn (screen=${st && st.screen}, phase=${st && st.phase}, kills=${st && st.kills})`)
+  check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors (${JSON.stringify(consoleErrors.concat(pageErrors)).slice(0, 300)})`)
+}
+
 async function flowSave() {
   await boot()
   await clickMatch('Story'); await sleep(250)
@@ -611,7 +648,7 @@ async function flowFail() {
   await shot('02-retry-briefing')
   check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors (${JSON.stringify(consoleErrors.concat(pageErrors)).slice(0, 300)})`)
 }
-const flows = { smoke: flowSmoke, title: flowTitle, night1: flowNight1, boss: flowBoss, rail: flowRail, save: flowSave, codex: flowCodex, fail: flowFail }
+const flows = { smoke: flowSmoke, title: flowTitle, night1: flowNight1, boss: flowBoss, rail: flowRail, quarantine: flowQuarantine, save: flowSave, codex: flowCodex, fail: flowFail }
 
 let ok = false
 let failure = null

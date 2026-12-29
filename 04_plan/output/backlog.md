@@ -101,6 +101,10 @@ sprites (`web/models.js` + `web/world.js`, `lh.render.build_world_ops`).
 | H5 | qa | 4-player crew start/sync API test; coop flow now 42 checks | `blood test` 218 green; `playtest_coop.mjs` green | done |
 | H6 | art | 4-frame walk cycles for Wardens (gun/melee), 4 zombie kinds and 3 bosses (player `walk_phase` in sim/protocol/snapshot); weathering pass on static sprites (grain, rain/rust streaks, base grime, top sheen) | atlas bake ~1.8 s; night1/boss/rail/coop flows green | done |
 | H7 | director | Full CI matrix incl. `boss` + `rail` + `coop`; docs/screenshots refreshed; tag `v0.1.1` | `ci_local.sh` PASS; tag pushed | done |
+| H8 | qa | Quarantine Ring browser flow (`quarantine`, night 9, map 2): builds base, fights first Blood Moon wave | flow green in `ci_local.sh`; screenshots committed | done |
+| H9 | art | Old Rail railway tracks (sleepers + twin steel rails on wide corridors); rail map hides road lane dashes | `rail` flow screenshots show tracks | done |
+| H10 | client | Background-tab co-op notice (`#bgnotice` when `document.hidden` during co-op) | shown only while hidden in co-op; no errors in flows | done |
+| H11 | director | Full CI matrix incl. `quarantine`; docs/screenshots refreshed; tag `v0.1.2` | `ci_local.sh` PASS; tag pushed | done |
 
 **Still open / next:** native desktop parity (window run, 3D world renderer port, native audio
 host, native co-op transport), co-op background-tab UX + snapshot size trim, full 12-night
