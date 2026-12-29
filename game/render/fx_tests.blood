@@ -155,3 +155,27 @@ test "fx step is deterministic for the same event stream" {
     let sb = fx_shake(b)
     assert sa.x == sb.x && sa.y == sb.y
 }
+
+test "ragdoll launch arcs, bounces, lands and expires" {
+    let fx = FxState {}
+    let evs = [
+        lh.core.Event.ZombieLaunched { kind: 0u8, x: 10.0, z: 10.0, vx: 6.0, vz: 0.0 },
+        lh.core.Event.Shockwave { x: 20.0, z: 20.0, radius: 4.2 },
+    ]
+    fx_apply_events(mut fx, evs)
+    assert fx.ragdolls.len() == 1u64
+    assert fx.rings.len() >= 2u64
+    let sim = lh.core.Sim {}
+    for _i in 0..8u32 { fx_step(mut fx, 0.016, sim) }
+    let mid = fx.ragdolls[0u64]
+    assert mid.y > 0.6 && mid.x > 10.5
+    assert std.f32.abs(mid.rot) > 0.2
+    // let it bounce and settle: it should decelerate horizontally and come to rest on the ground
+    for _i in 0..60u32 { fx_step(mut fx, 0.016, sim) }
+    let rest = fx.ragdolls[0u64]
+    assert rest.y <= 0.02
+    assert std.f32.abs(rest.vx) < 0.4
+    // expires after its lifetime
+    for _i in 0..70u32 { fx_step(mut fx, 0.016, sim) }
+    assert fx.ragdolls.len() == 0u64
+}

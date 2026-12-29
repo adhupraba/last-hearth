@@ -35,7 +35,7 @@ if [ -f game/server/main.blood ] && ! grep -q "placeholder" game/server/main.blo
 fi
 step "browser smoke" node _tools/playtest_web.mjs --flow smoke --shots /tmp/lh-ci/smoke
 if [ "$QUICK" -eq 0 ]; then
-  for flow in title save codex fail night1 boss rail quarantine; do
+  for flow in title save codex fail night1 boss rail quarantine physics; do
     step "browser flow $flow" node _tools/playtest_web.mjs --flow "$flow" --shots "/tmp/lh-ci/$flow"
   done
   if [ -f _tools/playtest_coop.mjs ] && [ -x build/last-hearth-server ]; then

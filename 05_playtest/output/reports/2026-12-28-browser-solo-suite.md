@@ -100,3 +100,17 @@ failed**), web wasm (~1.9 MB raw / 0.66 MB gzip), native client, server, browser
 - **Co-op background-tab notice:** `#bgnotice` appears only while a co-op tab is hidden, then
   hides again on return. All flows still report 0 console/page errors.
 - **CI:** full `ci_local.sh` run → **CI: PASS** (docs, check, 221 tests, web/native/server builds, 9 browser flows incl. `quarantine` and `coop`) — log in `05_playtest/output/verify.log`; screenshots refreshed under `05_playtest/output/screenshots/<flow>/`.
+
+### v0.1.3 addendum — physics pass
+
+- **New flow `physics`** (night 3, seeded Ranger with the Thumper grenade launcher, 700 scrap):
+  builds Generator + **Shock Coil** + Autogun (power 3/3), then fights the night firing the
+  launcher into the horde for 34 s. Asserts tumbling ragdoll bodies appear in the world ops
+  (`max 4` at once) and kills increase — 6 checks, screenshots in `screenshots/physics/`
+  (`03-blast-ragdoll-*.png` show the blast scorch, flying/tumbling bodies and the shock coil).
+- **CI:** `bash _tools/ci_local.sh` → **CI: PASS** (docs, `blood check`, 227 tests, web/native/
+  server builds, 10 browser flows incl. `physics` + `coop`) — `05_playtest/output/verify.log`.
+- **Core physics tests (6 new, 227 total):** radial blast falloff + mass resistance; staggered
+  zombies sliding with knockback; underdamped lean spring overshoot and settle; launcher impact
+  emitting Explosion → ZombieDied → ZombieLaunched; snapshot round-trip of `Shockwave` /
+  `ZombieLaunched` events; FX ragdoll arc/bounce/settle/expiry.

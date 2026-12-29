@@ -1,0 +1,110 @@
+namespace lh.core
+
+// Physics tests: radial blasts, shockwave/launch events, spring lean wobble and ragdoll cues.
+
+test "radial blast throws zombies outward with falloff and mass resistance" {
+    let s = tk_solo(1u8, 31u64)
+    tk_strip_day(mut s)
+    let near = tk_add_zombie(mut s, Z_WALKER, 26.0, 24.0)
+    let far = tk_add_zombie(mut s, Z_WALKER, 27.5, 24.0)
+    let brute = tk_add_zombie(mut s, Z_BRUTE, 26.0, 24.6)
+    let out = tk_add_zombie(mut s, Z_WALKER, 40.0, 24.0)
+    let n = blast_zombies(mut s, 25.0, 24.0, 4.0, 10.0, 0.4, 0i8)
+    assert n == 3u32
+    let zn = tk_zmob(s, near)
+    let zf = tk_zmob(s, far)
+    let zb = tk_zmob(s, brute)
+    let zo = tk_zmob(s, out)
+    // pushed radially away from the centre (+x)
+    assert zn.kx > 5.0 && std.f32.abs(zn.kz) < 0.8
+    assert zf.kx > 0.0 && zf.kx < zn.kx
+    assert zb.kx > 0.0 && zb.kx < zn.kx
+    assert zo.kx == 0.0 && zo.kz == 0.0
+    // stagger scales with falloff and mass; lean spring is excited along the impulse
+    assert zn.stagger_t > 0.3 && zb.stagger_t > 0.05 && zb.stagger_t < zn.stagger_t
+    assert zn.lean_vx > 0.1
+    // non-positive power or radius is a no-op
+    assert blast_zombies(mut s, 25.0, 24.0, 4.0, 0.0, 0.4, 0i8) == 0u32
+}
+
+test "blast launcher throws zombies while staggered" {
+    let s = tk_solo(1u8, 32u64)
+    tk_strip_day(mut s)
+    let id = tk_add_zombie(mut s, Z_WALKER, 26.0, 24.0)
+    let _ = blast_zombies(mut s, 24.0, 24.0, 4.0, 12.0, 0.5, 0i8)
+    let x0 = tk_zmob(s, id).x
+    assert tk_zmob(s, id).stagger_t > 0.2
+    // staggered zombies cannot steer, but still slide with their knockback velocity
+    for _i in 0..7u32 { step_zombies(mut s) }
+    let z = tk_zmob(s, id)
+    assert z.stagger_t > 0.0
+    assert z.x > x0 + 0.4
+    assert z.kx < 8.0
+}
+
+test "lean spring wobbles underdamped and settles" {
+    let s = tk_solo(1u8, 33u64)
+    tk_strip_day(mut s)
+    let _ = tk_add_zombie(mut s, Z_WALKER, 20.0, 24.0)
+    apply_knock(mut s, 0u64, 1.0, 0.0, 1.0)
+    assert s.zombies[0].lean_vx > 0.0
+    let hi = 0.0
+    let lo = 0.0
+    for _i in 0..90u32 {
+        step_lean_springs(mut s)
+        let lx = s.zombies[0].lean_x
+        if lx > hi { hi = lx }
+        if lx < lo { lo = lx }
+    }
+    assert hi > 0.05
+    assert lo < -0.005                 // underdamped: swings past neutral
+    assert std.f32.abs(s.zombies[0].lean_x) < 0.01
+    assert std.f32.abs(s.zombies[0].lean_vx) < 0.02
+}
+
+test "launcher impact emits blast, launch and ragdoll cue" {
+    let s = tk_solo(1u8, 34u64)
+    tk_strip_day(mut s)
+    let id = tk_add_zombie(mut s, Z_WALKER, 10.6, 10.0)
+    let ix = find_zombie_ix(s, id)
+    assert ix >= 0
+    s.zombies[ix.to_u64()].hp = 5
+    s.zombies[ix.to_u64()].max_hp = 5
+    s.events.clear()
+    let p = Projectile {
+        id: 1u32, kind: PROJ_GRENADE,
+        sx: 10.0, sz: 11.5, tx: 10.0, tz: 10.0, x: 10.0, z: 10.0,
+        t: 0.0, dur: 0.01,
+        dmg_player: 40.0, dmg_struct: 40.0, radius: 2.6, owner: 0u8,
+    }
+    s.projectiles.push(p)
+    step_projectiles(mut s)
+    assert tk_find_event(s, 4u8) >= 0       // Explosion
+    let z0 = s.zombies[ix.to_u64()]
+    assert z0.hp <= 0
+    assert z0.kx > 3.0                      // thrown by the radial blast
+    cleanup_deaths(mut s)
+    assert tk_find_event(s, 3u8) >= 0       // ZombieDied
+    assert tk_find_event(s, 28u8) >= 0      // ZombieLaunched (ragdoll cue)
+}
+
+test "shockwave and launch events survive snapshot encode/decode" {
+    let s = tk_solo(1u8, 35u64)
+    tk_strip_day(mut s)
+    s.events.clear()
+    s.events.push(Event.Shockwave { x: 20.0, z: 22.0, radius: 4.2 })
+    s.events.push(Event.ZombieLaunched { kind: Z_RUNNER, x: 21.5, z: 23.0, vx: -6.5, vz: 2.25 })
+    let bytes = encode_snapshot(s)
+    let back = decode_snapshot(bytes) ?? Sim {}
+    assert back.events.len() == 2u64
+    assert back.events[0u64] is .Shockwave { .. }
+    if back.events[0u64] is .Shockwave { x, z, radius } {
+        assert std.f32.abs(x - 20.0) < 0.001 && std.f32.abs(z - 22.0) < 0.001 && std.f32.abs(radius - 4.2) < 0.001
+    }
+    assert back.events[1u64] is .ZombieLaunched { .. }
+    if back.events[1u64] is .ZombieLaunched { kind, vx, vz, .. } {
+        assert kind == Z_RUNNER
+        assert std.f32.abs(vx + 6.5) < 0.001 && std.f32.abs(vz - 2.25) < 0.001
+    }
+    assert encode_snapshot(back) == bytes
+}

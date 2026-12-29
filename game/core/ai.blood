@@ -4,8 +4,34 @@ namespace lh.core
 
 // ---------------------------------------------------------------- zombie AI
 
+/// Integrates the underdamped lean spring for every zombie (wobble after hits / blasts).
+pub fn step_lean_springs(mut s: Sim) -> () {
+    for i in 0..s.zombies.len() {
+        let z = s.zombies[i]
+        if z.lean_x == 0.0 && z.lean_z == 0.0 && z.lean_vx == 0.0 && z.lean_vz == 0.0 { continue }
+        z.lean_vx += (-LEAN_K * z.lean_x - LEAN_C * z.lean_vx) * DT
+        z.lean_vz += (-LEAN_K * z.lean_z - LEAN_C * z.lean_vz) * DT
+        z.lean_x += z.lean_vx * DT
+        z.lean_z += z.lean_vz * DT
+        let m2 = z.lean_x * z.lean_x + z.lean_z * z.lean_z
+        if m2 > LEAN_MAX * LEAN_MAX {
+            let k = LEAN_MAX / std.f32.sqrt(m2)
+            z.lean_x *= k
+            z.lean_z *= k
+        }
+        if m2 < 0.000004 && z.lean_vx * z.lean_vx + z.lean_vz * z.lean_vz < 0.0004 {
+            z.lean_x = 0.0
+            z.lean_z = 0.0
+            z.lean_vx = 0.0
+            z.lean_vz = 0.0
+        }
+        s.zombies[i] = z
+    }
+}
+
 pub fn step_zombies(mut s: Sim) -> () {
     ensure_flow(mut s)
+    step_lean_springs(mut s)
     let n = s.zombies.len()
     for i in 0..n {
         let z = s.zombies[i]
@@ -172,7 +198,13 @@ priv fn step_zombie(mut s: Sim, i: u64) -> () {
     let z0 = s.zombies[i]
     if !tick_zombie_status(mut s, i, z0) { return }
     let z = s.zombies[i]
-    if z.stagger_t > 0.0 { return }
+    if z.stagger_t > 0.0 {
+        // staggered bodies cannot steer but still slide with knockback/blast momentum
+        let zk = z
+        let moved = move_zombie(mut s, zk, V2 { x: 0.0, z: 0.0 }, 0.0)
+        s.zombies[i] = moved
+        return
+    }
 
     // Taunt handling.
     if z.taunt_t > 0.0 {
@@ -377,7 +409,12 @@ priv fn step_straggler(mut s: Sim, i: u64) -> () {
     let z0 = s.zombies[i]
     if !tick_zombie_status(mut s, i, z0) { return }
     let z = s.zombies[i]
-    if z.stagger_t > 0.0 { return }
+    if z.stagger_t > 0.0 {
+        let zk = z
+        let moved = move_zombie(mut s, zk, V2 { x: 0.0, z: 0.0 }, 0.0)
+        s.zombies[i] = moved
+        return
+    }
     // Stragglers idle near crates until a Warden comes close, then chase and bite.
     let best_pi: i64 = -1
     let best_d2 = 6.0 * 6.0

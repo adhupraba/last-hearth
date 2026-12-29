@@ -105,6 +105,10 @@ sprites (`web/models.js` + `web/world.js`, `lh.render.build_world_ops`).
 | H9 | art | Old Rail railway tracks (sleepers + twin steel rails on wide corridors); rail map hides road lane dashes | `rail` flow screenshots show tracks | done |
 | H10 | client | Background-tab co-op notice (`#bgnotice` when `document.hidden` during co-op) | shown only while hidden in co-op; no errors in flows | done |
 | H11 | director | Full CI matrix incl. `quarantine`; docs/screenshots refreshed; tag `v0.1.2` | `ci_local.sh` PASS; tag pushed | done |
+| P1 | sim | Radial blast physics: `blast_zombies` with falloff + mass; launcher explosion, Frag splash, Shock Coil shockwave; staggered zombies slide with momentum | physics tests; 227 Blood tests green | done |
+| P2 | sim | Spring lean wobble for zombies + players (underdamped spring, snapshot fields, ops `lx/lz`) | wobble test; sprites tilt in browser | done |
+| P3 | sim/fx | Ragdoll-ish launches: `Event.ZombieLaunched` on fast deaths, `FxState.ragdolls` ballistic arc/bounce/friction/spin/decals; 3D tumbling bodies in `web/world.js`; `Event.Shockwave` ring FX | FX test + `physics` browser flow | done |
+| P4 | director | Full CI matrix incl. `physics` flow; docs/screenshots refreshed; tag `v0.1.3` | `ci_local.sh` PASS; tag pushed | done |
 
 **Still open / next:** native desktop parity (window run, 3D world renderer port, native audio
 host, native co-op transport), co-op background-tab UX + snapshot size trim, full 12-night

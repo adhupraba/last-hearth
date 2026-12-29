@@ -167,6 +167,27 @@ pub fn update_players(mut s: Sim, inputs: [Input; 4]) -> () {
         if s.phase == PHASE_DAY && input.ready {
             s.players[i].ready = !s.players[i].ready
         }
+        // spring lean (hit wobble)
+        let lp = s.players[i]
+        if lp.lean_x != 0.0 || lp.lean_z != 0.0 || lp.lean_vx != 0.0 || lp.lean_vz != 0.0 {
+            lp.lean_vx += (-LEAN_K * lp.lean_x - LEAN_C * lp.lean_vx) * DT
+            lp.lean_vz += (-LEAN_K * lp.lean_z - LEAN_C * lp.lean_vz) * DT
+            lp.lean_x += lp.lean_vx * DT
+            lp.lean_z += lp.lean_vz * DT
+            let m2 = lp.lean_x * lp.lean_x + lp.lean_z * lp.lean_z
+            if m2 > LEAN_MAX * LEAN_MAX {
+                let k = LEAN_MAX / std.f32.sqrt(m2)
+                lp.lean_x *= k
+                lp.lean_z *= k
+            }
+            if m2 < 0.000004 && lp.lean_vx * lp.lean_vx + lp.lean_vz * lp.lean_vz < 0.0004 {
+                lp.lean_x = 0.0
+                lp.lean_z = 0.0
+                lp.lean_vx = 0.0
+                lp.lean_vz = 0.0
+            }
+            s.players[i] = lp
+        }
     }
     separate_players(mut s);
     advance_crates(mut s)

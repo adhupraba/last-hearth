@@ -2,7 +2,7 @@
 // LAST HEARTH — automated browser playtest (headless Chrome via puppeteer-core + system Chrome).
 //
 //   node _tools/playtest_web.mjs --smoke
-//   node _tools/playtest_web.mjs --flow title|night1|boss|rail|quarantine|save|codex|fail [--shots DIR] [--report FILE]
+//   node _tools/playtest_web.mjs --flow title|night1|boss|rail|quarantine|physics|save|codex|fail [--shots DIR] [--report FILE]
 //
 // Serves web/ + game/assets on an ephemeral local port, drives the real UI with mouse/keyboard
 // events, captures screenshots + console/page errors, and asserts on DOM + test-hook state
@@ -418,11 +418,11 @@ async function flowNight1() {
 
 // Seed an advanced save: create a fresh save through the real UI, rewrite it in localStorage
 // (next night, Ranger with a maxed card build and a scrap bank), reload, and land on Campaign.
-async function seedAdvancedSave(night, scrap = 650) {
+async function seedAdvancedSave(night, scrap = 650, gunBase = -1) {
   await clickMatch('Story'); await sleep(250)
   await clickMatch('Warden'); await sleep(120)
   await clickMatch('Begin the Watch'); await sleep(350)
-  await page.evaluate(({ night, scrap }) => {
+  await page.evaluate(({ night, scrap, gunBase }) => {
     const key = 'last-hearth/save/v1'
     const s = JSON.parse(localStorage.getItem(key))
     s.campaign_night = night
@@ -436,6 +436,10 @@ async function seedAdvancedSave(night, scrap = 650) {
     m.pending_picks = 0
     m.equipped_gun = 5      // W_RIFLE in the starter armory
     m.equipped_melee = 3    // W_CROWBAR
+    if (gunBase >= 0) {
+      s.armory.push({ base: gunBase, tier: 0, affix_a: 255, affix_b: 255 })
+      m.equipped_gun = s.armory.length - 1
+    }
     m.cards = [
       { card: 0, stacks: 3 }, { card: 1, stacks: 3 }, { card: 4, stacks: 3 }, { card: 5, stacks: 3 },
       { card: 6, stacks: 2 }, { card: 7, stacks: 2 }, { card: 8, stacks: 2 }, { card: 16, stacks: 2 },
@@ -444,7 +448,7 @@ async function seedAdvancedSave(night, scrap = 650) {
       { card: 17, stacks: 1 },
     ]
     localStorage.setItem(key, JSON.stringify(s))
-  }, { night, scrap })
+  }, { night, scrap, gunBase })
   await page.reload({ waitUntil: 'load' })
   await page.waitForFunction(() => window.__lh && window.__lh.booted === true, { timeout: 20000 })
   await sleep(850)
@@ -577,6 +581,67 @@ async function flowQuarantine() {
   check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors (${JSON.stringify(consoleErrors.concat(pageErrors)).slice(0, 300)})`)
 }
 
+async function flowPhysics() {
+  await boot()
+  // night 3 with the grenade launcher equipped + 700 scrap for a Shock Coil + Generator + Autogun
+  await seedAdvancedSave(3, 700, 5)
+  await clickMatch('Enter Night'); await sleep(320)
+  let st = await state()
+  check(st.screen === 'briefing' && st.night_pick === 3, `briefing set to night 3 (screen=${st.screen}, pick=${st.night_pick})`)
+  await clickMatch('Start Night'); await sleep(1000)
+  st = await waitState(s => s.screen === 'game' && s.has_sim && s.phase === 'day', 6000, 'physics day begin')
+  await shot('01-physics-day')
+  // generator first (pad 10), Shock Coil (pad 9), Autogun (pad 3)
+  for (const [padIx, choice] of [[10, '5'], [9, '4'], [3, '2']]) {
+    st = await state()
+    const pad = st.pads.find(q => q.i === padIx)
+    if (!pad || pad.occupied) continue
+    await walkTo('pad', padIx, 1.9, 9000)
+    await press('e'); await sleep(260)
+    st = await state()
+    if (!st.build_open) { console.log('build panel did not open at pad', padIx); continue }
+    await press(choice); await sleep(320)
+    st = await state()
+    console.log('BUILD pad', padIx, 'choice', choice, 'structure', st.structures, 'scrap', st.scrap, 'power', st.power_used + '/' + st.power_cap)
+  }
+  check(st.structures >= 2, `built base structures (structures=${st.structures}, power=${st.power_used}/${st.power_cap})`)
+  await shot('02-physics-built')
+  await press('r'); await sleep(400)
+  st = await waitState(s => s.phase === 'night', 7000, 'physics night start')
+
+  // fire the launcher at the horde; watch ragdoll bodies in the painted world ops
+  let sawRag = 0, shotRag = 0, shotShock = 0, maxZ = 0, kills0 = (await state()).kills
+  const t0 = Date.now()
+  let lastAbility = 0
+  while (Date.now() - t0 < 34000) {
+    st = await state()
+    if (!st || st.screen !== 'game') break
+    const p = st.player
+    if (p.downed || !p.alive) { await sleep(150); continue }
+    if (st.zombies.length > maxZ) maxZ = st.zombies.length
+    const rag = await page.evaluate(() => (window.__lh.world?.last?.ragdolls || []).length)
+    if (rag > sawRag) sawRag = rag
+    if (rag > 0 && shotRag < 2) { shotRag++; await shot(`03-blast-ragdoll-${shotRag}`) }
+    const el = Date.now() - t0
+    if (el > 6000 && shotShock === 0 && st.structures >= 3) { shotShock = 1; await shot('05-shockwave-coil') }
+    if (p.hp < p.max_hp * 0.5 && p.medkits > 0) { await page.mouse.up().catch(() => {}); await press('h'); await sleep(1500); continue }
+    if (Date.now() - lastAbility > 9000) { lastAbility = Date.now(); await press('q') }
+    let near = null, nearD = 1e9
+    for (const z of st.zombies) { const d = Math.hypot(z.x - p.x, z.y - p.y); if (d < nearD) { nearD = d; near = z } }
+    if (near) {
+      const x = Math.max(30, Math.min(1250, near.sx))
+      const y = Math.max(82, Math.min(534, near.sy))
+      await page.mouse.move(x, y); await page.mouse.down(); await sleep(90); await page.mouse.up()
+    } else await sleep(110)
+  }
+  st = await state()
+  await shot('06-physics-end')
+  console.log('END', JSON.stringify({ screen: st && st.screen, phase: st && st.phase, kills: st && st.kills, kills0, maxZ, sawRag, ragShots: shotRag }))
+  check(sawRag > 0, `blast throws produced tumbling ragdoll bodies (max ${sawRag} at once)`)
+  check(st && st.kills > kills0, `launcher + coil killed zombies (${kills0} -> ${st && st.kills})`)
+  check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors (${JSON.stringify(consoleErrors.concat(pageErrors)).slice(0, 300)})`)
+}
+
 async function flowSave() {
   await boot()
   await clickMatch('Story'); await sleep(250)
@@ -648,7 +713,7 @@ async function flowFail() {
   await shot('02-retry-briefing')
   check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors (${JSON.stringify(consoleErrors.concat(pageErrors)).slice(0, 300)})`)
 }
-const flows = { smoke: flowSmoke, title: flowTitle, night1: flowNight1, boss: flowBoss, rail: flowRail, quarantine: flowQuarantine, save: flowSave, codex: flowCodex, fail: flowFail }
+const flows = { smoke: flowSmoke, title: flowTitle, night1: flowNight1, boss: flowBoss, rail: flowRail, quarantine: flowQuarantine, physics: flowPhysics, save: flowSave, codex: flowCodex, fail: flowFail }
 
 let ok = false
 let failure = null

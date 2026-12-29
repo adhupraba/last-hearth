@@ -60,12 +60,57 @@ pub fn apply_knock(mut s: Sim, zi: u64, dir_x: f32, dir_z: f32, knock: f32) -> (
     let z = s.zombies[zi]
     z.kx += dir_x * knock * ZOMBIE_KNOCK_DECAY
     z.kz += dir_z * knock * ZOMBIE_KNOCK_DECAY
+    z.lean_vx += dir_x * knock * LEAN_KNOCK_GAIN
+    z.lean_vz += dir_z * knock * LEAN_KNOCK_GAIN
     s.zombies[zi] = z
+}
+
+/// Heavier bodies resist radial impulses (bosses barely budge, brutes shove half as far).
+pub fn zombie_blast_mass(kind: u8) -> f32 {
+    if kind == Z_BOSS { return 0.16 }
+    if kind == Z_BRUTE { return 0.5 }
+    if kind == Z_SPITTER { return 0.9 }
+    if kind == Z_RUNNER { return 0.85 }
+    1.0
+}
+
+/// Radial blast: throws every zombie within `radius` outward from (cx, cz) with linear falloff,
+/// staggering and exciting the lean spring. Returns the number of bodies pushed.
+pub fn blast_zombies(mut s: Sim, cx: f32, cz: f32, radius: f32, power: f32, stagger: f32, killer: i8) -> u32 {
+    if radius <= 0.0 || power <= 0.0 { return 0u32 }
+    let n = s.zombies.len()
+    let hits = 0u32
+    for i in 0..n {
+        let z = s.zombies[i]
+        let dx = z.x - cx
+        let dz = z.z - cz
+        let rr = radius + z.radius * 0.5
+        let d2 = dx * dx + dz * dz
+        if d2 > rr * rr { continue }
+        let dist = std.f32.sqrt(d2)
+        let ux = if dist > 0.001 { dx / dist } else { std.f32.cos(z.id.to_f32() * 2.399) }
+        let uz = if dist > 0.001 { dz / dist } else { std.f32.sin(z.id.to_f32() * 2.399) }
+        let fall = clampf(1.0 - dist / rr, 0.0, 1.0)
+        let push = power * (0.3 + 0.7 * fall) * zombie_blast_mass(z.kind)
+        z.kx += ux * push
+        z.kz += uz * push
+        z.lean_vx += ux * push * LEAN_BLAST_GAIN
+        z.lean_vz += uz * push * LEAN_BLAST_GAIN
+        let mass_stagger = if z.kind == Z_BOSS { 0.2 } else if z.kind == Z_BRUTE { 0.5 } else { 1.0 }
+        let st = stagger * fall * mass_stagger
+        if z.stagger_t < st { z.stagger_t = st }
+        if z.hit_flash < 0.12 { z.hit_flash = 0.12 }
+        if killer >= 0 && killer < 4 { z.killer = killer }
+        s.zombies[i] = z
+        hits += 1u32
+    }
+    hits
 }
 
 /// Frag Rounds: splash `amount` to zombies within FRAG_RADIUS of (cx, cz), skipping exclude_id.
 pub fn apply_frag_splash(mut s: Sim, cx: f32, cz: f32, amount: f32, killer: i8, exclude_id: u32) -> () {
     if amount <= 0.0 { return }
+    let _ = blast_zombies(mut s, cx, cz, FRAG_RADIUS, BLAST_FRAG_POWER, BLAST_FRAG_STAGGER, killer)
     let r2 = FRAG_RADIUS * FRAG_RADIUS
     let n = s.zombies.len()
     for i in 0..n {
@@ -114,6 +159,8 @@ pub fn damage_player(mut s: Sim, pi: u64, amount: f32, source_kind: u8, knock_x:
     if knock_x != 0.0 || knock_z != 0.0 {
         p.kx += knock_x
         p.kz += knock_z
+        p.lean_vx += knock_x * LEAN_PLAYER_GAIN
+        p.lean_vz += knock_z * LEAN_PLAYER_GAIN
     }
     s.players[pi] = p
     s.events.push(Event.Hit { x: px, z: pz, amount: dmg_u16(d), crit: false, kind: HIT_PLAYER })

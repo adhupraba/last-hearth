@@ -10,6 +10,7 @@ pub const MAX_TRACERS: u64 = 80
 pub const MAX_RINGS: u64 = 24
 pub const MAX_SLASHES: u64 = 24
 pub const MAX_FLASHES: u64 = 32
+pub const MAX_RAGDOLLS: u64 = 24
 
 pub const PK_SPARK: u8 = 0
 pub const PK_BLOOD: u8 = 1
@@ -95,6 +96,21 @@ pub struct Flash {
 }
 
 @derive(Copy)
+pub struct Ragdoll {
+    pub kind: u8 = 0
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    pub y: f32 = 0.0
+    pub vx: f32 = 0.0
+    pub vy: f32 = 0.0
+    pub vz: f32 = 0.0
+    pub rot: f32 = 0.0
+    pub vrot: f32 = 0.0
+    pub life: f32 = 0.0
+    pub max_life: f32 = 1.8
+}
+
+@derive(Copy)
 pub struct Decal {
     pub x: f32 = 0.0
     pub z: f32 = 0.0
@@ -113,6 +129,7 @@ pub struct FxState {
     pub slashes: Vec<Slash> = []
     pub flashes: Vec<Flash> = []
     pub decals: Vec<Decal> = []
+    pub ragdolls: Vec<Ragdoll> = []
     pub shake_px: f32 = 0.0
     pub shake_t: f32 = 0.0
     pub shake_dur: f32 = 0.25
@@ -172,6 +189,11 @@ priv fn push_slash(mut fx: FxState, s: Slash) {
 priv fn push_flash(mut fx: FxState, f: Flash) {
     if fx.flashes.len() >= MAX_FLASHES { fx.flashes.drop_front(1) }
     fx.flashes.push(f)
+}
+
+priv fn push_ragdoll(mut fx: FxState, r: Ragdoll) {
+    if fx.ragdolls.len() >= MAX_RAGDOLLS { fx.ragdolls.drop_front(1) }
+    fx.ragdolls.push(r)
 }
 
 priv fn push_decal(mut fx: FxState, d: Decal) {
@@ -288,6 +310,24 @@ pub fn fx_apply_events(mut fx: FxState, events: [lh.core.Event]) {
             burst(mut fx, x, 0.3, z, 10u32, 4.5, 2.6, 0.32, 0.1, PAL_EMBER, PK_EMBER, 5.0)
             add_decal(mut fx, x, z, radius * 0.55, 6.0, pack_srgb(0x0B0E13, 0x73), DK_SCORCH)
             add_shake(mut fx, 6.0)
+        } else if e is .Shockwave { x, z, radius } {
+            push_ring(mut fx, Ring { x, z, r0: 0.5, r1: radius, life: 0.45, max_life: 0.45, width: 0.24, y: 0.07, col: with_alpha(PAL_VIOLET, 0xDD), kind: RK_RING })
+            push_ring(mut fx, Ring { x, z, r0: 0.2, r1: radius * 0.7, life: 0.32, max_life: 0.32, width: 0.13, y: 0.08, col: with_alpha(PAL_ELITE_RIM, 0xAA), kind: RK_RING })
+            burst(mut fx, x, 0.4, z, 8u32, 4.4, 1.4, 0.28, 0.07, PAL_VIOLET, PK_SPARK, 0.0)
+            add_shake(mut fx, 4.0)
+        } else if e is .ZombieLaunched { kind, x, z, vx, vz } {
+            let sp = std.f32.sqrt(vx * vx + vz * vz)
+            let spin = if rnd01(mut fx) < 0.5 { -1.0 } else { 1.0 }
+            push_ragdoll(mut fx, Ragdoll {
+                kind, x, z, y: 0.65,
+                vx: vx * 0.85,
+                vy: 3.2 + lh.core.clampf(sp * 0.16, 0.0, 4.5),
+                vz: vz * 0.85,
+                rot: 0.0,
+                vrot: spin * lh.core.clampf(3.0 + sp * 0.45, 3.0, 13.0),
+                life: 1.8, max_life: 1.8,
+            })
+            burst(mut fx, x, 0.7, z, 3u32, 2.6, 1.8, 0.3, 0.07, PAL_BLOOD, PK_BLOOD, 6.0)
         } else if e is .AcidSplat { x, z } {
             burst(mut fx, x, 0.3, z, 5u32, 1.8, 1.2, 0.3, 0.08, PAL_ACID, PK_BLOOD, 6.0)
         } else if e is .ShockZap { ax, az, bx, bz } {
@@ -416,6 +456,17 @@ priv fn compact_decals(mut v: Vec<Decal>) {
     v.truncate(w)
 }
 
+priv fn compact_ragdolls(mut v: Vec<Ragdoll>) {
+    let w: u64 = 0
+    for i in 0..v.len() {
+        if v[i].life > 0.0 {
+            v[w] = v[i]
+            w += 1
+        }
+    }
+    v.truncate(w)
+}
+
 /// Advance timers, integrate particles and expire effects (allocation-free compaction).
 pub fn fx_step(mut fx: FxState, dt: f32, sim: lh.core.Sim) {
     let step = if dt < 0.0 { 0.0 } else { dt }
@@ -501,6 +552,46 @@ pub fn fx_step(mut fx: FxState, dt: f32, sim: lh.core.Sim) {
     compact_flashes(mut fx.flashes)
     for i in 0..fx.decals.len() { fx.decals[i].life = fx.decals[i].life - step }
     compact_decals(mut fx.decals)
+    // ragdolls: thrown bodies arc, tumble, bounce, then slide and settle
+    for i in 0..fx.ragdolls.len() {
+        let r = fx.ragdolls[i]
+        r.life -= step
+        if r.y > 0.02 || r.vy > 0.0 {
+            r.vy -= 24.0 * step
+            r.y += r.vy * step
+            r.x += r.vx * step
+            r.z += r.vz * step
+            r.rot += r.vrot * step
+            if r.y <= 0.0 {
+                r.y = 0.0
+                if r.vy < -3.0 {
+                    r.vy = -r.vy * 0.34
+                    r.vx *= 0.58
+                    r.vz *= 0.58
+                    r.vrot *= 0.6
+                    add_decal(mut fx, r.x, r.z, 0.36, 5.0, with_alpha(PAL_BLOOD, 0x55), DK_BLOOD)
+                } else {
+                    r.vy = 0.0
+                    r.vx *= 0.72
+                    r.vz *= 0.72
+                    r.vrot *= 0.6
+                }
+            }
+        } else {
+            r.x += r.vx * step
+            r.z += r.vz * step
+            r.rot += r.vrot * step
+            let damp = lh.core.clampf(1.0 - 6.0 * step, 0.0, 1.0)
+            r.vx *= damp
+            r.vz *= damp
+            r.vrot *= damp
+            if std.f32.abs(r.vx) < 0.05 { r.vx = 0.0 }
+            if std.f32.abs(r.vz) < 0.05 { r.vz = 0.0 }
+            if std.f32.abs(r.vrot) < 0.08 { r.vrot = 0.0 }
+        }
+        fx.ragdolls[i] = r
+    }
+    compact_ragdolls(mut fx.ragdolls)
 }
 
 /// Screen-shake offset in world metres (assumes ~20 px/m; shake up to 6 px, 2× on boss slam).

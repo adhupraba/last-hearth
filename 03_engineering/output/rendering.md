@@ -208,3 +208,26 @@ uses a Diablo-style pre-rendered 3D pipeline instead:
   canvas; the Blood `ui` host renders HUD/menus/FX on top.
 - `#bgnotice` (index.html + app.js `updateBgNotice`) is shown only while `document.hidden` is
   true in a co-op session (game/lobby/dawn), because browsers throttle hidden tabs to ~1 Hz.
+
+## 11. Physics feedback (v0.1.3)
+
+- **Blasts (core):** `blast_zombies(cx, cz, radius, power, stagger, killer)` pushes zombies
+  radially with linear falloff and per-kind mass resistance; used by the launcher explosion
+  (16 m/s, 0.5 s stagger), Frag Rounds splash (3.2 m/s) and the Shock Coil pulse (4.2 m radius,
+  5.6 m/s, emits `Event.Shockwave`). Staggered zombies cannot steer but keep sliding with their
+  knockback velocity through collisions.
+- **Spring lean (core → ops → sprite):** each zombie/player has a damped spring
+  (`lean_x/z`, `lean_vx/vz`, k=140, c=10.5, max 0.85) kicked by `apply_knock` and blasts.
+  `world_ops` emits `lx/lz`; `web/world.js` rotates the sprite around its feet by the
+  screen-projected lean so bodies rock and settle after impacts.
+- **Ragdolls (core → FX → 3D sprite):** `cleanup_deaths` emits `Event.ZombieLaunched { kind, x,
+  z, vx, vz }` when a dying zombie carries > 3.6 m/s of knock speed. `FxState.ragdolls` integrate
+  ballistic flight (g = 24), bounce (restitution 0.34), ground slide friction and spin; heavy
+  bounces stamp blood decals; bodies expire after 1.8 s. `world_ops` emits `ragdolls`
+  (`k/x/z/y/r/a`); `web/world.js` draws the baked zombie sprite tumbling around its torso centre,
+  depth-sorted with other sprites, with a shrinking ground shadow and the same night lift as
+  living units. `Event.Shockwave` draws a double violet ring + spark burst + camera shake on the
+  Blood FX overlay.
+- **Verification:** `core/physics_tests.blood` (blast falloff/mass, stagger slide, spring
+  overshoot/settle, launcher explosion → launch cue, event snapshot round-trip), an FX ragdoll
+  test, and the `physics` browser flow (night 3, grenade launcher + Shock Coil + Autogun).

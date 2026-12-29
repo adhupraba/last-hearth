@@ -1,5 +1,33 @@
 # Changelog
 
+## [v0.1.3] — 2026-12-29 (physics: blasts, shockwave, spring wobble, ragdolls)
+
+### Added / changed (Blood core `lh.core`, FX `lh.render`, browser renderer)
+- **Radial blast physics** (`core/combat.blood`): `blast_zombies(cx, cz, radius, power, stagger,
+  killer)` shoves every body in range outward with linear falloff, mass resistance (walker 1.0,
+  runner 0.85, spitter 0.9, brute 0.5, boss 0.16), stagger and spring excitation. Wired into:
+  - **Thumper grenade explosion** — 16 m/s core impulse over the blast radius (+ gun knock),
+    0.5 s stagger.
+  - **Frag Rounds** radial splash — 3.2 m/s pop over 1.2 m.
+  - **Shock Coil pulse** — a real 4.2 m shockwave (5.6 m/s impulse, 0.3 s stagger) plus a new
+    `Event.Shockwave` that draws an expanding violet ring + sparks + screen shake.
+- **Knockback while staggered**: staggered zombies can no longer steer, but keep sliding with
+  their blast momentum through collision (`move_zombie` in the stagger branch).
+- **Spring lean wobble**: per-zombie and per-player underdamped spring (`LEAN_K 140`,
+  `LEAN_C 10.5`) excited by knockback and blasts; integrated every tick, carried in snapshots
+  and ops (`lx/lz`); `web/world.js` tilts the 3D sprites around their feet as they rock and
+  settle.
+- **Ragdoll-ish launches**: deaths with knock speed > 3.6 m/s emit `Event.ZombieLaunched`;
+  `FxState.ragdolls` simulate ballistic arcs (gravity 24 m/s², restitution 0.34, ground
+  friction, spin up to 13 rad/s, landing blood decals, 1.8 s fade). `world_ops` exports
+  `ragdolls` and the browser draws tumbling baked 3D bodies depth-sorted into the scene with
+  shrinking shadows and night lift.
+- **New browser flow `physics`** (10 flows total in `ci_local.sh`): night 3 with the grenade
+  launcher, a Shock Coil + Generator + Autogun; verifies tumbling ragdolls appear during the
+  fight (max 4 at once) and kills occur; screenshots under `screenshots/physics/`.
+- `Event` protocol gained tags 27 (`Shockwave`) and 28 (`ZombieLaunched`) with validation;
+  snapshot codec carries the new spring fields. 6 new tests → **227 Blood tests green**.
+
 ## [v0.1.2] — 2026-12-29 (district visuals, Quarantine Ring flow, background-tab notice)
 
 ### Added / changed

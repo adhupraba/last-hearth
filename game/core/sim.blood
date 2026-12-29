@@ -305,6 +305,10 @@ priv fn zombie_scrap_base(mut s: Sim, kind: u8) -> i32 {
 
 priv fn on_zombie_death(mut s: Sim, z: Zombie) -> () {
     let xp_u8 = if z.xp > 255u32 { 255u8 } else { z.xp.to_u8() }
+    let spd2 = z.kx * z.kx + z.kz * z.kz
+    if spd2 > RAGDOLL_MIN_SPEED * RAGDOLL_MIN_SPEED {
+        s.events.push(Event.ZombieLaunched { kind: z.kind, x: z.x, z: z.z, vx: z.kx, vz: z.kz })
+    }
     s.events.push(Event.ZombieDied { id: z.id, kind: z.kind, x: z.x, z: z.z, xp: xp_u8 })
     if z.xp > 0u32 { s.xp_earned += z.xp }
     s.kills += 1u32

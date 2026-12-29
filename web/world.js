@@ -546,8 +546,29 @@ export class WorldView {
     }
     c.globalAlpha = 1
 
-    // ---------- sprites (ops order is already depth-sorted)
-    for (const sp of sprites) {
+    // ragdoll ground shadows (shrink/fade as the body flies)
+    const ragdolls = ops.ragdolls || []
+    for (const r of ragdolls) {
+      const [gx, gy] = proj(r.x / 100, r.z / 100, 0)
+      const zk = r.k | 0
+      const rm = (zk === 4 ? 1.15 : (zk === 3 ? 0.68 : 0.48)) * zoom * 1.1
+      const lift = Math.min(1, (r.y / 100) * 0.35)
+      c.globalAlpha = 0.8 * (1 - lift * 0.6) * Math.min(1, (r.a || 0) / 300)
+      c.drawImage(this.shadow, gx - rm, gy - rm * 0.52, rm * 2, rm * 1.06)
+    }
+    c.globalAlpha = 1
+
+    // ---------- sprites + ragdolls depth-sorted together
+    const order = []
+    for (const sp of sprites) order.push({ d: (sp.x / 100) * YAW_SIN + (sp.z / 100) * YAW_COS, sp })
+    for (const r of ragdolls) order.push({ d: (r.x / 100) * YAW_SIN + (r.z / 100) * YAW_COS + 0.12, rag: r })
+    order.sort((a, b) => a.d - b.d)
+    for (const it of order) {
+      if (it.rag) {
+        try { this.drawRagdoll(c, it.rag, (it.rag.x / 100), (it.rag.z / 100), s, zoom, proj, dark) } catch (err) {}
+        continue
+      }
+      const sp = it.sp
       const [sx, sy] = proj(sp.x / 100, sp.z / 100, 0)
       try {
         if (sp.k === 'z') this.drawZombie(c, sp, sx, sy, s, dark)
@@ -633,7 +654,7 @@ export class WorldView {
   }
 
   // ---- directional 3D unit sprite (players / zombies / bosses)
-  drawUnit(c, unit, sx, sy, s, dir, frame, alpha, whiteFlash, redMul, scale, halo, lift) {
+  drawUnit(c, unit, sx, sy, s, dir, frame, alpha, whiteFlash, redMul, scale, halo, lift, tilt) {
     if (!unit) return
     const fr = unit.frames[((frame % unit.frames.length) + unit.frames.length) % unit.frames.length]
     const nd = fr.imgs.length
@@ -645,6 +666,7 @@ export class WorldView {
       c.globalAlpha = Math.max(0, Math.min(1, a))
       if (comp) c.globalCompositeOperation = comp
       c.translate(sx, sy)
+      if (tilt) c.rotate(tilt)
       if (sc && sc !== 1) c.scale(sc, sc)
       c.drawImage(im, x, y, w, h)
       c.restore()
@@ -662,6 +684,33 @@ export class WorldView {
     return ((d % 8) + 8) % 8
   }
 
+  // thrown body: tumbling 3D sprite rotated around its torso centre
+  drawRagdoll(c, r, wx, wz, s, zoom, proj, dark) {
+    const zk = r.k | 0
+    const unit = zk === 4 ? this.atlas.boss0 : this.atlas['z' + (zk % 4)]
+    if (!unit) return
+    const fr = unit.frames[Math.min(1, unit.frames.length - 1)]
+    const img = fr.imgs[2 % fr.imgs.length]
+    const hero = zk === 4 ? 1.05 : (zk === 3 ? 1.16 : 1.2)
+    const [sx, sy] = proj(wx, wz, (r.y || 0) / 100)
+    const ox = -unit.ax * s, oy = -unit.ay * s, w = unit.w * s, h = unit.h * s
+    const cyOff = 0.62 * zoom * PITCH_COS
+    const a = Math.max(0, Math.min(1, ((r.a || 0) / 1000) * 2.4))
+    c.save()
+    c.globalAlpha = a
+    c.translate(sx, sy - cyOff * hero)
+    c.rotate((r.r || 0) / 100)
+    c.scale(hero, hero)
+    c.drawImage(img, ox, oy + cyOff, w, h)
+    if (dark > 0.05) {
+      // same night self-illumination lift as living units so thrown bodies stay readable
+      c.globalCompositeOperation = 'lighter'
+      c.globalAlpha = a * 0.42 * dark
+      c.drawImage(img, ox, oy + cyOff, w, h)
+    }
+    c.restore()
+  }
+
   drawZombie(c, sp, sx, sy, s, dark) {
     const zk = sp.zk | 0
     const unit = zk === 4 ? this.atlas['boss' + ((sp.bk | 0) % 3)] : this.atlas['z' + (zk % 4)]
@@ -676,7 +725,9 @@ export class WorldView {
     const hero = zk === 4 ? 1.06 : (zk === 3 ? 1.16 : 1.28)
     const scale = hero * (el ? 1.08 : 1) * (1 + atk * 0.04)
     const lift = 0.50 * (dark || 0)
-    this.drawUnit(c, unit, sx, sy, s, dir, frame, 1, fl, en ? 0.34 : 0, scale, el ? 1 : 0, lift)
+    const lx = (sp.lx || 0) / 100, lz = (sp.lz || 0) / 100
+    const tilt = -(lx * YAW_COS - lz * YAW_SIN) * 0.95
+    this.drawUnit(c, unit, sx, sy, s, dir, frame, 1, fl, en ? 0.34 : 0, scale, el ? 1 : 0, lift, tilt)
   }
 
   drawPlayer(c, sp, sx, sy, s, dark) {
@@ -698,7 +749,9 @@ export class WorldView {
       c.fillStyle = g; c.beginPath(); c.arc(0, 0, 2.2 * s * BAKE_PPM, 0, Math.PI * 2); c.fill()
       c.restore()
     }
-    this.drawUnit(c, unit, sx, sy, s, dir, pframe, alpha, fl, 0, sp.k === 'pdown' ? 1.1 : 1.34, 0, 0.36 * (dark || 0))
+    const plx = (sp.lx || 0) / 100, plz = (sp.lz || 0) / 100
+    const ptilt = sp.k === 'pdown' ? 0 : -(plx * YAW_COS - plz * YAW_SIN) * 0.9
+    this.drawUnit(c, unit, sx, sy, s, dir, pframe, alpha, fl, 0, sp.k === 'pdown' ? 1.1 : 1.34, 0, 0.36 * (dark || 0), ptilt)
   }
 
   drawAutogun(c, sp, sx, sy, s) {

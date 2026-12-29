@@ -107,6 +107,9 @@ pub fn step_structures(mut s: Sim) -> () {
                 let first = nearest_zombie_ix(s, st.x, st.z, def.range, [])
                 if first >= 0 {
                     st.cd += period
+                    // shockwave: a real radial pulse shoves everything around the coil
+                    s.events.push(Event.Shockwave { x: st.x, z: st.z, radius: SHOCKWAVE_RADIUS })
+                    let _ = blast_zombies(mut s, st.x, st.z, SHOCKWAVE_RADIUS, SHOCKWAVE_POWER, SHOCKWAVE_STAGGER, -1i8)
                     let hit_ids: Vec<u32> = []
                     let src_x = st.x
                     let src_z = st.z
@@ -199,6 +202,9 @@ priv fn projectile_grenade_impact(mut s: Sim, p: Projectile) -> () {
             has_owner = true
         }
     }
+    let mut_bp = BLAST_GRENADE_POWER
+    if has_owner { mut_bp += st.knock * 4.0 }
+    let _ = blast_zombies(mut s, p.tx, p.tz, p.radius, mut_bp, BLAST_GRENADE_STAGGER, owner.to_i8())
     let n = s.zombies.len()
     for zi in 0..n {
         let z = s.zombies[zi]

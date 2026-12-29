@@ -67,6 +67,13 @@ priv fn enc_event(mut out: Vec<u8>, ev: Event) -> () {
         Event.ScrapGained { amount } => { enc_u8(mut out, 24u8); enc_u16(mut out, amount) }
         Event.Overclock { x, z } => { enc_u8(mut out, 25u8); enc_f32(mut out, x); enc_f32(mut out, z) }
         Event.Summon { x, z } => { enc_u8(mut out, 26u8); enc_f32(mut out, x); enc_f32(mut out, z) }
+        Event.Shockwave { x, z, radius } => {
+            enc_u8(mut out, 27u8); enc_f32(mut out, x); enc_f32(mut out, z); enc_f32(mut out, radius)
+        }
+        Event.ZombieLaunched { kind, x, z, vx, vz } => {
+            enc_u8(mut out, 28u8); enc_u8(mut out, kind); enc_f32(mut out, x); enc_f32(mut out, z)
+            enc_f32(mut out, vx); enc_f32(mut out, vz)
+        }
     }
 }
 
@@ -259,6 +266,25 @@ priv fn dec_event(b: [u8], mut i: u64) -> Event fails { SnapError } {
         let z = dec_f32(b, mut i)?
         chk_pos(x)?; chk_pos(z)?
         return Event.Summon { x, z }
+    }
+    if tag == 27u8 {
+        let x = dec_f32(b, mut i)?
+        let z = dec_f32(b, mut i)?
+        let radius = dec_f32(b, mut i)?
+        chk_pos(x)?; chk_pos(z)?; chk_finite(radius)?
+        if radius < 0.0 || radius > 30.0 { fail SnapError.Bad }
+        return Event.Shockwave { x, z, radius }
+    }
+    if tag == 28u8 {
+        let kind = dec_u8(b, mut i)?
+        let x = dec_f32(b, mut i)?
+        let z = dec_f32(b, mut i)?
+        let vx = dec_f32(b, mut i)?
+        let vz = dec_f32(b, mut i)?
+        if kind > Z_BOSS { fail SnapError.Bad }
+        chk_pos(x)?; chk_pos(z)?; chk_finite(vx)?; chk_finite(vz)?
+        if std.f32.abs(vx) > 200.0 || std.f32.abs(vz) > 200.0 { fail SnapError.Bad }
+        return Event.ZombieLaunched { kind, x, z, vx, vz }
     }
     fail SnapError.Bad
 }
