@@ -25,9 +25,11 @@ cd game && blood build lh.client.main -o ../build/last-hearth
 ../build/last-hearth
 ```
 
-Save/settings live in `~/.local/share/last-hearth/`. Native audio is currently silent; native
-window rendering needs `wgpu-native` v29 + Wayland/XKB dev headers on Linux (not present on the
-build machine this was developed on, so browser was the visual playtest target).
+Save/settings live in `~/.local/share/last-hearth/`. On Linux the native window needs
+`wgpu-native` v29 in `/usr/local` plus Wayland/XCB/xkbcommon dev headers: run
+`bash _tools/setup_linux_ui.sh` (prints any missing apt packages) and verify with
+`bash _tools/playtest_native.sh` (Xvfb smoke, 6 screenshots). The native window still uses the
+legacy vector world renderer, has no audio device host yet, and co-op is browser-first.
 
 ### Co-op (crew server)
 

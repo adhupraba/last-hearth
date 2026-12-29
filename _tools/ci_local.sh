@@ -30,6 +30,7 @@ step "blood check" bash -c 'cd game && blood check'
 step "blood test" bash -c 'cd game && blood test'
 step "build web wasm" bash _tools/build_web.sh
 step "build native client" bash -c 'cd game && blood build lh.client.main -o ../build/last-hearth'
+step "native window smoke" bash _tools/playtest_native.sh
 if [ -f game/server/main.blood ] && ! grep -q "placeholder" game/server/main.blood; then
   step "build server" bash -c 'cd game && blood build lh.server.main -o ../build/last-hearth-server'
 fi

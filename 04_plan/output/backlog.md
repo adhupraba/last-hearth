@@ -116,8 +116,11 @@ sprites (`web/models.js` + `web/world.js`, `lh.render.build_world_ops`).
 | B3 | qa | Browser breadth: `boss8` (night 8 Old Rail boss → Dawn → night 9) and `endless` (Long Night night 13) flows | flows green in `ci_local.sh` (12 total) | done |
 | B5 | qa | 12-night campaign bot test: 4 rifle Rangers, greedy card picks, Generator + 3 Autoguns; clears nights 1–12 → night 13 + Long Night unlocked | test green in `blood test` | done |
 | B4 | director | Full CI matrix incl. boss8/endless; docs/screenshots refreshed; tag `v0.1.5` | `ci_local.sh` PASS; tag pushed | done |
+| N1 | renderer | Linux native window bring-up: wgpu-native v29 + xkb/xcb dev deps; `_tools/setup_linux_ui.sh`; real window builds & runs | `playtest_native.sh` PASS under Xvfb/lavapipe | done |
+| N2 | qa | `_tools/playtest_native.sh`: Xvfb + XSendEvent click/key driving + ffmpeg screenshots + diff checks; wired into `ci_local.sh` | 6 native screenshots committed | done |
+| N3 | director | v0.1.6 docs/screenshots/tag | `ci_local.sh` PASS; tag pushed | done |
 
-**Still open / next:** native desktop parity (window run, 3D world renderer port, native audio
-host, native co-op transport — blocked on this machine's missing UI libs), manual/human balance
-tuning beyond the 12-night bot clear, audio format compression / shorter loops to reach 3.5 MB,
-Android/iOS (gated).
+**Still open / next:** native parity beyond the window — 3D sprite renderer port to native
+(legacy `build_frame` triangles still drawn), native audio device host, native co-op HTTP
+transport; manual/human balance tuning beyond the 12-night bot clear; audio format compression /
+shorter loops to reach 3.5 MB; Android/iOS (gated).

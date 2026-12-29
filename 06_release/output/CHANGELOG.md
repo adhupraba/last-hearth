@@ -1,5 +1,26 @@
 # Changelog
 
+## [v0.1.6] — 2026-12-29 (native Linux window bring-up verified)
+
+### Added / changed
+- **Native Linux window runs:** with `libxkbcommon-dev`, `libxkbcommon-x11-dev`, `libxcb-xkb-dev`,
+  `libx11-xcb-dev` and **wgpu-native v29.0.1.1 in `/usr/local`**, `lh.client.main` builds with
+  the real Wayland/XCB/wgpu backend and opens a window. Verified end-to-end under Xvfb +
+  Mesa lavapipe: Title → Story → Create Warden → Campaign → Enter Night → Briefing →
+  Start Night → day → `R` → night wave.
+- **`_tools/setup_linux_ui.sh`:** checks pkg-config deps (prints the apt command if missing),
+  downloads wgpu-native v29.0.1.1 (`wgpu-linux-x86_64-release.zip`) and installs
+  `include/webgpu/*` + `libwgpu_native.so/.a` into `/usr/local` (uses sudo only for the copy).
+- **`_tools/playtest_native.sh`:** headless native smoke playtest — starts Xvfb 1280×720, runs
+  `build/last-hearth`, drives it with synthetic X11 clicks/keys (small XSendEvent helper compiled
+  on the fly), captures 6 screenshots with ffmpeg and asserts the screens changed. Skips cleanly
+  when the native backend/Xvfb/ffmpeg are unavailable. Wired into `ci_local.sh` after the native
+  build. Evidence: `05_playtest/output/screenshots/native/` (`01-title` … `06-night`).
+- **Still native gaps (documented in `status.md`/`platforms.md`):** the native window still
+  renders the legacy vector `build_frame` world (the pre-rendered 3D sprite pipeline is
+  browser-only), native audio is silent (no device host), native co-op transport is not wired
+  (browser-first), macOS/Windows binaries are not verified here.
+
 ## [v0.1.5] — 2026-12-29 (compact snapshots, trimmed audio, night 8 boss + Long Night flows)
 
 ### Added / changed

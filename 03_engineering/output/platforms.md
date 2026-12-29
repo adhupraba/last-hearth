@@ -43,11 +43,16 @@ serve  ->  python3 -m http.server (dev)  or  build/last-hearth-server (game serv
 cd game && blood build lh.client.main -o ../build/last-hearth
 ```
 
-- Linux runtime needs `wgpu-native` v29, a Vulkan driver, and dev headers for Wayland/XCB/
-  xkbcommon/FreeType/HarfBuzz/Fontconfig at build time (see `pkg/ui/README.md`). On a machine
-  without them the binary still builds but native window host reports unavailable — only
-  headless tests and the browser build are usable there. Fetch/setup script for wgpu-native:
-  `_tools/setup_linux_ui.sh` (post-M1 spike).
+- Linux runtime needs `wgpu-native` v29 in `/usr/local`, a Vulkan driver (Mesa lavapipe works
+  under Xvfb), and dev headers for Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig
+  (`_tools/setup_linux_ui.sh` checks pkg-config and installs wgpu-native v29.0.1.1; the four
+  packages usually missing on Ubuntu are `libxkbcommon-dev libxkbcommon-x11-dev libxcb-xkb-dev
+  libx11-xcb-dev`). On a machine without them the binary still builds a stub whose window host
+  reports unavailable.
+- Verified 2026-12-29: real window under Xvfb + lavapipe via `_tools/playtest_native.sh`
+  (Title → Create → Campaign → Briefing → Game day → Night; screenshots in
+  `05_playtest/output/screenshots/native/`). The native window still draws the legacy vector
+  `build_frame` renderer, has no audio device host and no native co-op HTTP transport.
 - macOS: Xcode CLT 16.3+; Metal renderer; app bundle optional (plain binary for v1).
 - Windows: experimental (Win32, D3D12, DirectWrite); not a release gate in this repo run.
 - Native client has the same screens and sim. Storage: `~/.local/share/last-hearth/` (or

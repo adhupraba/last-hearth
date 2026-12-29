@@ -140,3 +140,16 @@ failed**), web wasm (~1.9 MB raw / 0.66 MB gzip), native client, server, browser
   unlocked, nights_cleared 12); **231 Blood tests green**.
 - **CI:** full `ci_local.sh` run (12 browser flows + coop) → **CI: PASS**; screenshots refreshed
   under `05_playtest/output/screenshots/` including new `boss8/` and `endless/` folders.
+
+### v0.1.6 addendum — native Linux window verified
+
+- With `libxkbcommon-dev libxkbcommon-x11-dev libxcb-xkb-dev libx11-xcb-dev` installed and
+  wgpu-native v29.0.1.1 in `/usr/local` (`_tools/setup_linux_ui.sh`), `build/last-hearth`
+  builds with the real Wayland/XCB/wgpu backend (2.46 MB, was a stub).
+- **`_tools/playtest_native.sh`** (Xvfb :97 1280×720 + Mesa lavapipe): synthetic X11 clicks/keys
+  drive Title → Story → Create Warden → Campaign → Enter Night → Briefing → Start Night → day →
+  `R` → night. Six screenshots saved in `05_playtest/output/screenshots/native/`; pixel-diff
+  checks confirm the screens changed (title/campaign 652k, campaign/day 704k, day/night 612k
+  differing pixels). PASS; wired into `ci_local.sh`.
+- Native still renders the legacy vector `build_frame` world; audio is silent; co-op is
+  browser-first.

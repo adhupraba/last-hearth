@@ -1,6 +1,6 @@
 # Status — LAST HEARTH
 
-_Last updated: 2026-12-29 · solo + co-op playable; 3D browser renderer; physics + gore; compact snapshots + trimmed audio; tagged `v0.1.5`._
+_Last updated: 2026-12-29 · solo + co-op playable; 3D browser renderer; physics + gore; compact snapshots + trimmed audio; native Linux window verified; tagged `v0.1.6`._
 
 ## Milestone
 
@@ -16,6 +16,7 @@ _Last updated: 2026-12-29 · solo + co-op playable; 3D browser renderer; physics
 | Physics pass (v0.1.3) | **done** | radial blasts (launcher/frag/shock coil), Shockwave + ZombieLaunched events, knockback while staggered, underdamped spring lean, ragdoll tumble/bounce/settle in FX + 3D sprites; `physics` browser flow |
 | Gore pass (v0.1.4) | **done** | overkill body tear → `ZombieGibbed` (never bosses), 7-chunk meat/skin/bone gib sim with bounces + landing splats, large blood pools + directional splatter; `physics` flow checks gibs |
 | Backlog pass (v0.1.5) | **done** | compact snapshot codec (75-zombie horde ≤ 6 KB), audio 9.52 → 4.83 MB, `boss8` + `endless` browser flows (12 total), 12-night campaign bot test |
+| Native bring-up (v0.1.6) | **done** | real wgpu/XCB/ Wayland native window builds & runs; `setup_linux_ui.sh` + `playtest_native.sh` (Xvfb smoke, 6 screenshots); remaining: 3D renderer port, audio host, native co-op |
 
 ## What works right now (on `main`)
 
@@ -51,11 +52,16 @@ _Last updated: 2026-12-29 · solo + co-op playable; 3D browser renderer; physics
   label-slack fix, manual auto-start), Blood `web_export` (window ABI + `lh_outbox_take`,
   `lh_inbox_push`, `lh_test_state`), `web/app.js` bridge (HTTP / localStorage / WebAudio).
 
-**Desktop (native Linux build verified; window not runnable on this machine):**
+**Desktop (native Linux window verified with the real wgpu backend):**
 - `blood build lh.client.main` succeeds (all local dirs, Cloud none; same code as web minus bridge).
+  With `libxkbcommon-dev libxkbcommon-x11-dev libxcb-xkb-dev libx11-xcb-dev` + wgpu-native v29 in
+  `/usr/local` (`_tools/setup_linux_ui.sh`) the binary opens a real window; **`_tools/playtest_native.sh`**
+  drives it under Xvfb + lavapipe through Title → Create → Campaign → Briefing → Game day → Night
+  (6 screenshots in `05_playtest/output/screenshots/native/`; wired into `ci_local.sh`).
 - Native store to `~/.local/share/last-hearth/` (or `$XDG_DATA_HOME`), `ui.run` app loop.
-- Native audio is silent (no device host yet; miniaudio shim is post-M4). Visual runtime needs
-  Wayland/XKB headers + wgpu-native v29 which this box lacks → playtests are headless Chrome.
+- Native window still draws the legacy vector `build_frame` world (the pre-rendered 3D sprite
+  pipeline is browser-only), native audio is silent (no device host yet), and co-op remains
+  browser-first (no native HTTP transport). macOS/Windows shown by CI/docs only.
 
 **Co-op (merged from `coop`):**
 - `lh.server` (Blood `http.App`): rooms, `/api/action` (create/join/lobby/loadout/ready/start/
@@ -83,15 +89,17 @@ _Last updated: 2026-12-29 · solo + co-op playable; 3D browser renderer; physics
 | Blood check | `cd game && blood check` | `ok: check` |
 | Blood tests | `cd game && blood test` | `231 passed, 0 failed` |
 | web build | `bash _tools/build_web.sh` | `web/last-hearth.wasm` ~1.9 MB raw / 0.65 MB gzip |
-| native build | `cd game && blood build lh.client.main -o ../build/last-hearth` | ok |
+| native build | `cd game && blood build lh.client.main -o ../build/last-hearth` | ok (with real Wayland/XCB/wgpu backend on this box) |
+| native smoke | `bash _tools/playtest_native.sh` | PASS — Xvfb + lavapipe, 6 screenshots (title → night), diff checks |
 | browser flows | `node _tools/playtest_web.mjs --flow <name>` | 12 flows pass: `smoke`, `title`, `save`, `codex`, `fail`, `night1`, `boss` (night 4 Butcher → Dawn → night 5), `boss8` (night 8 Old Rail boss → Dawn → night 9), `rail`, `quarantine`, `physics` (launcher + Shock Coil + ragdolls + gibs), `endless` (Long Night night 13); 0 console/page errors |
 | browser co-op flow | `node _tools/playtest_coop.mjs` | 42 checks, 20 shots, 0 console/page errors (incl. server restart → auto-reconnect) |
 
 ## Known gaps / limitations (honest list)
 
 - **Native audio** is silent; browser audio is live.
-- **Native window** not verifiable here (missing wgpu-native/XKB dev packages; no sudo). The
-  binary builds; macOS/Windows are source-compatible only (untested).
+- **Native desktop gaps:** the window runs on Linux (verified), but native still uses the legacy
+  vector renderer (no 3D sprite port), has no audio device host, and no co-op HTTP transport;
+  macOS/Windows are source-compatible only (untested here).
 - **Physics (v0.1.3):** `blast_zombies` radial impulses with falloff + mass resistance drive
   Thumper explosions (16 m/s, 0.5 s stagger), Frag splash (3.2 m/s) and Shock Coil shockwaves
   (4.2 m radius, 5.6 m/s, `Event.Shockwave` violet ring). Staggered zombies keep sliding with
@@ -131,7 +139,8 @@ _Last updated: 2026-12-29 · solo + co-op playable; 3D browser renderer; physics
 ```sh
 source ~/.zshrc
 bash _tools/studio_check.sh          # doc links + blood check/test
-bash _tools/ci_local.sh              # full matrix (docs, check, test, web, native, smoke)
+bash _tools/ci_local.sh              # full matrix (docs, check, test, web, native smoke, 12 browser flows, coop)
+bash _tools/playtest_native.sh       # native window smoke under Xvfb (needs _tools/setup_linux_ui.sh)
 bash _tools/build_web.sh             # -> web/last-hearth.wasm
 node _tools/playtest_web.mjs --flow night1
 node _tools/playtest_web.mjs --flow boss   # night 4 boss night to Dawn
