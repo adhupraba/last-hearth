@@ -611,6 +611,7 @@ pub const SHOCKWAVE_RADIUS: f32 = 4.2
 pub const SHOCKWAVE_POWER: f32 = 5.6
 pub const SHOCKWAVE_STAGGER: f32 = 0.3
 pub const RAGDOLL_MIN_SPEED: f32 = 3.6
+pub const GIB_OVERKILL: i32 = 16          // damage past lethal that tears a body apart
 pub const PLAYER_KNOCK_DECAY: f32 = 8.0
 pub const BRUTE_KNOCK_SPD: f32 = 7.0
 pub const BOSS_KNOCK_SPD: f32 = 9.0

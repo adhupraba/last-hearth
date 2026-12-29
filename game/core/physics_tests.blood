@@ -68,8 +68,8 @@ test "launcher impact emits blast, launch and ragdoll cue" {
     let id = tk_add_zombie(mut s, Z_WALKER, 10.6, 10.0)
     let ix = find_zombie_ix(s, id)
     assert ix >= 0
-    s.zombies[ix.to_u64()].hp = 5
-    s.zombies[ix.to_u64()].max_hp = 5
+    s.zombies[ix.to_u64()].hp = 70
+    s.zombies[ix.to_u64()].max_hp = 70
     s.events.clear()
     let p = Projectile {
         id: 1u32, kind: PROJ_GRENADE,
@@ -107,4 +107,32 @@ test "shockwave and launch events survive snapshot encode/decode" {
         assert std.f32.abs(vx + 6.5) < 0.001 && std.f32.abs(vz - 2.25) < 0.001
     }
     assert encode_snapshot(back) == bytes
+}
+
+test "overkill tears zombies into gibs but never bosses" {
+    let s = tk_solo(1u8, 36u64)
+    tk_strip_day(mut s)
+    let _ = tk_add_zombie(mut s, Z_WALKER, 12.0, 12.0)
+    damage_zombie(mut s, 0u64, 90.0, false, 0i8, false)
+    assert s.zombies[0u64].hp <= 0
+    assert s.zombies[0u64].gib
+    cleanup_deaths(mut s)
+    assert s.zombies.len() == 0u64
+    assert tk_find_event(s, 29u8) >= 0      // ZombieGibbed
+    assert tk_find_event(s, 3u8) >= 0       // ZombieDied still fires
+    assert tk_find_event(s, 28u8) < 0       // gibbed bodies do not also spawn a ragdoll
+    // a boss can be overkilled but never gibs
+    let bid = tk_add_boss(mut s, 0u8, 20.0, 20.0)
+    let bix = find_zombie_ix(s, bid).to_u64()
+    s.zombies[bix].hp = 40
+    damage_zombie(mut s, bix, 200.0, false, 0i8, false)
+    assert s.zombies[bix].hp <= 0 && !s.zombies[bix].gib
+    cleanup_deaths(mut s)
+    // a plain (non-overkill) kill never gibs
+    let wid = tk_add_zombie(mut s, Z_WALKER, 14.0, 12.0)
+    let wix = find_zombie_ix(s, wid).to_u64()
+    let hpm = s.zombies[wix].max_hp
+    s.zombies[wix].hp = 5
+    damage_zombie(mut s, wix, hpm.to_f32() * 0.5, false, 0i8, false)
+    assert s.zombies[wix].hp <= 0 && !s.zombies[wix].gib
 }

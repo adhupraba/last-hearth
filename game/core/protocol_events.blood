@@ -74,6 +74,10 @@ priv fn enc_event(mut out: Vec<u8>, ev: Event) -> () {
             enc_u8(mut out, 28u8); enc_u8(mut out, kind); enc_f32(mut out, x); enc_f32(mut out, z)
             enc_f32(mut out, vx); enc_f32(mut out, vz)
         }
+        Event.ZombieGibbed { kind, x, z, vx, vz } => {
+            enc_u8(mut out, 29u8); enc_u8(mut out, kind); enc_f32(mut out, x); enc_f32(mut out, z)
+            enc_f32(mut out, vx); enc_f32(mut out, vz)
+        }
     }
 }
 
@@ -285,6 +289,17 @@ priv fn dec_event(b: [u8], mut i: u64) -> Event fails { SnapError } {
         chk_pos(x)?; chk_pos(z)?; chk_finite(vx)?; chk_finite(vz)?
         if std.f32.abs(vx) > 200.0 || std.f32.abs(vz) > 200.0 { fail SnapError.Bad }
         return Event.ZombieLaunched { kind, x, z, vx, vz }
+    }
+    if tag == 29u8 {
+        let kind = dec_u8(b, mut i)?
+        let x = dec_f32(b, mut i)?
+        let z = dec_f32(b, mut i)?
+        let vx = dec_f32(b, mut i)?
+        let vz = dec_f32(b, mut i)?
+        if kind > Z_BOSS { fail SnapError.Bad }
+        chk_pos(x)?; chk_pos(z)?; chk_finite(vx)?; chk_finite(vz)?
+        if std.f32.abs(vx) > 200.0 || std.f32.abs(vz) > 200.0 { fail SnapError.Bad }
+        return Event.ZombieGibbed { kind, x, z, vx, vz }
     }
     fail SnapError.Bad
 }

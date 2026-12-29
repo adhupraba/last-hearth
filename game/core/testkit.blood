@@ -200,5 +200,6 @@ pub fn event_tag(ev: Event) -> u8 {
         Event.Summon { .. } => 26u8
         Event.Shockwave { .. } => 27u8
         Event.ZombieLaunched { .. } => 28u8
+        Event.ZombieGibbed { .. } => 29u8
     }
 }

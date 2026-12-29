@@ -6,6 +6,7 @@ namespace lh.render
 
 pub const MAX_PARTICLES: u64 = 400
 pub const MAX_DECALS: u64 = 60
+pub const MAX_GIBS: u64 = 72
 pub const MAX_TRACERS: u64 = 80
 pub const MAX_RINGS: u64 = 24
 pub const MAX_SLASHES: u64 = 24
@@ -96,6 +97,23 @@ pub struct Flash {
 }
 
 @derive(Copy)
+pub struct Gib {
+    pub t: u8 = 0              // 0 meat, 1 skin, 2 bone, 3 dark flesh
+    pub kind: u8 = 0           // source zombie kind (skin palette)
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    pub y: f32 = 0.0
+    pub vx: f32 = 0.0
+    pub vy: f32 = 0.0
+    pub vz: f32 = 0.0
+    pub rot: f32 = 0.0
+    pub vrot: f32 = 0.0
+    pub size: f32 = 0.12
+    pub life: f32 = 2.6
+    pub max_life: f32 = 2.6
+}
+
+@derive(Copy)
 pub struct Ragdoll {
     pub kind: u8 = 0
     pub x: f32 = 0.0
@@ -130,6 +148,7 @@ pub struct FxState {
     pub flashes: Vec<Flash> = []
     pub decals: Vec<Decal> = []
     pub ragdolls: Vec<Ragdoll> = []
+    pub gibs: Vec<Gib> = []
     pub shake_px: f32 = 0.0
     pub shake_t: f32 = 0.0
     pub shake_dur: f32 = 0.25
@@ -189,6 +208,11 @@ priv fn push_slash(mut fx: FxState, s: Slash) {
 priv fn push_flash(mut fx: FxState, f: Flash) {
     if fx.flashes.len() >= MAX_FLASHES { fx.flashes.drop_front(1) }
     fx.flashes.push(f)
+}
+
+priv fn push_gib(mut fx: FxState, g: Gib) {
+    if fx.gibs.len() >= MAX_GIBS { fx.gibs.drop_front(1) }
+    fx.gibs.push(g)
 }
 
 priv fn push_ragdoll(mut fx: FxState, r: Ragdoll) {
@@ -315,6 +339,40 @@ pub fn fx_apply_events(mut fx: FxState, events: [lh.core.Event]) {
             push_ring(mut fx, Ring { x, z, r0: 0.2, r1: radius * 0.7, life: 0.32, max_life: 0.32, width: 0.13, y: 0.08, col: with_alpha(PAL_ELITE_RIM, 0xAA), kind: RK_RING })
             burst(mut fx, x, 0.4, z, 8u32, 4.4, 1.4, 0.28, 0.07, PAL_VIOLET, PK_SPARK, 0.0)
             add_shake(mut fx, 4.0)
+        } else if e is .ZombieGibbed { kind, x, z, vx, vz } {
+            // body tear: the carcass bursts into flying chunks, meat, bone and a wide blood pool
+            let skin = zombie_skin(kind)
+            let sp = std.f32.sqrt(vx * vx + vz * vz)
+            let basevx = vx * 0.55
+            let basevz = vz * 0.55
+            for i in 0..7u64 {
+                let ang = rnd01(mut fx) * 6.2831853
+                let spd = 2.0 + rnd01(mut fx) * 4.4 + sp * 0.22
+                let t: u8 = if i < 3u64 { 0u8 } else if i < 5u64 { 1u8 } else if i == 5u64 { 2u8 } else { 3u8 }
+                let size = 0.09 + rnd01(mut fx) * 0.11
+                push_gib(mut fx, Gib {
+                    t, kind, size,
+                    x: x + (rnd01(mut fx) - 0.5) * 0.3,
+                    z: z + (rnd01(mut fx) - 0.5) * 0.3,
+                    y: 0.5 + rnd01(mut fx) * 0.35,
+                    vx: basevx + std.f32.cos(ang) * spd,
+                    vz: basevz + std.f32.sin(ang) * spd,
+                    vy: 2.4 + rnd01(mut fx) * 3.4,
+                    rot: rnd01(mut fx) * 6.2831853,
+                    vrot: (rnd01(mut fx) * 2.0 - 1.0) * 14.0,
+                    life: 2.5 + rnd01(mut fx) * 0.8,
+                    max_life: 3.2,
+                })
+            }
+            burst(mut fx, x, 0.8, z, 16u32, 4.8, 2.8, 0.42, 0.085, PAL_BLOOD, PK_BLOOD, 7.0)
+            burst(mut fx, x, 0.8, z, 6u32, 3.2, 1.8, 0.36, 0.07, skin, PK_SHARD, 6.0)
+            add_decal(mut fx, x, z, 0.95 + rnd01(mut fx) * 0.4, 18.0, with_alpha(PAL_BLOOD, 0x77), DK_BLOOD)
+            if sp > 0.5 {
+                let inv = 1.0 / sp
+                add_decal(mut fx, x + vx * inv * 1.0, z + vz * inv * 1.0, 0.5 + rnd01(mut fx) * 0.25, 12.0, with_alpha(PAL_BLOOD, 0x55), DK_BLOOD)
+                add_decal(mut fx, x + vx * inv * 1.9 + (rnd01(mut fx) - 0.5) * 0.8, z + vz * inv * 1.9 + (rnd01(mut fx) - 0.5) * 0.8, 0.28, 10.0, with_alpha(PAL_BLOOD, 0x44), DK_BLOOD)
+            }
+            add_shake(mut fx, 2.5)
         } else if e is .ZombieLaunched { kind, x, z, vx, vz } {
             let sp = std.f32.sqrt(vx * vx + vz * vz)
             let spin = if rnd01(mut fx) < 0.5 { -1.0 } else { 1.0 }
@@ -446,6 +504,17 @@ priv fn compact_flashes(mut v: Vec<Flash>) {
 }
 
 priv fn compact_decals(mut v: Vec<Decal>) {
+    let w: u64 = 0
+    for i in 0..v.len() {
+        if v[i].life > 0.0 {
+            v[w] = v[i]
+            w += 1
+        }
+    }
+    v.truncate(w)
+}
+
+priv fn compact_gibs(mut v: Vec<Gib>) {
     let w: u64 = 0
     for i in 0..v.len() {
         if v[i].life > 0.0 {
@@ -592,6 +661,46 @@ pub fn fx_step(mut fx: FxState, dt: f32, sim: lh.core.Sim) {
         fx.ragdolls[i] = r
     }
     compact_ragdolls(mut fx.ragdolls)
+    // gib chunks: meat/bone shards fly, bounce, slide and rest with small blood splats
+    for i in 0..fx.gibs.len() {
+        let g = fx.gibs[i]
+        g.life -= step
+        if g.y > 0.02 || g.vy > 0.0 {
+            g.vy -= 26.0 * step
+            g.y += g.vy * step
+            g.x += g.vx * step
+            g.z += g.vz * step
+            g.rot += g.vrot * step
+            if g.y <= 0.0 {
+                g.y = 0.0
+                if g.vy < -2.6 {
+                    g.vy = -g.vy * 0.38
+                    g.vx *= 0.55
+                    g.vz *= 0.55
+                    g.vrot *= 0.55
+                    add_decal(mut fx, g.x, g.z, 0.16 + g.size * 1.5, 8.0, with_alpha(PAL_BLOOD, 0x55), DK_BLOOD)
+                } else {
+                    g.vy = 0.0
+                    g.vx *= 0.65
+                    g.vz *= 0.65
+                    g.vrot *= 0.5
+                }
+            }
+        } else {
+            g.x += g.vx * step
+            g.z += g.vz * step
+            g.rot += g.vrot * step
+            let gd = lh.core.clampf(1.0 - 8.0 * step, 0.0, 1.0)
+            g.vx *= gd
+            g.vz *= gd
+            g.vrot *= gd
+            if std.f32.abs(g.vx) < 0.04 { g.vx = 0.0 }
+            if std.f32.abs(g.vz) < 0.04 { g.vz = 0.0 }
+            if std.f32.abs(g.vrot) < 0.07 { g.vrot = 0.0 }
+        }
+        fx.gibs[i] = g
+    }
+    compact_gibs(mut fx.gibs)
 }
 
 /// Screen-shake offset in world metres (assumes ~20 px/m; shake up to 6 px, 2× on boss slam).

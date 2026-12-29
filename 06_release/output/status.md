@@ -1,6 +1,6 @@
 # Status — LAST HEARTH
 
-_Last updated: 2026-12-29 · solo + co-op playable; 3D browser renderer; blast/shockwave/spring/ragdoll physics; tagged `v0.1.3`._
+_Last updated: 2026-12-29 · solo + co-op playable; 3D browser renderer; blast/shockwave/spring/ragdoll physics + gore (body tear, gibs, blood pools); tagged `v0.1.4`._
 
 ## Milestone
 
@@ -14,6 +14,7 @@ _Last updated: 2026-12-29 · solo + co-op playable; 3D browser renderer; blast/s
 | M5 Release candidate | **done** | full `ci_local.sh` matrix green (incl. co-op flow) + tag `v0.1.0` |
 | Post-v0.1.1 hardening | **done** | campaign flows `boss`/`rail`/`quarantine`, co-op auto-reconnect + server hardening, 4-frame walk cycles, weathering, rail tracks |
 | Physics pass (v0.1.3) | **done** | radial blasts (launcher/frag/shock coil), Shockwave + ZombieLaunched events, knockback while staggered, underdamped spring lean, ragdoll tumble/bounce/settle in FX + 3D sprites; `physics` browser flow |
+| Gore pass (v0.1.4) | **done** | overkill body tear → `ZombieGibbed` (never bosses), 7-chunk meat/skin/bone gib sim with bounces + landing splats, large blood pools + directional splatter; `physics` flow checks gibs |
 
 ## What works right now (on `main`)
 
@@ -79,7 +80,7 @@ _Last updated: 2026-12-29 · solo + co-op playable; 3D browser renderer; blast/s
 |---|---|---|
 | docs links | `python3 -I _tools/links.py` | pass |
 | Blood check | `cd game && blood check` | `ok: check` |
-| Blood tests | `cd game && blood test` | `227 passed, 0 failed` |
+| Blood tests | `cd game && blood test` | `229 passed, 0 failed` |
 | web build | `bash _tools/build_web.sh` | `web/last-hearth.wasm` ~1.9 MB raw / 0.65 MB gzip |
 | native build | `cd game && blood build lh.client.main -o ../build/last-hearth` | ok |
 | browser flows | `node _tools/playtest_web.mjs --flow <name>` | `smoke`, `title`, `save`, `codex`, `fail`, `night1`, `boss`, `rail`, `quarantine`, `physics` all pass, 0 console/page errors; night 1 bot reaches Dawn (43 kills); `boss` clears night 4 (Butcher, 50 kills) into night 5; `rail` fights wave 1 on Old Rail; `quarantine` fights the first Blood Moon wave on the Quarantine Ring (map 2); `physics` fires the grenade launcher + Shock Coil and verifies tumbling ragdolls |
@@ -97,6 +98,12 @@ _Last updated: 2026-12-29 · solo + co-op playable; 3D browser renderer; blast/s
   for hit wobble shown by tilting the 3D sprites. High-speed deaths emit `Event.ZombieLaunched`;
   `FxState.ragdolls` fly, spin, bounce, slide and leave blood decals (1.8 s), drawn as tumbling
   3D bodies in `web/world.js` with shadows and night lift.
+- **Gore (v0.1.4):** overkill kills (≥16 past lethal or a hit ≥150% max HP; never bosses) tear
+  the body apart: `Event.ZombieGibbed` spawns 7 tumbling meat/skin/bone chunks (`FxState.gibs`)
+  with ballistic arcs, bounces, landing blood splats and ~3 s fade, plus a 16-particle blood
+  burst, skin shards, a large blood pool (up to 18 s) and directional splatter pools. Rendered
+  as shaded rotating chunks in `web/world.js`; blood pools/splats are `DK_BLOOD` decals on the
+  FX overlay (both browser and native FX path).
 - **Renderer** (browser): pre-rendered 3D sprite pipeline — `web/models.js` (software 3D mesh
   baker, ~1.8 s boot with 4-frame cycles, 48 sprite keys: 4 Warden classes × gun/melee × 8 dirs
   × 4 stride frames + downed, 4 zombie kinds + 3 bosses × 8 dirs × 4 stride frames,

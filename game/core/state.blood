@@ -113,6 +113,7 @@ pub enum Event {
     Summon { x: f32, z: f32 }
     Shockwave { x: f32, z: f32, radius: f32 }
     ZombieLaunched { kind: u8, x: f32, z: f32, vx: f32, vz: f32 }
+    ZombieGibbed { kind: u8, x: f32, z: f32, vx: f32, vz: f32 }
 }
 
 @derive(Copy)
@@ -211,6 +212,7 @@ pub struct Zombie {
     pub lean_vx: f32 = 0.0
     pub lean_vz: f32 = 0.0
     pub killer: i8 = -1
+    pub gib: bool = false       // overkill death: tears apart into chunks
     pub dot_acc: f32 = 0.0
     pub taunt_t: f32 = 0.0
     pub taunt_by: i8 = -1

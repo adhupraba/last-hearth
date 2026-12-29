@@ -28,7 +28,12 @@ priv fn damage_zombie(mut s: Sim, zi: u64, amount: f32, crit: bool, killer: i8, 
     if z.hp <= 0 { return }
     let d = fx_round(amount)
     if d < 1 && amount > 0.0 { d = 1 }
+    let hp_before = z.hp
     z.hp -= d
+    if z.hp <= 0 && hp_before > 0 && z.kind != Z_BOSS {
+        let over = d - hp_before
+        if over >= GIB_OVERKILL || d >= z.max_hp * 3 / 2 { z.gib = true }
+    }
     if z.hp < 0 { z.hp = 0 }
     if z.hp > z.max_hp { z.hp = z.max_hp }
     if killer >= 0 && killer < 4 { z.killer = killer }

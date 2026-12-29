@@ -109,6 +109,8 @@ sprites (`web/models.js` + `web/world.js`, `lh.render.build_world_ops`).
 | P2 | sim | Spring lean wobble for zombies + players (underdamped spring, snapshot fields, ops `lx/lz`) | wobble test; sprites tilt in browser | done |
 | P3 | sim/fx | Ragdoll-ish launches: `Event.ZombieLaunched` on fast deaths, `FxState.ragdolls` ballistic arc/bounce/friction/spin/decals; 3D tumbling bodies in `web/world.js`; `Event.Shockwave` ring FX | FX test + `physics` browser flow | done |
 | P4 | director | Full CI matrix incl. `physics` flow; docs/screenshots refreshed; tag `v0.1.3` | `ci_local.sh` PASS; tag pushed | done |
+| G1 | sim/fx | Gore pass: overkill → `ZombieGibbed` (never bosses, `gib` snapshot field, tag 29); 7-chunk gib physics (arc/bounce/slide/splats/expiry), blood bursts, large pools + directional splatter, `world_ops.gibs` + 3D chunk rendering | gore tests; `physics` flow sees gibs | done |
+| G2 | director | Full CI matrix incl. gore checks; docs/screenshots refreshed; tag `v0.1.4` | `ci_local.sh` PASS; tag pushed | done |
 
 **Still open / next:** native desktop parity (window run, 3D world renderer port, native audio
 host, native co-op transport), co-op background-tab UX + snapshot size trim, full 12-night

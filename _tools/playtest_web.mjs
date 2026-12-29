@@ -610,7 +610,7 @@ async function flowPhysics() {
   st = await waitState(s => s.phase === 'night', 7000, 'physics night start')
 
   // fire the launcher at the horde; watch ragdoll bodies in the painted world ops
-  let sawRag = 0, shotRag = 0, shotShock = 0, maxZ = 0, kills0 = (await state()).kills
+  let sawRag = 0, shotRag = 0, shotShock = 0, sawGib = 0, shotGib = 0, maxZ = 0, kills0 = (await state()).kills
   const t0 = Date.now()
   let lastAbility = 0
   while (Date.now() - t0 < 34000) {
@@ -619,8 +619,14 @@ async function flowPhysics() {
     const p = st.player
     if (p.downed || !p.alive) { await sleep(150); continue }
     if (st.zombies.length > maxZ) maxZ = st.zombies.length
-    const rag = await page.evaluate(() => (window.__lh.world?.last?.ragdolls || []).length)
+    const tryd = await page.evaluate(() => ({
+      rag: (window.__lh.world?.last?.ragdolls || []).length,
+      gib: (window.__lh.world?.last?.gibs || []).length,
+    }))
+    const rag = tryd.rag, gib = tryd.gib
     if (rag > sawRag) sawRag = rag
+    if (gib > sawGib) sawGib = gib
+    if (gib > 0 && shotGib < 2) { shotGib++; await shot(`04-gore-gib-${shotGib}`) }
     if (rag > 0 && shotRag < 2) { shotRag++; await shot(`03-blast-ragdoll-${shotRag}`) }
     const el = Date.now() - t0
     if (el > 6000 && shotShock === 0 && st.structures >= 3) { shotShock = 1; await shot('05-shockwave-coil') }
@@ -636,8 +642,9 @@ async function flowPhysics() {
   }
   st = await state()
   await shot('06-physics-end')
-  console.log('END', JSON.stringify({ screen: st && st.screen, phase: st && st.phase, kills: st && st.kills, kills0, maxZ, sawRag, ragShots: shotRag }))
+  console.log('END', JSON.stringify({ screen: st && st.screen, phase: st && st.phase, kills: st && st.kills, kills0, maxZ, sawRag, ragShots: shotRag, sawGib, gibShots: shotGib }))
   check(sawRag > 0, `blast throws produced tumbling ragdoll bodies (max ${sawRag} at once)`)
+  check(sawGib > 0, `overkill blasts tore bodies into flying gib chunks (max ${sawGib} at once)`)
   check(st && st.kills > kills0, `launcher + coil killed zombies (${kills0} -> ${st && st.kills})`)
   check(consoleErrors.length === 0 && pageErrors.length === 0, `no console/page errors (${JSON.stringify(consoleErrors.concat(pageErrors)).slice(0, 300)})`)
 }

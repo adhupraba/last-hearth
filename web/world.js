@@ -548,6 +548,7 @@ export class WorldView {
 
     // ragdoll ground shadows (shrink/fade as the body flies)
     const ragdolls = ops.ragdolls || []
+    const gibs = ops.gibs || []
     for (const r of ragdolls) {
       const [gx, gy] = proj(r.x / 100, r.z / 100, 0)
       const zk = r.k | 0
@@ -562,10 +563,15 @@ export class WorldView {
     const order = []
     for (const sp of sprites) order.push({ d: (sp.x / 100) * YAW_SIN + (sp.z / 100) * YAW_COS, sp })
     for (const r of ragdolls) order.push({ d: (r.x / 100) * YAW_SIN + (r.z / 100) * YAW_COS + 0.12, rag: r })
+    for (const g of gibs) order.push({ d: (g.x / 100) * YAW_SIN + (g.z / 100) * YAW_COS + 0.08, gib: g })
     order.sort((a, b) => a.d - b.d)
     for (const it of order) {
       if (it.rag) {
         try { this.drawRagdoll(c, it.rag, (it.rag.x / 100), (it.rag.z / 100), s, zoom, proj, dark) } catch (err) {}
+        continue
+      }
+      if (it.gib) {
+        try { this.drawGib(c, it.gib, s, zoom, proj, dark) } catch (err) {}
         continue
       }
       const sp = it.sp
@@ -707,6 +713,38 @@ export class WorldView {
       c.globalCompositeOperation = 'lighter'
       c.globalAlpha = a * 0.42 * dark
       c.drawImage(img, ox, oy + cyOff, w, h)
+    }
+    c.restore()
+  }
+
+  // flying gib chunk (meat / skin / bone) with a small ground shadow
+  drawGib(c, g, s, zoom, proj, dark) {
+    const t = g.t | 0, zk = g.k | 0
+    const skin = ['#93ad6f', '#c66a5b', '#7fbd6a', '#8a6ba1', '#8a6ba1'][zk] || '#93ad6f'
+    const cols = t === 0 ? ['#7e1f24', '#a82a30', '#c8464c']
+      : t === 1 ? ['#5f7a48', skin, '#cfd9b8']
+      : t === 2 ? ['#b9b19c', '#e9dfc8', '#fffaf0']
+      : ['#431216', '#61191e', '#7e262c']
+    const wx = (g.x / 100), wz = (g.z / 100)
+    const rad = Math.max(1.7, ((g.s || 10) / 100) * zoom * 1.15)
+    const a = Math.max(0, Math.min(1, ((g.a || 0) / 1000) * 2.6))
+    const [gx, gy] = proj(wx, wz, 0)
+    const [sx, sy] = proj(wx, wz, (g.y || 0) / 100)
+    c.save()
+    c.globalAlpha = a
+    c.fillStyle = 'rgba(0,0,0,0.26)'
+    c.beginPath(); c.ellipse(gx, gy, rad * 0.95, rad * 0.45, 0, 0, Math.PI * 2); c.fill()
+    c.translate(sx, sy)
+    c.rotate((g.r || 0) / 100)
+    c.fillStyle = cols[0]; c.strokeStyle = 'rgba(18,8,10,0.82)'
+    c.lineWidth = Math.max(0.8, rad * 0.18)
+    c.beginPath(); c.ellipse(0, 0, rad * 1.15, rad * 0.78, 0, 0, Math.PI * 2); c.fill(); c.stroke()
+    c.fillStyle = cols[1]
+    c.beginPath(); c.ellipse(-rad * 0.3, -rad * 0.28, rad * 0.48, rad * 0.3, -0.3, 0, Math.PI * 2); c.fill()
+    if (t === 2) { c.fillStyle = cols[2]; c.fillRect(-rad * 0.9, -rad * 0.16, rad * 1.8, rad * 0.32) }
+    if (dark > 0.05) {
+      c.globalCompositeOperation = 'lighter'; c.globalAlpha = a * 0.3 * dark; c.fillStyle = cols[0]
+      c.beginPath(); c.ellipse(0, 0, rad * 1.15, rad * 0.78, 0, 0, Math.PI * 2); c.fill()
     }
     c.restore()
   }

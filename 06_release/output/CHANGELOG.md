@@ -1,5 +1,23 @@
 # Changelog
 
+## [v0.1.4] — 2026-12-29 (gore pass: body tear, gib chunks, blood pools)
+
+### Added / changed
+- **Body tear / dismemberment-flavoured gibs:** `damage_zombie` marks an overkill death (`gib`)
+  when damage past lethal is ≥ 16 or a single hit deals ≥ 150% of the zombie's max HP — never
+  for bosses. `on_zombie_death` then emits `Event.ZombieGibbed` (protocol tag 29) instead of a
+  ragdoll launch.
+- **Gib FX (`FxState.gibs`):** each gibbed body bursts into 7 meat/skin/bone/dark-flesh chunks
+  that fly ballistically (g = 26), tumble (up to 14 rad/s), bounce (restitution 0.38), slide,
+  stamp small blood splats on landing, and fade after ~3 s; plus a 16-particle blood burst,
+  skin shards, a large persistent blood pool (up to 18 s) and directional splatter pools along
+  the blast vector. `world_ops` exports `gibs`; `web/world.js` draws shaded, rotating 3D chunks
+  with ground shadows, depth-sorted with sprites and night-lit.
+- `Zombie.gib` travels in snapshots; `Event.ZombieGibbed` is validated in the event codec.
+- **Tests:** 2 new (overkill gibs vs. boss immunity + non-overkill control; FX gib flight,
+  landing splats and expiry) → **229 Blood tests green**. The `physics` browser flow now also
+  verifies gib chunks (max 28 alive at once, screenshots `04-gore-gib-*.png`), 7 checks.
+
 ## [v0.1.3] — 2026-12-29 (physics: blasts, shockwave, spring wobble, ragdolls)
 
 ### Added / changed (Blood core `lh.core`, FX `lh.render`, browser renderer)

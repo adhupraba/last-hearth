@@ -405,6 +405,7 @@ priv fn enc_zombie(mut out: Vec<u8>, z: Zombie) -> () {
     enc_f32(mut out, z.lean_vx)
     enc_f32(mut out, z.lean_vz)
     enc_i8(mut out, z.killer)
+    enc_bool(mut out, z.gib)
     enc_f32(mut out, z.dot_acc)
     enc_f32(mut out, z.taunt_t)
     enc_i8(mut out, z.taunt_by)
@@ -456,6 +457,7 @@ priv fn dec_zombie(b: [u8], mut i: u64) -> Zombie fails { SnapError } {
     z.lean_vx = dec_f32(b, mut i)?
     z.lean_vz = dec_f32(b, mut i)?
     z.killer = dec_i8(b, mut i)?
+    z.gib = dec_bool(b, mut i)?
     z.dot_acc = dec_f32(b, mut i)?
     z.taunt_t = dec_f32(b, mut i)?
     z.taunt_by = dec_i8(b, mut i)?

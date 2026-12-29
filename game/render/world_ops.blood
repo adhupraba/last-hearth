@@ -188,6 +188,15 @@ pub fn build_world_ops(sim: lh.core.Sim, cam: Camera, fx: FxState, terrain: Terr
         o.push("{\"k\":${r.kind},\"x\":${oi(r.x)},\"z\":${oi(r.z)},\"y\":${oi(r.y)},\"r\":${oi(r.rot)},\"a\":${oa(a)}}")
     }
     o.push("]")
+    // ---------------- gib chunks (meat/bone shards simulated by FxState)
+    o.push(",\"gibs\":[")
+    for i in 0..fx.gibs.len() {
+        let g = fx.gibs[i]
+        if i > 0u64 { o.push(",") }
+        let a = if g.max_life > 0.0 { lh.core.clampf(g.life / g.max_life, 0.0, 1.0) } else { 0.0 }
+        o.push("{\"t\":${g.t},\"k\":${g.kind},\"x\":${oi(g.x)},\"z\":${oi(g.z)},\"y\":${oi(g.y)},\"r\":${oi(g.rot)},\"s\":${oi(g.size)},\"a\":${oa(a)}}")
+    }
+    o.push("]")
     // ---------------- depth-sorted sprites
     o.push(",\"sprites\":[")
     let items: Vec<StandItem> = Vec.with_capacity<StandItem>(420)

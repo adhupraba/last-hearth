@@ -231,3 +231,17 @@ uses a Diablo-style pre-rendered 3D pipeline instead:
 - **Verification:** `core/physics_tests.blood` (blast falloff/mass, stagger slide, spring
   overshoot/settle, launcher explosion → launch cue, event snapshot round-trip), an FX ragdoll
   test, and the `physics` browser flow (night 3, grenade launcher + Shock Coil + Autogun).
+
+### Gore (v0.1.4)
+
+- **Body tear rule (core):** `damage_zombie` flags `Zombie.gib` when a lethal hit overkills by
+  ≥ `GIB_OVERKILL` (16) or deals ≥ 150% of max HP; bosses never gib. `on_zombie_death` emits
+  `Event.ZombieGibbed { kind, x, z, vx, vz }` (tag 29) instead of `ZombieLaunched`.
+- **Gib simulation (FX):** `FxState.gibs` (cap 72) holds 7 chunks per gibbed body with type
+  (0 meat, 1 source-skin, 2 bone, 3 dark flesh), size, position, velocity, spin and life. They
+  integrate gravity 26 m/s², bounce (0.38), slide friction and stamp small `DK_BLOOD` decals on
+  bounces, expiring after ~3 s. A gib also emits a 16-particle blood burst, skin shards, a large
+  blood pool (~18 s) and directional splatter decals along the launch vector.
+- **Rendering:** `world_ops.gibs` (`t/k/x/z/y/r/s/a`) is drawn by `web/world.js` `drawGib()` as
+  rotating shaded ellipses with skin-dependent palettes, ground shadows, depth-sorted with
+  sprites and night-lit. Blood decals are rendered by `emit_fx_decals` on the FX overlay.

@@ -114,3 +114,12 @@ failed**), web wasm (~1.9 MB raw / 0.66 MB gzip), native client, server, browser
   zombies sliding with knockback; underdamped lean spring overshoot and settle; launcher impact
   emitting Explosion → ZombieDied → ZombieLaunched; snapshot round-trip of `Shockwave` /
   `ZombieLaunched` events; FX ragdoll arc/bounce/settle/expiry.
+
+### v0.1.4 addendum — gore pass
+
+- **Body tear:** overkill hits (launcher blasts, sledge blows, pile-on damage) burst zombies into
+  7 tumbling meat/skin/bone chunks with bounces, landing blood splats and long-lasting blood
+  pools; bosses never gib. Covered by 2 new tests (229 Blood tests green).
+- **`physics` flow** now also tracks gib chunks in the live world ops: **max 28 chunks alive at
+  once** alongside ragdolls (max 2) — 7 checks, screenshots `04-gore-gib-*.png`.
+- **CI:** full `ci_local.sh` run (10 browser flows + coop) → **CI: PASS** (docs, check, 229 tests, web/native/server builds, `smoke`/`title`/`save`/`codex`/`fail`/`night1`/`boss`/`rail`/`quarantine`/`physics` + `coop`), 0 console/page errors; screenshots refreshed under `05_playtest/output/screenshots/`.
